@@ -10,9 +10,11 @@ import type {
   CreateIllustrationRequest,
   CreateReviewRequest,
   IllustrationRequest,
+  PublishDraftResult,
   ReviewThread,
   UpdateContentRequest,
   UpdateIllustrationRequest,
+  WaiveFindingRequest,
 } from "./types";
 
 // The server marshals nil slices as JSON null; normalise to [] so callers never
@@ -26,6 +28,17 @@ export const contentApi = {
 
   update: (id: string, body: UpdateContentRequest) =>
     api.put<Content>(`/v1/content/${encodeURIComponent(id)}`, body),
+
+  // Waive one scrub finding so it no longer blocks publish (C4, ISI-7972).
+  // Returns the updated document with the finding marked waived + waivedBy.
+  waiveFinding: (id: string, body: WaiveFindingRequest) =>
+    api.post<Content>(`/v1/content/${encodeURIComponent(id)}/findings/waive`, body),
+
+  // The approval→publish terminal action (C3, ISI-7970): opens exactly one PR
+  // to the draft's target and moves it to "published". 409 when scrub findings
+  // still block; 400 when no publish target is set.
+  publish: (id: string) =>
+    api.post<PublishDraftResult>(`/v1/content/${encodeURIComponent(id)}/publish`),
 
   listComments: (id: string) =>
     api.get<Comment[] | null>(`/v1/content/${encodeURIComponent(id)}/comments`).then(arr),

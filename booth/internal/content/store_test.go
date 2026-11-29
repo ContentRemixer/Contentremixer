@@ -770,6 +770,66 @@ func TestGate_BadRequests(t *testing.T) {
 	}
 }
 
+// TestWaiveFinding covers the C4 interactive waive route (ISI-7972): §6.3 gate,
+// index/rule guards, WaivedBy attribution, idempotency, and that a waived
+// finding clears the shared publish gate (app/content.UnresolvedFindings).
+func TestWaiveFinding(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+
+	c := mustCreate(t, s, devrel("alice"), "Doc")
+	// Seed two scrub findings directly on the stored row (C2 populates these via
+	// Backfill in production; the interactive route only waives).
+	seeded := repo.contents[c.ID]
+	seeded.ScrubFindings = []appcontent.ScrubFinding{
+		{Rule: "aws-access-key", Severity: "block", Message: "key in body"},
+		{Rule: "email-pii", Severity: "warn"},
+	}
+	repo.contents[c.ID] = seeded
+
+	// A non-owner DevRel cannot waive (§6.3).
+	if _, err := s.WaiveFinding(ctx, devrel("mallory"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-owner waive: want ErrForbidden, got %v", err)
+	}
+	// Rule guard rejects a stale index→rule mismatch.
+	if _, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 0, Rule: "email-pii"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("rule mismatch: want ErrBadRequest, got %v", err)
+	}
+	// Out-of-range index rejected.
+	if _, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 9}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("index out of range: want ErrBadRequest, got %v", err)
+	}
+
+	// Owner waives finding 0; still one unresolved (finding 1) so the gate holds.
+	out, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"})
+	if err != nil {
+		t.Fatalf("waive 0: %v", err)
+	}
+	if !out.ScrubFindings[0].Waived || out.ScrubFindings[0].WaivedBy != "alice" {
+		t.Fatalf("finding 0 not attributed to alice: %+v", out.ScrubFindings[0])
+	}
+	if n := len(appcontent.UnresolvedFindings(out.ScrubFindings)); n != 1 {
+		t.Fatalf("after one waive: want 1 unresolved, got %d", n)
+	}
+
+	// Idempotent re-waive keeps the first waiver even if a different user retries.
+	if out, err = s.WaiveFinding(ctx, admin("root"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"}); err != nil {
+		t.Fatalf("re-waive: %v", err)
+	}
+	if out.ScrubFindings[0].WaivedBy != "alice" {
+		t.Fatalf("idempotent waive changed attribution: %+v", out.ScrubFindings[0])
+	}
+
+	// Admin waives the last finding; the gate is now clear.
+	out, err = s.WaiveFinding(ctx, admin("root"), c.ID, WaiveFindingRequest{Index: 1, Rule: "email-pii"})
+	if err != nil {
+		t.Fatalf("waive 1: %v", err)
+	}
+	if n := len(appcontent.UnresolvedFindings(out.ScrubFindings)); n != 0 {
+		t.Fatalf("after waiving all: want 0 unresolved, got %d", n)
+	}
+}
+
 var errRepo = errors.New("repo down")
 
 // TestGate_RepoFailures walks every gate operation against a failing repo:

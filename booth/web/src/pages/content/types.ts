@@ -4,9 +4,17 @@
 // reader, inline comments, peer-review threads, and illustration-request flow
 // (plan §3.2 B3) consume the API without a translation layer.
 
-export type ContentStatus = "draft" | "in_review" | "approved";
+// "published" is the terminal state C3 (ISI-7970) back-fills once approval opens
+// the PR; it is never set through the interactive status Select (see
+// contentStatuses), only by the publish action.
+export type ContentStatus = "draft" | "in_review" | "approved" | "published";
 
+// The statuses a human can pick in the status Select. "published" is excluded:
+// it is reached only by approving (the publish terminal action), never chosen.
 export const contentStatuses: ContentStatus[] = ["draft", "in_review", "approved"];
+
+/** How a draft entered /content (ISI-7968). Empty reads back as "manual". */
+export type ContentSource = "manual" | "recycle";
 
 export type ThreadStatus = "open" | "resolved";
 
@@ -38,12 +46,45 @@ export interface Anchor {
   quote?: string;
 }
 
+/** Where a recycled draft came from (nil for manual drafts); set at ingest. */
+export interface Origin {
+  repo: string;
+  issue?: number;
+}
+
+/**
+ * ScrubFinding is one secret/PII-scrub annotation on a draft body (C1/C2/C3
+ * contract, app/content.ScrubFinding). It renders as a review annotation, not a
+ * silent block: it gates the approval→publish action until it is resolved
+ * (removed by a C2 re-scrub) or explicitly waived by a reviewer (C4). A finding
+ * with waived=false still blocks, regardless of severity (fail-closed).
+ */
+export interface ScrubFinding {
+  rule: string;
+  severity?: string;
+  message?: string;
+  anchor?: Anchor;
+  waived?: boolean;
+  waivedBy?: string;
+}
+
 export interface Content {
   id: string;
   owner: string;
   title: string;
   bodyMd: string;
   status: ContentStatus;
+  /** How the draft entered /content; empty is read as "manual" (back-compat). */
+  source?: ContentSource;
+  /** Set for recycled drafts: the GitHub issue they were generated from. */
+  origin?: Origin;
+  /** Where the publish PR writes the draft; empty until known. */
+  targetRepo?: string;
+  targetPath?: string;
+  /** Secret/PII-scrub annotations (C2). Each blocks publish until resolved/waived. */
+  scrubFindings?: ScrubFinding[];
+  /** The publishing PR, back-filled by C3 once the draft is shipped. */
+  prUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -114,6 +155,28 @@ export interface UpdateContentRequest {
   title?: string;
   bodyMd?: string;
   status?: ContentStatus;
+}
+
+/**
+ * WaiveFindingRequest addresses one scrub finding to waive (C4, ISI-7972).
+ * index is its position in Content.scrubFindings; rule guards against a stale
+ * index after a concurrent re-scrub (the server rejects an index→rule mismatch).
+ */
+export interface WaiveFindingRequest {
+  index: number;
+  rule: string;
+}
+
+/** POST /v1/content/{id}/publish response (C3, ISI-7970). */
+export interface PublishDraftResult {
+  contentId: string;
+  repo: string;
+  path: string;
+  prNumber?: number;
+  prUrl: string;
+  branch?: string;
+  idempotent: boolean;
+  approver: string;
 }
 
 export interface CreateCommentRequest {

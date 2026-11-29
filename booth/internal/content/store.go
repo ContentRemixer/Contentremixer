@@ -61,6 +61,7 @@ const (
 	verbList   = "list"
 	verbUpdate = "update"
 	verbDelete = "delete"
+	verbWaive  = "waive" // reviewer waives one scrub finding (C4, ISI-7972)
 )
 
 // Repository is the persistence slice the gate depends on, declared as an
@@ -119,6 +120,18 @@ type UpdateContentRequest struct {
 	Status     *appcontent.ContentStatus `json:"status"`
 	TargetRepo *string                   `json:"targetRepo"`
 	TargetPath *string                   `json:"targetPath"`
+}
+
+// WaiveFindingRequest is the POST /v1/content/{id}/findings/waive payload (C4,
+// ISI-7972). Index is the finding's position in the Content.ScrubFindings slice
+// the caller just read; Rule, when set, must match that finding's rule — a guard
+// so a concurrent C2 re-scrub that reordered the slice cannot waive the wrong
+// finding. Waiving is the interactive counterpart to the system Backfill seam:
+// unlike Backfill it carries a session, so the waiver is attributed to the
+// reviewer (§6.4) and §6.3-gated against the draft owner.
+type WaiveFindingRequest struct {
+	Index int    `json:"index"`
+	Rule  string `json:"rule"`
 }
 
 // CreateCommentRequest is the POST /v1/content/{id}/comments payload.
@@ -248,6 +261,53 @@ func (s *Store) UpdateContent(ctx context.Context, sess auth.Session, id string,
 		return appcontent.Content{}, err
 	}
 	s.audit(ctx, sess, verbUpdate, kindContent, id, true)
+	return out, nil
+}
+
+// WaiveFinding records a reviewer's explicit waiver of ONE scrub finding so it
+// no longer blocks the approval→publish gate (C4, ISI-7972). It is the human
+// counterpart to the system Backfill seam C2/C3 use: §6.3-gated against the
+// draft owner and audited under the caller, with WaivedBy stamped from the
+// session (§6.4 attribution). The finding is addressed by index plus a rule
+// guard so a concurrent re-scrub cannot waive the wrong one; waiving an already
+// waived finding is an idempotent no-op that keeps the first waiver's name.
+// Resolution — the finding dropping out of the slice entirely — is C2's
+// re-scrub of a fixed body, not this call (plan: findings are resolved OR
+// waived; waive is the keep-but-accept decision).
+func (s *Store) WaiveFinding(ctx context.Context, sess auth.Session, id string, req WaiveFindingRequest) (appcontent.Content, error) {
+	cur, err := s.db.GetContent(ctx, id)
+	if err != nil {
+		return appcontent.Content{}, err
+	}
+	if !s.authorize(sess, cur.OwnerSubject) {
+		s.audit(ctx, sess, verbWaive, kindContent, id, false)
+		return appcontent.Content{}, ErrForbidden
+	}
+	if req.Index < 0 || req.Index >= len(cur.ScrubFindings) {
+		s.audit(ctx, sess, verbWaive, kindContent, id, false)
+		return appcontent.Content{}, fmt.Errorf("%w: finding index %d out of range (%d finding(s))", ErrBadRequest, req.Index, len(cur.ScrubFindings))
+	}
+	// Replace the slice wholesale (ContentPatch semantics) rather than mutating
+	// the stored value in place.
+	findings := append([]appcontent.ScrubFinding(nil), cur.ScrubFindings...)
+	f := findings[req.Index]
+	if req.Rule != "" && f.Rule != req.Rule {
+		s.audit(ctx, sess, verbWaive, kindContent, id, false)
+		return appcontent.Content{}, fmt.Errorf("%w: finding %d is %q, not %q (re-scrubbed?)", ErrBadRequest, req.Index, f.Rule, req.Rule)
+	}
+	if f.Waived { // idempotent: keep the original waiver's attribution
+		s.audit(ctx, sess, verbWaive, kindContent, id, true)
+		return cur, nil
+	}
+	f.Waived = true
+	f.WaivedBy = sess.Subject
+	findings[req.Index] = f
+	out, err := s.db.UpdateContent(ctx, id, appcontent.ContentPatch{ScrubFindings: findings})
+	if err != nil {
+		s.audit(ctx, sess, verbWaive, kindContent, id, false)
+		return appcontent.Content{}, err
+	}
+	s.audit(ctx, sess, verbWaive, kindContent, id, true)
 	return out, nil
 }
 

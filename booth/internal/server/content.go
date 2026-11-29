@@ -24,6 +24,7 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	mux.Handle("GET /v1/content/{id}", s.protect(s.getContent))
 	mux.Handle("PUT /v1/content/{id}", s.protect(s.updateContent))
 	mux.Handle("DELETE /v1/content/{id}", s.protect(s.deleteContent))
+	mux.Handle("POST /v1/content/{id}/findings/waive", s.protect(s.waiveFinding))
 	mux.Handle("GET /v1/content/{id}/comments", s.protect(s.listComments))
 	mux.Handle("POST /v1/content/{id}/comments", s.protect(s.createComment))
 	mux.Handle("POST /v1/content/{id}/comments/{commentId}/resolve", s.protect(s.resolveComment))
@@ -104,6 +105,29 @@ func (s *Server) updateContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.content.UpdateContent(r.Context(), sess, r.PathValue("id"), req)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// waiveFinding records a reviewer's explicit waiver of one scrub finding so it
+// stops blocking the approval→publish gate (C4, ISI-7972). The gate predicate
+// lives in app/content (UnresolvedFindings); this route persists the human
+// decision the publish action then reads.
+func (s *Server) waiveFinding(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	var req content.WaiveFindingRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	c, err := s.content.WaiveFinding(r.Context(), sess, r.PathValue("id"), req)
 	if err != nil {
 		s.writeContentErr(w, err)
 		return

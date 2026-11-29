@@ -4,16 +4,20 @@
 // reader, inline comments, peer-review threads, and illustration-request flow
 // (plan §3.2 B3) consume the API without a translation layer.
 
-// "published" is the terminal state C3 (ISI-7970) back-fills once approval opens
-// the PR; it is never set through the interactive status Select (see
-// contentStatuses), only by the publish action.
 export type ContentStatus = "draft" | "in_review" | "approved" | "published";
 
-// The statuses a human can pick in the status Select. "published" is excluded:
-// it is reached only by approving (the publish terminal action), never chosen.
+// Statuses a user can SELECT in the UI. "published" is a first-class,
+// API-returned status (the terminal state C3 back-fills once approval opens the
+// PR) but is never chosen interactively, so it is intentionally excluded from
+// the dropdown array while remaining a valid, displayable ContentStatus
+// (ISI-7971 review F1).
 export const contentStatuses: ContentStatus[] = ["draft", "in_review", "approved"];
 
-/** How a draft entered /content (ISI-7968). Empty reads back as "manual". */
+/**
+ * ContentSource records how a draft entered /content (ISI-7968): "manual" is
+ * authored in the web UI, "recycle" is deposited from a GitHub issue. Absent on
+ * pre-redesign rows, which the server reads back as "manual".
+ */
 export type ContentSource = "manual" | "recycle";
 
 export type ThreadStatus = "open" | "resolved";
@@ -74,11 +78,13 @@ export interface Content {
   title: string;
   bodyMd: string;
   status: ContentStatus;
-  /** How the draft entered /content; empty is read as "manual" (back-compat). */
-  source?: ContentSource;
+  /** How the draft entered /content (ISI-7968). */
+  source: ContentSource;
   /** Set for recycled drafts: the GitHub issue they were generated from. */
   origin?: Origin;
-  /** Where the publish PR writes the draft; empty until known. */
+  /** Where the draft is destined to be published — the file C3's PR writes.
+   * A draft is PR-eligible (approvable) only once BOTH are set (ISI-7971);
+   * empty until a target is bound. */
   targetRepo?: string;
   targetPath?: string;
   /** Secret/PII-scrub annotations (C2). Each blocks publish until resolved/waived. */
@@ -149,12 +155,20 @@ export type IllustrationRequest = AgentRequest;
 export interface CreateContentRequest {
   title: string;
   bodyMd: string;
+  /** Optional at authoring time (ISI-7971): bind the publish target now, or
+   * leave empty and bind it later via update before approving. */
+  targetRepo?: string;
+  targetPath?: string;
 }
 
 export interface UpdateContentRequest {
   title?: string;
   bodyMd?: string;
   status?: ContentStatus;
+  /** Bind/rebind the publish target. A draft cannot be set to "approved"
+   * unless both are non-empty (server-enforced, ISI-7971). */
+  targetRepo?: string;
+  targetPath?: string;
 }
 
 /**

@@ -10,6 +10,10 @@ RUN go mod download
 COPY cmd/main.go cmd/main.go
 COPY api/ api/
 COPY internal/ internal/
+# content/ holds the shared ContentDraft domain + ingest seam (app/content).
+# The recycle terminus deposits ContentDrafts through it (C2, ISI-7969), so the
+# operator binary now imports it and the package must be in the build context.
+COPY content/ content/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64     go build -a -ldflags "-X main.version=" -o manager cmd/main.go
 
 # Runtime: alpine instead of distroless/static (ISI-7191). The recycle

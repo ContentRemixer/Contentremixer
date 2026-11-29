@@ -19,6 +19,8 @@ export interface Highlight {
   commentId: string;
   active?: boolean;
   resolved?: boolean;
+  /** "finding" renders a scrub-finding anchor in warn (C4); default comment. */
+  tone?: "comment" | "finding";
 }
 
 interface RenderOpts {
@@ -131,6 +133,7 @@ function renderLine(
           key={segKey}
           active={hl.active}
           resolved={hl.resolved}
+          tone={hl.tone}
           onClick={onMarkClick ? () => onMarkClick(hl.commentId) : undefined}
         >
           {formatted}

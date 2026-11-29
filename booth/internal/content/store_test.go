@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/booth/auth"
@@ -20,6 +21,10 @@ type fakeRepo struct {
 	threads  map[string]appcontent.ReviewThread
 	messages map[string][]appcontent.ReviewMessage
 	requests map[string]appcontent.IllustrationRequest
+
+	// beforeUpdate, when set, runs at the top of UpdateContent to simulate a
+	// concurrent writer landing between a caller's read and its CAS write.
+	beforeUpdate func(id string)
 }
 
 func newFakeRepo() *fakeRepo {
@@ -68,9 +73,15 @@ func (f *fakeRepo) UpdateContent(_ context.Context, id string, patch appcontent.
 	if f.fail {
 		return appcontent.Content{}, errRepo
 	}
+	if f.beforeUpdate != nil {
+		f.beforeUpdate(id)
+	}
 	c, ok := f.contents[id]
 	if !ok {
 		return appcontent.Content{}, appcontent.ErrNotFound
+	}
+	if patch.ExpectUpdatedAt != nil && !c.UpdatedAt.Equal(*patch.ExpectUpdatedAt) {
+		return appcontent.Content{}, appcontent.ErrConflict
 	}
 	if patch.Title != nil {
 		c.Title = *patch.Title
@@ -767,6 +778,116 @@ func TestGate_BadRequests(t *testing.T) {
 	}
 	if _, err := s.CreateContent(ctx, admin("root"), CreateContentRequest{Title: fmt.Sprintf("%d", 1)}); err != nil {
 		t.Fatalf("admin create: %v", err)
+	}
+}
+
+// TestWaiveFinding covers the C4 interactive waive route (ISI-7972): §6.3 gate,
+// index/rule guards, WaivedBy attribution, idempotency, and that a waived
+// finding clears the shared publish gate (app/content.UnresolvedFindings).
+func TestWaiveFinding(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+
+	c := mustCreate(t, s, devrel("alice"), "Doc")
+	// Seed two scrub findings directly on the stored row (C2 populates these via
+	// Backfill in production; the interactive route only waives).
+	seeded := repo.contents[c.ID]
+	seeded.ScrubFindings = []appcontent.ScrubFinding{
+		{Rule: "aws-access-key", Severity: "block", Message: "key in body"},
+		{Rule: "email-pii", Severity: "warn"},
+	}
+	repo.contents[c.ID] = seeded
+
+	// A non-owner DevRel cannot waive (§6.3).
+	if _, err := s.WaiveFinding(ctx, devrel("mallory"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-owner waive: want ErrForbidden, got %v", err)
+	}
+	// Rule guard rejects a stale index→rule mismatch.
+	if _, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 0, Rule: "email-pii"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("rule mismatch: want ErrBadRequest, got %v", err)
+	}
+	// Out-of-range index rejected.
+	if _, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 9}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("index out of range: want ErrBadRequest, got %v", err)
+	}
+
+	// Owner waives finding 0; still one unresolved (finding 1) so the gate holds.
+	out, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"})
+	if err != nil {
+		t.Fatalf("waive 0: %v", err)
+	}
+	if !out.ScrubFindings[0].Waived || out.ScrubFindings[0].WaivedBy != "alice" {
+		t.Fatalf("finding 0 not attributed to alice: %+v", out.ScrubFindings[0])
+	}
+	if n := len(appcontent.UnresolvedFindings(out.ScrubFindings)); n != 1 {
+		t.Fatalf("after one waive: want 1 unresolved, got %d", n)
+	}
+
+	// Idempotent re-waive keeps the first waiver even if a different user retries.
+	if out, err = s.WaiveFinding(ctx, admin("root"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"}); err != nil {
+		t.Fatalf("re-waive: %v", err)
+	}
+	if out.ScrubFindings[0].WaivedBy != "alice" {
+		t.Fatalf("idempotent waive changed attribution: %+v", out.ScrubFindings[0])
+	}
+
+	// Admin waives the last finding; the gate is now clear.
+	out, err = s.WaiveFinding(ctx, admin("root"), c.ID, WaiveFindingRequest{Index: 1, Rule: "email-pii"})
+	if err != nil {
+		t.Fatalf("waive 1: %v", err)
+	}
+	if n := len(appcontent.UnresolvedFindings(out.ScrubFindings)); n != 0 {
+		t.Fatalf("after waiving all: want 0 unresolved, got %d", n)
+	}
+}
+
+// TestWaiveFindingConcurrentRescrub proves the ISI-8005 fix: a C2 Backfill
+// re-scrub that rewrites scrub_findings between the waive's read and its write
+// is detected (CAS on updated_at → ErrConflict) and the retry re-applies the
+// waive against the FRESH slice, so a newly-found block is preserved rather than
+// clobbered by the waive's stale snapshot.
+func TestWaiveFindingConcurrentRescrub(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+
+	c := mustCreate(t, s, devrel("alice"), "Doc")
+	base := repo.contents[c.ID]
+	base.UpdatedAt = time.Unix(1000, 0)
+	base.ScrubFindings = []appcontent.ScrubFinding{
+		{Rule: "aws-access-key", Severity: "block", Message: "key in body"},
+	}
+	repo.contents[c.ID] = base
+
+	// Simulate a C2 re-scrub committing once — after the waive has read the row
+	// but before it writes — appending a newly-found block and bumping updated_at.
+	fired := false
+	repo.beforeUpdate = func(id string) {
+		if fired {
+			return
+		}
+		fired = true
+		cur := repo.contents[id]
+		cur.ScrubFindings = append(append([]appcontent.ScrubFinding(nil), cur.ScrubFindings...),
+			appcontent.ScrubFinding{Rule: "gcp-service-account", Severity: "block", Message: "new leak"})
+		cur.UpdatedAt = cur.UpdatedAt.Add(time.Second)
+		repo.contents[id] = cur
+	}
+
+	out, err := s.WaiveFinding(ctx, devrel("alice"), c.ID, WaiveFindingRequest{Index: 0, Rule: "aws-access-key"})
+	if err != nil {
+		t.Fatalf("waive under concurrent re-scrub: %v", err)
+	}
+	if !fired {
+		t.Fatal("test bug: concurrent re-scrub hook never fired")
+	}
+	if len(out.ScrubFindings) != 2 {
+		t.Fatalf("re-scrub finding clobbered: want 2 findings, got %d (%+v)", len(out.ScrubFindings), out.ScrubFindings)
+	}
+	if !out.ScrubFindings[0].Waived || out.ScrubFindings[0].WaivedBy != "alice" {
+		t.Fatalf("finding 0 not waived by alice: %+v", out.ScrubFindings[0])
+	}
+	if out.ScrubFindings[1].Rule != "gcp-service-account" || out.ScrubFindings[1].Waived {
+		t.Fatalf("newly-found finding dropped or wrongly waived: %+v", out.ScrubFindings[1])
 	}
 }
 

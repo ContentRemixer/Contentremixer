@@ -36,13 +36,17 @@ export function CommentMark({
   children,
   active,
   resolved,
+  tone = "comment",
   onClick,
 }: {
   children: ReactNode;
   active?: boolean;
   resolved?: boolean;
+  /** "finding" tints a scrub-finding anchor in warn (C4); default is a comment. */
+  tone?: "comment" | "finding";
   onClick?: () => void;
 }) {
+  const finding = tone === "finding";
   return (
     <mark
       role="button"
@@ -58,8 +62,10 @@ export function CommentMark({
         "cursor-pointer rounded-sm bg-transparent px-0.5 transition-colors",
         resolved
           ? "underline decoration-dotted decoration-text-muted/50"
-          : "bg-accent/15 hover:bg-accent/25 decoration-clone",
-        active && !resolved && "bg-accent/30 ring-1 ring-accent/50",
+          : finding
+            ? "bg-warn/15 hover:bg-warn/25 decoration-clone"
+            : "bg-accent/15 hover:bg-accent/25 decoration-clone",
+        active && !resolved && (finding ? "bg-warn/30 ring-1 ring-warn/50" : "bg-accent/30 ring-1 ring-accent/50"),
       )}
     >
       {children}

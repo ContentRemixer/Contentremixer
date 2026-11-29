@@ -15,6 +15,11 @@ import (
 // exist. The Booth gate surfaces it as HTTP 404.
 var ErrNotFound = errors.New("content: not found")
 
+// ErrConflict is returned by UpdateContent when a ContentPatch.ExpectUpdatedAt
+// optimistic-lock guard no longer matches the stored row — i.e. another writer
+// updated it since the caller read it. The Booth gate surfaces it as HTTP 409.
+var ErrConflict = errors.New("content: update conflict")
+
 // Store is the Postgres persistence for the content-collaboration domain. It
 // performs NO authorization (see the package comment); the §6.3 gate lives in
 // booth/internal/content.
@@ -156,8 +161,13 @@ func (s *Store) ListContents(ctx context.Context, ownerFilter string) ([]Content
 // It writes ONLY the columns the patch names (not a read-modify-write of every
 // mutable column), so two concurrent writers of disjoint fields don't clobber
 // each other — e.g. a C2 scrub back-fill of scrubFindings cannot drop a user's
-// in-flight title/body edit, and vice-versa. (Still a last-writer-wins race for
-// the SAME column, which no caller contends on.)
+// in-flight title/body edit, and vice-versa.
+//
+// For the SAME column it is last-writer-wins by default. A read-modify-write
+// caller that DOES contend on a column (C4 WaiveFinding vs a C2 re-scrub, both
+// rewriting scrub_findings) sets patch.ExpectUpdatedAt to opt into an
+// optimistic-lock CAS: the UPDATE then fires only if updated_at is unchanged,
+// else ErrConflict, so the caller re-reads and re-applies instead of clobbering.
 func (s *Store) UpdateContent(ctx context.Context, id string, patch ContentPatch) (Content, error) {
 	sets := []string{"updated_at = now()"}
 	args := []any{id}
@@ -190,11 +200,23 @@ func (s *Store) UpdateContent(ctx context.Context, id string, patch ContentPatch
 	if patch.PRURL != nil {
 		add("pr_url", *patch.PRURL)
 	}
-	ct, err := s.pool.Exec(ctx, `UPDATE booth.contents SET `+strings.Join(sets, ", ")+` WHERE id = $1`, args...)
+	where := "id = $1"
+	if patch.ExpectUpdatedAt != nil {
+		args = append(args, *patch.ExpectUpdatedAt)
+		where += fmt.Sprintf(" AND updated_at = $%d", len(args))
+	}
+	ct, err := s.pool.Exec(ctx, `UPDATE booth.contents SET `+strings.Join(sets, ", ")+` WHERE `+where, args...)
 	if err != nil {
 		return Content{}, fmt.Errorf("content: update content: %w", err)
 	}
 	if ct.RowsAffected() == 0 {
+		// Zero rows under a CAS guard means the row still exists but its
+		// updated_at moved (lost optimistic lock); only otherwise is it missing.
+		if patch.ExpectUpdatedAt != nil {
+			if _, err := s.GetContent(ctx, id); err == nil {
+				return Content{}, ErrConflict
+			}
+		}
 		return Content{}, ErrNotFound
 	}
 	return s.GetContent(ctx, id)

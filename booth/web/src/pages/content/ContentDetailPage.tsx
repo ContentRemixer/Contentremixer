@@ -25,6 +25,7 @@ import { renderMarkdown } from "./markdown";
 import type { Highlight } from "./markdown";
 import { CommentsRail } from "./CommentsRail";
 import { ReviewThreadList } from "./ReviewThreadList";
+import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
 import { contentStatuses } from "./types";
@@ -44,6 +45,12 @@ const statusMeta: Record<ContentStatus, { label: string; tone: BadgeTone }> = {
   in_review: { label: "In review", tone: "warning" },
   approved: { label: "Approved", tone: "success" },
   published: { label: "Published", tone: "primary" },
+};
+
+// Source badge (C4): how the draft entered /content. Empty reads as manual.
+const sourceMeta: Record<"manual" | "recycle", { label: string; tone: BadgeTone }> = {
+  manual: { label: "Manual", tone: "neutral" },
+  recycle: { label: "Recycled", tone: "accent" },
 };
 
 interface Selection {
@@ -77,6 +84,9 @@ export function ContentDetailPage() {
   const [reviewCreating, setReviewCreating] = useState(false);
   const [illusBusyId, setIllusBusyId] = useState<string | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  const [waiveBusyIndex, setWaiveBusyIndex] = useState<number | null>(null);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [activeFindingIndex, setActiveFindingIndex] = useState<number | null>(null);
 
   // Publish-target binding (ISI-7971). Seeded from the loaded document; a draft
   // is PR-eligible — approvable onto C3's PR path — only once both are set.
@@ -129,11 +139,24 @@ export function ContentDetailPage() {
       active: c.id === activeCommentId,
       resolved: c.resolved,
     }));
+    // Scrub findings with a local anchor render as warn-tinted annotations
+    // (C4). A waived finding is shown resolved (dotted) rather than tinted.
+    (content?.scrubFindings ?? []).forEach((f, i) => {
+      if (!f.anchor) return;
+      hs.push({
+        start: f.anchor.start,
+        end: f.anchor.end,
+        commentId: `finding:${i}`,
+        tone: "finding",
+        active: i === activeFindingIndex,
+        resolved: f.waived,
+      });
+    });
     if (pendingAnchor) {
       hs.push({ start: pendingAnchor.start, end: pendingAnchor.end, commentId: "__pending__", active: true });
     }
     return hs;
-  }, [comments, activeCommentId, pendingAnchor]);
+  }, [comments, activeCommentId, pendingAnchor, content?.scrubFindings, activeFindingIndex]);
 
   const body = useMemo(
     () =>
@@ -142,6 +165,11 @@ export function ContentDetailPage() {
             highlights,
             onMarkClick: (commentId) => {
               if (commentId === "__pending__") return;
+              if (commentId.startsWith("finding:")) {
+                setActiveFindingIndex(Number(commentId.slice("finding:".length)));
+                setTab("review");
+                return;
+              }
               setActiveCommentId(commentId);
               setTab("comments");
             },
@@ -325,6 +353,38 @@ export function ContentDetailPage() {
     }
   }
 
+  async function waiveFinding(index: number, rule: string) {
+    setWaiveBusyIndex(index);
+    try {
+      const updated = await contentApi.waiveFinding(id, { index, rule });
+      setContent(updated);
+    } catch (err) {
+      toast({ tone: "warning", title: "Could not waive finding", description: errMsg(err) });
+    } finally {
+      setWaiveBusyIndex(null);
+    }
+  }
+
+  async function publishDraft() {
+    if (!content) return;
+    setPublishBusy(true);
+    try {
+      const res = await contentApi.publish(id);
+      // Reflect the terminal state locally without a full reload flash.
+      setContent((prev) => (prev ? { ...prev, status: "published", prUrl: res.prUrl } : prev));
+      toast({
+        tone: "success",
+        title: res.idempotent ? "Already published" : "Published — PR opened",
+        description: res.prUrl,
+      });
+    } catch (err) {
+      // 409 = scrub gate still blocks; 400 = no publish target; surface verbatim.
+      toast({ tone: "warning", title: "Could not publish", description: errMsg(err) });
+    } finally {
+      setPublishBusy(false);
+    }
+  }
+
   if (loading) return <FullScreenLoader label="Loading document…" />;
 
   if (loadError) {
@@ -355,7 +415,26 @@ export function ContentDetailPage() {
 
   if (!content) return null;
   const meta = statusMeta[content.status];
-  const prEligible = !!(content.targetRepo && content.targetPath);
+  const source = sourceMeta[content.source === "recycle" ? "recycle" : "manual"];
+  const findings = content.scrubFindings ?? [];
+  const unresolvedFindings = findings.filter((f) => !f.waived).length;
+  const hasTarget = Boolean(content.targetRepo && content.targetPath);
+  const isPublished = content.status === "published";
+  // The approval→publish terminal action (C3) is permitted from in_review or
+  // approved, with a target set and no unresolved scrub findings. The button
+  // mirrors the server gate so a reviewer sees WHY it is disabled before trying.
+  const publishBlockedReason = isPublished
+    ? null
+    : !hasTarget
+      ? "This draft has no publish target yet."
+      : content.status !== "in_review" && content.status !== "approved"
+        ? "Move the draft to In review or Approved to publish."
+        : unresolvedFindings > 0
+          ? `Resolve or waive ${unresolvedFindings} scrub finding${unresolvedFindings === 1 ? "" : "s"} first.`
+          : null;
+  const canPublish = !isPublished && publishBlockedReason === null;
+  // Target binding (ISI-7971): a draft is PR-eligible only once both are set.
+  const prEligible = hasTarget;
   const targetDirty =
     targetRepo.trim() !== (content.targetRepo ?? "") ||
     targetPath.trim() !== (content.targetPath ?? "");
@@ -379,25 +458,30 @@ export function ContentDetailPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Badge tone={source.tone}>{source.label}</Badge>
             <Badge tone={meta.tone} dot>
               {meta.label}
             </Badge>
-            <Select
-              value={content.status}
-              onValueChange={(v) => void changeStatus(v as ContentStatus)}
-              disabled={statusBusy}
-            >
-              <SelectTrigger className="h-9 w-36" aria-label="Document status">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {contentStatuses.map((s) => (
-                  <SelectItem key={s} value={s}>
-                    {statusMeta[s].label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {/* Published is terminal — the Select only drives the pre-publish
+                lifecycle, so it drops out once the PR is open. */}
+            {isPublished ? null : (
+              <Select
+                value={content.status}
+                onValueChange={(v) => void changeStatus(v as ContentStatus)}
+                disabled={statusBusy}
+              >
+                <SelectTrigger className="h-9 w-36" aria-label="Document status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {contentStatuses.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {statusMeta[s].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
         </div>
       </header>
@@ -472,7 +556,17 @@ export function ContentDetailPage() {
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList className="w-full">
               <TabsTrigger value="comments">Comments ({comments.length})</TabsTrigger>
-              <TabsTrigger value="review">Review ({reviews.length})</TabsTrigger>
+              <TabsTrigger value="review">
+                Review ({reviews.length})
+                {unresolvedFindings > 0 ? (
+                  <span
+                    className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warn/15 px-1 text-[10px] font-semibold text-warn"
+                    title={`${unresolvedFindings} scrub finding(s) to resolve`}
+                  >
+                    {unresolvedFindings}
+                  </span>
+                ) : null}
+              </TabsTrigger>
               <TabsTrigger value="art">Art ({illustrations.length})</TabsTrigger>
             </TabsList>
 
@@ -491,6 +585,15 @@ export function ContentDetailPage() {
             </TabsContent>
 
             <TabsContent value="review" className="mt-4 flex flex-col gap-4">
+              {/* Scrub findings (C4): secret/PII annotations surfaced as a
+                  review surface, each waivable. Every unwaived finding blocks
+                  the approval→publish action below. */}
+              <ScrubFindingsPanel
+                findings={findings}
+                busyIndex={waiveBusyIndex}
+                onWaive={(index, rule) => void waiveFinding(index, rule)}
+                onFocus={(index) => setActiveFindingIndex(index)}
+              />
               {/* M5 document-level peer review: Approve / Request changes drive
                   the document status (the existing publish gate); a free-text
                   note opens a review thread so nothing is dropped. ponytail:
@@ -518,6 +621,48 @@ export function ContentDetailPage() {
                 onResolve={resolveReview}
                 onCreate={createReview}
               />
+
+              {/* Terminal action (C3, ISI-7970): approving opens exactly one PR
+                  to the draft's target. Disabled — with the reason shown — until
+                  the scrub gate is clear and a target is set. */}
+              <section className="rounded-lg border border-border bg-surface p-4 shadow-card">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-text">Publish</h3>
+                  {isPublished ? <Badge tone="info" dot>Published</Badge> : null}
+                </div>
+                {content.prUrl ? (
+                  <p className="mt-2 text-sm">
+                    <a
+                      href={content.prUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+                    >
+                      View pull request →
+                    </a>
+                  </p>
+                ) : (
+                  <>
+                    <p className="mt-2 text-xs text-text-muted">
+                      {content.targetRepo && content.targetPath
+                        ? `Opens a PR to ${content.targetRepo} · ${content.targetPath}.`
+                        : "Set a publish target to enable approval."}
+                    </p>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="mt-3"
+                      disabled={!canPublish || publishBusy}
+                      onClick={() => void publishDraft()}
+                    >
+                      {publishBusy ? "Opening PR…" : "Approve & open PR"}
+                    </Button>
+                    {publishBlockedReason ? (
+                      <p className="mt-2 text-xs text-warn">{publishBlockedReason}</p>
+                    ) : null}
+                  </>
+                )}
+              </section>
             </TabsContent>
 
             <TabsContent value="art" className="mt-4">

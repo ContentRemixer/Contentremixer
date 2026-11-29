@@ -245,6 +245,13 @@ type ContentPatch struct {
 	TargetPath    *string
 	ScrubFindings []ScrubFinding // non-nil replaces the stored slice
 	PRURL         *string
+
+	// ExpectUpdatedAt, when non-nil, turns the write into an optimistic-lock
+	// CAS: the UPDATE only fires if the row's updated_at still equals this
+	// value, else UpdateContent returns ErrConflict. It lets a read-modify-write
+	// caller (C4 WaiveFinding) detect a racing full-slice writer (C2 Backfill
+	// re-scrub) instead of silently clobbering it. Nil keeps last-writer-wins.
+	ExpectUpdatedAt *time.Time
 }
 
 // Anchor pins a comment (or illustration request) to a text range of the

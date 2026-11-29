@@ -325,6 +325,7 @@ func (s *Server) updateIllustrationRequest(w http.ResponseWriter, r *http.Reques
 
 // writeContentErr maps the content gate's sentinel errors to HTTP codes:
 // ErrForbidden → 403 (§6.3 denial), ErrNotFound → 404, ErrBadRequest → 400,
+// ErrConflict → 409 (optimistic-lock miss; client re-reads and retries),
 // anything else → 500 (logged).
 func (s *Server) writeContentErr(w http.ResponseWriter, err error) {
 	switch {
@@ -332,6 +333,8 @@ func (s *Server) writeContentErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, content.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, content.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict: content changed, please retry")
 	case errors.Is(err, content.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:

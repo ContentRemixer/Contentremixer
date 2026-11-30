@@ -85,7 +85,7 @@ the [repo README](../README.md).
 GitHub issue (recycle:* labels)
         │  GitHub App webhook → ack comment (resolved routes)
         ▼
-Operator pipeline:  analyze ──▶ write (styles/<format>.md) ──▶ check (Mastering: brand voice + scrub)
+Operator pipeline:  analyze ──▶ write (ContentStyle CR per format) ──▶ check (Mastering: brand voice + scrub)
         │
         ▼
 Pull request (recycled/<slug>/ + Sample clearance)  ──▶  human review  ──▶  merge  ──▶  The Drop

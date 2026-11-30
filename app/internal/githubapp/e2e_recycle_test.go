@@ -339,7 +339,19 @@ func newE2EServer(t *testing.T, checkout, ghURL, llmURL string) *Server {
 	runner := &pr.Runner{
 		Analyzer: &analyzer.Analyzer{FS: sourceFS},
 		Writer: &writer.Writer{
-			FS:       sourceFS,
+			FS: sourceFS,
+			// ISI-7965 W5: the ContentStyle CR is the sole style source. The
+			// resolver returns the blog guide (still carrying styleMarker) so the
+			// end-to-end assertion that the marker reaches the model holds.
+			Styles: writer.StyleResolverFunc(func(context.Context, pipeline.RunContext, string) (writer.StyleGuide, error) {
+				return writer.StyleGuide{
+					Guide: "# Blog post style guide\n" + styleMarker + "\n" +
+						"- Title states the problem; intro states the pain in two sentences\n" +
+						"- H2 sections; end with \"what we learned\"\n" +
+						"- Tone: practitioner to practitioner, no marketing voice\n",
+					Source: "contentstyle:test/blog",
+				}, nil
+			}),
 			Generate: writer.LiteLLMGenerator(&litellm.Client{BaseURL: llmURL}),
 		},
 		Checker:   checker.New(),
@@ -474,13 +486,13 @@ func TestE2E_RecycleBlogOnTeleprompterSource_OpensStyledBlogPR(t *testing.T) {
 	llm.mu.Lock()
 	defer llm.mu.Unlock()
 
-	// 1. The model was called THROUGH styles/blog.md (styled) with the
-	//    teleprompter body (right source analyzed).
+	// 1. The model was called THROUGH the ContentStyle CR guide (styled) with
+	//    the teleprompter body (right source analyzed).
 	if !llm.called {
 		t.Fatal("LiteLLM gateway was never called — the writer did not run")
 	}
 	if !strings.Contains(llm.system, styleMarker) {
-		t.Errorf("model system prompt did not embed styles/blog.md (no %q):\n%s", styleMarker, llm.system)
+		t.Errorf("model system prompt did not embed the contentstyle:test/blog guide (no %q):\n%s", styleMarker, llm.system)
 	}
 	if !strings.Contains(llm.system, "blog-format Mix") {
 		t.Errorf("model was not asked for a blog-format Mix:\n%s", llm.system)

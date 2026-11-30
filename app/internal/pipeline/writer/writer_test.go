@@ -3,6 +3,7 @@ package writer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,14 +13,32 @@ import (
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline"
 )
 
-// fixtureFS serves the testdata tree (style-guide fixtures) without a git
-// dependency.
+// fixtureFS serves the testdata tree (skill-pack + style fixtures) without a
+// git dependency.
 type fixtureFS struct {
 	root string
 }
 
 func (f fixtureFS) ReadFile(name string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(f.root, filepath.FromSlash(name)))
+}
+
+// fixtureStyles is a test StyleResolver that reads the style guide from the
+// fixture tree's styles/<format>.md and returns it with a contentstyle source
+// label — so the CR-only writer (ISI-7965 W5) resolves guides from the same
+// testdata content it used to read from disk directly.
+type fixtureStyles struct{ fs fixtureFS }
+
+func (r fixtureStyles) ResolveStyleGuide(ctx context.Context, rc pipeline.RunContext, format string) (StyleGuide, error) {
+	b, err := r.fs.ReadFile("styles/" + format + ".md")
+	if err != nil {
+		return StyleGuide{}, fmt.Errorf("%w: %v", ErrNoContentStyle, err)
+	}
+	g := strings.TrimSpace(string(b))
+	if g == "" {
+		return StyleGuide{}, fmt.Errorf("%w: empty", ErrNoContentStyle)
+	}
+	return StyleGuide{Guide: g, Source: "contentstyle:test/" + format}, nil
 }
 
 const testCommit = "3ae0a89b00000000000000000000000000000000"
@@ -43,7 +62,12 @@ Rotate early, rotate often.
 var fixedNow = time.Date(2026, 11, 5, 4, 0, 0, 0, time.UTC)
 
 func newWriter(gen Generator) *Writer {
-	return &Writer{FS: fixtureFS{root: "testdata"}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	return &Writer{
+		FS:       fixtureFS{root: "testdata"},
+		Styles:   fixtureStyles{fs: fixtureFS{root: "testdata"}},
+		Generate: gen,
+		Now:      func() time.Time { return fixedNow },
+	}
 }
 
 func teleprompterSample() pipeline.Sample {
@@ -193,7 +217,7 @@ func TestPromptConditionsOnStyleBriefAndNotes(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 	for _, wantSub := range []string{
-		"styles/blog.md",                   // the selected style file is named
+		"contentstyle:test/blog",           // the resolved style source is named
 		"Title with the problem in it",     // style guide verbatim
 		"no marketing voice",               // style guide verbatim
 		"# <title>",                        // output contract
@@ -220,10 +244,10 @@ func TestPromptSelectsStyleFileByOutputFormat(t *testing.T) {
 	if _, err := newWriter(gen).Write(context.Background(), rc, teleprompterSample()); err != nil {
 		t.Fatalf("Write (short): %v", err)
 	}
-	if !strings.Contains(last.System, "styles/short.md") || !strings.Contains(last.System, "Hook in the first 3 seconds") {
-		t.Fatalf("short run did not load styles/short.md verbatim:\n%s", last.System)
+	if !strings.Contains(last.System, "contentstyle:test/short") || !strings.Contains(last.System, "Hook in the first 3 seconds") {
+		t.Fatalf("short run did not resolve the short style guide verbatim:\n%s", last.System)
 	}
-	if strings.Contains(last.System, "styles/blog.md") {
+	if strings.Contains(last.System, "contentstyle:test/blog") {
 		t.Fatalf("blog style leaked into a short run:\n%s", last.System)
 	}
 	if strings.Contains(last.Prompt, "Angle / audience notes") {
@@ -289,7 +313,7 @@ func TestWriteInjectsPersonaOverlay(t *testing.T) {
 	}
 	// System prompt: self-description after the style guide; style still present.
 	for _, wantSub := range []string{
-		"styles/blog.md",
+		"contentstyle:test/blog",
 		"persona self-description",
 		"Writes dry, example-first prose for platform engineers.",
 		"style guide outranks the persona voice",
@@ -299,7 +323,7 @@ func TestWriteInjectsPersonaOverlay(t *testing.T) {
 		}
 	}
 	// Self-description must come AFTER the style guide (precedence, §5.3).
-	if strings.Index(last.System, "styles/blog.md") > strings.Index(last.System, "persona self-description") {
+	if strings.Index(last.System, "contentstyle:test/blog") > strings.Index(last.System, "persona self-description") {
 		t.Fatalf("self-description block precedes the style guide:\n%s", last.System)
 	}
 	// User prompt: exemplars block with both exemplar texts + the tone-only guard.
@@ -392,18 +416,21 @@ func TestWriteErrors(t *testing.T) {
 			wantSub: "empty body",
 		},
 		{
-			name:    "missing style file",
+			// The resolver finds no guide for tutorial (no fixture) → fail-closed.
+			name:    "unresolved style (resolver errors)",
 			w:       newWriter(okGen),
 			rc:      pipeline.RunContext{OutputFormat: FormatTutorial},
 			sample:  teleprompterSample(),
-			wantSub: "reading styles/tutorial.md",
+			wantSub: "resolving ContentStyle guide",
 		},
 		{
-			name:    "empty style file",
+			// The resolver returns an empty guide (teleprompter fixture is empty)
+			// → fail-closed; no repo fallback (ISI-7965 W5).
+			name:    "empty style guide (resolver errors)",
 			w:       newWriter(okGen),
 			rc:      pipeline.RunContext{OutputFormat: FormatTeleprompter},
 			sample:  teleprompterSample(),
-			wantSub: "styles/teleprompter.md is empty",
+			wantSub: "no ContentStyle guide resolved",
 		},
 		{
 			name: "generator error propagates",
@@ -444,7 +471,16 @@ func TestWriteErrors(t *testing.T) {
 			w:       &Writer{Generate: okGen, Now: func() time.Time { return fixedNow }},
 			rc:      blogRunContext(),
 			sample:  teleprompterSample(),
-			wantSub: "no styles filesystem configured",
+			wantSub: "no filesystem configured",
+		},
+		{
+			// No resolver wired: the CRD is the sole style source (W5), so the
+			// writer fails closed rather than reading a repo file.
+			name:    "nil Styles resolver",
+			w:       &Writer{FS: fixtureFS{root: "testdata"}, Generate: okGen, Now: func() time.Time { return fixedNow }},
+			rc:      blogRunContext(),
+			sample:  teleprompterSample(),
+			wantSub: "no ContentStyle resolver configured",
 		},
 	}
 	for _, tc := range cases {
@@ -479,23 +515,6 @@ func TestLeadingTitle(t *testing.T) {
 	}
 }
 
-// --- lock-step guard: the real repo ships a style file per CRD enum value ---
-
-func TestRepoStyleSetMatchesOutputFormats(t *testing.T) {
-	fs := fixtureFS{root: filepath.Join("..", "..", "..", "..")} // repo root
-	for format := range validFormats {
-		style := "styles/" + format + ".md"
-		b, err := fs.ReadFile(style)
-		if err != nil {
-			t.Errorf("CRD outputFormat %q has no %s (design §2.2 enum/style lock-step): %v", format, style, err)
-			continue
-		}
-		if strings.TrimSpace(string(b)) == "" {
-			t.Errorf("%s is empty", style)
-		}
-	}
-}
-
 // --- ISI-7183: the writer loads the skills pack additively, degrades silently ---
 
 // writeFixtureTree materialises a minimal reference-repo tree for one test.
@@ -519,7 +538,7 @@ func TestPromptIncludesSkillPack(t *testing.T) {
 		"styles/blog.md":               "# blog style guide body",
 		"skills/blog-writing/SKILL.md": "# blog-writing skill structure non negociable",
 	})
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	if _, err := w.Write(context.Background(), blogRunContext(), teleprompterSample()); err != nil {
 		t.Fatalf("Write unexpected error: %v", err)
 	}
@@ -595,7 +614,7 @@ func TestWriteDegradesWhenSkillMissing(t *testing.T) {
 	writeFixtureTree(t, root, map[string]string{
 		"styles/blog.md": "# blog style guide body",
 	})
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	mix, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
 	if err != nil {
 		t.Fatalf("Write must degrade, not fail, when the skill pack is missing: %v", err)

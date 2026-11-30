@@ -459,11 +459,30 @@ func (a stubAnalyzer) Analyze(context.Context, pipeline.RunContext) (pipeline.Sa
 	return a.sample, nil
 }
 
+// fixtureStyleResolver resolves the style guide from the testdata tree's
+// styles/<format>.md (ISI-7965 W5: the CRD is the sole style source, so the
+// Writer now requires a resolver — the repo fallback was removed).
+func fixtureStyleResolver(root string) writer.StyleResolver {
+	fs := fixtureFS{root: root}
+	return writer.StyleResolverFunc(func(_ context.Context, _ pipeline.RunContext, format string) (writer.StyleGuide, error) {
+		b, err := fs.ReadFile("styles/" + format + ".md")
+		if err != nil {
+			return writer.StyleGuide{}, fmt.Errorf("%w: %v", writer.ErrNoContentStyle, err)
+		}
+		g := strings.TrimSpace(string(b))
+		if g == "" {
+			return writer.StyleGuide{}, fmt.Errorf("%w: empty", writer.ErrNoContentStyle)
+		}
+		return writer.StyleGuide{Guide: g, Source: "contentstyle:test/" + format}, nil
+	})
+}
+
 func newRunner(gen writer.Generator, comments IssueCommenter, srvURL string) *Runner {
 	return &Runner{
 		Analyzer: stubAnalyzer{teleprompterSample()},
 		Writer: &writer.Writer{
 			FS:       fixtureFS{root: "testdata"},
+			Styles:   fixtureStyleResolver("testdata"),
 			Generate: gen,
 		},
 		Checker:   checker.New(),

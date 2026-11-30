@@ -147,7 +147,7 @@ func TestWriteSkillPacksOverrideFromAgent(t *testing.T) {
 	writeFixtureTree(t, root, allContentPacks())
 	rc := blogRunContext() // OutputFormat = blog → catalog content-writer stack
 	rc.SkillPacks = []string{"visual-design"}
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	if _, err := w.Write(context.Background(), rc, teleprompterSample()); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestWriteComposesMultiplePacks(t *testing.T) {
 	last, gen := captureGen(GenerateResponse{Content: blogDraft, Model: "m"}, nil)
 	root := t.TempDir()
 	writeFixtureTree(t, root, allContentPacks())
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	if _, err := w.Write(context.Background(), blogRunContext(), teleprompterSample()); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestWriteSkillOverridesFormat(t *testing.T) {
 	writeFixtureTree(t, root, allContentPacks())
 	rc := blogRunContext() // OutputFormat = blog
 	rc.Skill = "tutorial"
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	if _, err := w.Write(context.Background(), rc, teleprompterSample()); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestWriteSkillOverridesFormat(t *testing.T) {
 		t.Fatalf("tutorial skill must layer the seo pack:\n%s", last.System)
 	}
 	// Style guide is still the blog style (format-driven, skill-independent).
-	if !strings.Contains(last.System, "styles/blog.md") {
+	if !strings.Contains(last.System, "contentstyle:test/blog") {
 		t.Fatalf("style guide must still follow OutputFormat:\n%s", last.System)
 	}
 }
@@ -288,7 +288,7 @@ func TestWriteShortHasNoSkillPack(t *testing.T) {
 	writeFixtureTree(t, root, files)
 	rc := blogRunContext()
 	rc.OutputFormat = FormatShort
-	w := &Writer{FS: fixtureFS{root: root}, Generate: gen, Now: func() time.Time { return fixedNow }}
+	w := &Writer{FS: fixtureFS{root: root}, Styles: fixtureStyles{fs: fixtureFS{root: root}}, Generate: gen, Now: func() time.Time { return fixedNow }}
 	if _, err := w.Write(context.Background(), rc, teleprompterSample()); err != nil {
 		t.Fatalf("Write (short): %v", err)
 	}

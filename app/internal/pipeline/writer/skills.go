@@ -11,9 +11,10 @@ import "strings"
 // name alone.
 //
 // Degrade, never gate: a pack whose SKILL.md is missing, unreadable, or empty
-// is skipped. An empty skill (no default for the format) composes nothing.
-// styles/<format>.md stays the sole fail-closed contract — skills are an
-// enhancement layer (mirrors the persona conditioner, §5.4).
+// is skipped. An empty skill (no default for the format) composes nothing. The
+// style guide now comes from the ContentStyle CRD (ISI-7965 W5, the sole
+// fail-closed style source); skill packs remain an additive enhancement layer
+// (mirrors the persona conditioner, §5.4).
 
 // skillComposition is the composition catalog: a skill name → the ordered
 // skill-pack directories it composes. A skill name ABSENT from this catalog

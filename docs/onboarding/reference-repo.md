@@ -25,7 +25,7 @@ label to an issue triggers a remix:
 GitHub issue (recycle:* label)
         │  GitHub App webhook → ack comment (resolved routes)
         ▼
-Operator pipeline:  analyze ──▶ write (styles/<format>.md) ──▶ check (Mastering)
+Operator pipeline:  analyze ──▶ write (ContentStyle CR per format) ──▶ check (Mastering)
         │
         ▼
 Pull request on branchPrefix/<slug>  ──▶  human review  ──▶  merge (The Drop)
@@ -82,8 +82,8 @@ generic CR panel can't express:
 **Label routes** are the single source of truth for routing — the label string
 is never parsed for its format. Each row maps a `recycle:*` label to an
 `inputFormat` (use `auto` — the analyzer detects source kind) and an
-`outputFormat` (`blog` / `short` / `tutorial` / `teleprompter`, i.e.
-`styles/<format>.md`):
+`outputFormat` (`blog` / `short` / `tutorial` / `teleprompter`, i.e. the
+`ContentStyle` resource for that format, managed in Admin → **Content styles**):
 
 | Label | inputFormat | outputFormat |
 |-------|-------------|--------------|

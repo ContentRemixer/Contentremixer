@@ -368,7 +368,17 @@ images:
     # best-effort create-if-absent). Requires the agents/agentteams CRDs + the
     # operator bump below (webhooks are failurePolicy: Fail). booth-image-
     # publish.yml succeeded for this sha.
-    newTag: sha-dbf11cd41614
+    #
+    # ISI-7979 (2026-11-30, W5 cutover): bumped dbf11cd41614 -> 9dff997e9b13
+    # (main HEAD at PR #150 merge; the newest published booth image). This pin
+    # carries the full ContentStyle line: W3 ISI-7977 (Admin ContentStyle CRUD
+    # mount + the one-time styleimport migration importer) and W4 ISI-7978
+    # (Admin "Content styles" tab), plus the Part-2 content-flow C2–C5 booth
+    # changes. REQUIRED for the W5 cutover: booth now owns ContentStyle CRUD and
+    # runs the boot importer when BOOTH_STYLE_IMPORT_DIR is set (wired for this
+    # migration, removed again at step 4). booth-image-publish.yml run for
+    # 9dff997e9b13 (PR #150) completed success.
+    newTag: sha-9dff997e9b13
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -407,4 +417,16 @@ images:
     # Fixes "client rate limiter Wait ... leader election lost" on k8squad-test,
     # which dropped GitHub webhook deliveries while the pod restarted.
     # image-publish.yml run 46009513263 succeeded for this sha.
-    newTag: sha-7a14a2a48024
+    #
+    # ISI-7979 (2026-11-30, W5 cutover): bumped 7a14a2a48024 -> 9dff997e9b13 in
+    # lockstep with booth above. 7a14a2a (PR #139) PREDATES the ContentStyle
+    # line, so it serves NEITHER the W1 ISI-7975 ContentStyle validating webhook
+    # handler NOR the W2 ISI-7976 writer CR style resolution. The base
+    # webhook-configuration applies the contentstyle validating webhook with
+    # failurePolicy: Fail, so an un-bumped operator would 404 and fail-CLOSE
+    # every ContentStyle CR create — including the booth boot importer (ISI-7853
+    # footgun). This bump is REQUIRED, not optional. ISI-7993's RBAC +
+    # POD_NAMESPACE + readOnlyRootFilesystem are manifest-only (no operator code
+    # change) and arrive via the base/chart manifests applied with this overlay.
+    # image-publish.yml for 9dff997e9b13 (PR #150) completed success.
+    newTag: sha-9dff997e9b13

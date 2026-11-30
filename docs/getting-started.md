@@ -39,7 +39,7 @@ GitHub issue                 Operator pipeline                     Result
  recycle:short, ...)         │          │         │                   (recycled/<slug>/,
                              │          │         │                    Sample clearance)
    GitHub App webhook ───────┘          │         └── scrub rules            │
-   posts an ack comment                 └── styles/<format>.md               ▼
+   posts an ack comment                 └── ContentStyle CR (per format)     ▼
                                                                       human review ─▶ merge ─▶ The Drop
 ```
 
@@ -64,7 +64,7 @@ no IP addresses, no internal hostnames in published content.
 | Path | Contents |
 |---|---|
 | `content/` | Reference content by type (videos, blog, livestreams, podcasts), one folder per piece with a `meta.yaml`. |
-| `styles/` | Per-format style guides the writer agent follows, plus `styles/authors/` voice cards. |
+| `styles/` | `styles/authors/` voice cards (persona voice, Phase 2). Per-format style guides are no longer repo files — they are `ContentStyle` resources managed in the Admin UI (Booth → **Content styles**) and are the sole source the writer reads. |
 | `recycled/` | Generated mixes, one folder per request, traceable to its source. |
 | `.github/ISSUE_TEMPLATE/recycle.yml` | The **Recycle request** issue form. |
 | `app/` | The Kubernetes operator (Go, kubebuilder). |
@@ -298,9 +298,14 @@ spec:
 
 ### 4.3 Styles — how each output reads
 
-The writer agent loads `styles/<outputFormat>.md` for the target format (e.g.
-`styles/blog.md`). Edit these to shape tone, length, and structure. Phase 2 adds
-per-author voice via `styles/authors/` and `DevRelPersona`.
+The writer agent loads the **`ContentStyle`** resource whose `outputFormat`
+matches the target format (one CR per format: `blog` / `short` / `tutorial` /
+`teleprompter`). Edit them in the Admin UI (Booth → **Content styles**) to shape
+tone, length, and structure — changes take effect on the next recycle, with no
+repo commit. The `ContentStyle` CRD is the **sole** style source (the former
+`styles/<format>.md` repo files and the writer's transitional repo-file fallback
+were removed in the ISI-7965 W5 cutover). Phase 2 adds per-author voice via
+`styles/authors/` and `DevRelPersona`.
 
 ### 4.4 The Booth (admin UI) — optional but recommended
 

@@ -1,23 +1,24 @@
 // Package writer implements pipeline subtask F (ISI-7081, design §3
-// consumer 3 + §4 Writer): generation driven by outputFormat — it resolves the format style guide
-// (ContentStyle CR first when a resolver is wired, ISI-7965 W2; the repo
-// styles/<outputFormat>.md file is the transitional fallback until W5),
-// styles/<outputFormat>.md, conditions on the analyzer Sample brief (source
-// meta.yaml + body) and the run Notes, and emits the Mix (draft + output
-// meta.yaml with the Sample-clearance source refs, design §5).
+// consumer 3 + §4 Writer): generation driven by outputFormat — it resolves the
+// format style guide from a ContentStyle CR (ISI-7965; since the W5 cutover the
+// CRD is the SOLE style source — one CR per output format — and the
+// transitional repo styles/<outputFormat>.md fallback has been removed),
+// conditions on the analyzer Sample brief (source meta.yaml + body) and the run
+// Notes, and emits the Mix (draft + output meta.yaml with the Sample-clearance
+// source refs, design §5).
 //
-// Style selection (design §3 consumer 3):
+// Style selection (design §3 consumer 3): one ContentStyle CR per output
+// format supplies the guide, resolved through the StyleResolver seam:
 //
-//	blog         → styles/blog.md
-//	short        → styles/short.md
-//	tutorial     → styles/tutorial.md
-//	teleprompter → styles/teleprompter.md
+//	blog         → ContentStyle spec.outputFormat: blog
+//	short        → ContentStyle spec.outputFormat: short
+//	tutorial     → ContentStyle spec.outputFormat: tutorial
+//	teleprompter → ContentStyle spec.outputFormat: teleprompter
 //
 // The output-format set is closed (it mirrors the ReferenceRepo
-// LabelRoute.OutputFormat CRD enum, design §2.2); an unknown format or a
-// missing/unreadable style file fails closed. TestRepoStyleSetMatchesOutputFormats
-// guards the enum ↔ styles/ lock-step. The persona/author voice card
-// (styles/authors/<author>.md) is Phase 2 per design §3.
+// LabelRoute.OutputFormat CRD enum, design §2.2); an unknown format, an unwired
+// resolver, a resolver error, or an empty guide fails closed. The persona/author
+// voice card is Phase 2 per design §3.
 //
 // Model calls go through the injectable Generator (the concrete default is
 // the LiteLLM gateway client, internal/litellm, via LiteLLMGenerator). An
@@ -42,8 +43,8 @@ import (
 )
 
 // Output formats (mirrors the ReferenceRepo LabelRoute.OutputFormat CRD
-// enum, design §2.2). Adding a format = add styles/<new>.md, extend the
-// enum, `make manifests` (documented in design §2.2a).
+// enum, design §2.2). Adding a format = create a ContentStyle CR for it,
+// extend the enum, `make manifests` (documented in design §2.2a).
 const (
 	FormatBlog         = "blog"
 	FormatShort        = "short"
@@ -65,9 +66,11 @@ var validFormats = map[string]bool{
 const DefaultModelUsed = "default"
 
 // StyleFS abstracts read access to the reference repository checkout for
-// style guides. analyzer.LocalFS satisfies it structurally; the abstraction
-// keeps the writer testable against fixture trees (stages never import each
-// other, design §4).
+// skill-pack files (skills/<dir>/SKILL.md). analyzer.LocalFS satisfies it
+// structurally; the abstraction keeps the writer testable against fixture
+// trees (stages never import each other, design §4). The style guide no longer
+// comes from the repo — it is resolved from a ContentStyle CR (ISI-7965 W5) —
+// so this FS serves only the additive skill-pack layer.
 type StyleFS interface {
 	// ReadFile returns the contents of the repo-relative file name.
 	ReadFile(name string) ([]byte, error)
@@ -165,8 +168,10 @@ type PersonaConditioner interface {
 var _ pipeline.Writer = (*Writer)(nil)
 
 type Writer struct {
-	// FS provides read access to styles/<format>.md in the reference repo
-	// checkout. Required.
+	// FS provides read access to the skill-pack files
+	// (skills/<dir>/SKILL.md) in the reference repo checkout. Required —
+	// the additive skill-pack layer reads through it (the style guide now
+	// comes from the ContentStyle CR, not the repo).
 	FS StyleFS
 	// Generate performs the model call. Required — Phase 1 wires the
 	// LiteLLM gateway client via LiteLLMGenerator; tests inject fixtures.
@@ -179,11 +184,9 @@ type Writer struct {
 	// never fails the write (§5.4).
 	Conditioner PersonaConditioner
 	// Styles resolves the output-format style guide from ContentStyle CRs
-	// (ISI-7965 W2). Optional: nil keeps the writer repo-file sourced,
-	// byte-for-byte the pre-W2 path. When wired, the CR source is tried
-	// FIRST and the repo styles/<format>.md file stays as the transitional
-	// fallback (removed in W5 after the CRD source is verified live);
-	// fail-closed only when NEITHER source yields a usable guide.
+	// (ISI-7965). Required for recycle runs: since the W5 cutover the CRD is
+	// the SOLE style source — there is no repo fallback — so a nil resolver,
+	// a resolver error, or an empty guide fails the write closed.
 	Styles StyleResolver
 	// Now clocks the generated timestamp in Mix.Meta. Defaults to
 	// time.Now; injectable for deterministic tests.
@@ -194,7 +197,7 @@ type Writer struct {
 // Sample + Notes, generate, and assemble the Mix with clearance refs.
 func (w *Writer) Write(ctx context.Context, rc pipeline.RunContext, s pipeline.Sample) (pipeline.Mix, error) {
 	if w == nil || w.FS == nil {
-		return pipeline.Mix{}, fmt.Errorf("writer: no styles filesystem configured")
+		return pipeline.Mix{}, fmt.Errorf("writer: no filesystem configured (skill packs)")
 	}
 	if w.Generate == nil {
 		return pipeline.Mix{}, fmt.Errorf("writer: no generator configured (wire the LiteLLM gateway client via LiteLLMGenerator)")
@@ -210,20 +213,20 @@ func (w *Writer) Write(ctx context.Context, rc pipeline.RunContext, s pipeline.S
 		return pipeline.Mix{}, fmt.Errorf("writer: sample from %q has an empty body; nothing to recycle", s.SourcePath)
 	}
 
-	// Style resolution (ISI-7965 W2): the ContentStyle CR source first (when
-	// a resolver is wired), the repo styles/<format>.md file as the
-	// transitional fallback. Fail-closed only when NEITHER source yields a
-	// usable guide — the writer never breaks live generation mid-migration
-	// (the repo fallback is removed in W5 after the CRD source is live).
+	// Style resolution (ISI-7965): the ContentStyle CR is the SOLE style
+	// source since the W5 cutover — the transitional repo styles/<format>.md
+	// fallback has been removed. Fail-closed: a missing resolver, a resolver
+	// error, or an empty guide fails the write.
 	style, styleSource, err := w.resolveStyle(ctx, rc, format)
 	if err != nil {
 		return pipeline.Mix{}, err
 	}
 	styleLabel := styleSource
 	if styleLabel == "" {
-		// No resolver wired (Phase-1): the prompt keeps its literal
-		// styles/<format>.md header, byte-for-byte the pre-W2 output.
-		styleLabel = "styles/" + format + ".md"
+		// Defensive: the resolver always returns a non-empty source now (the
+		// CRD is the sole style source since W5), but keep a neutral label so
+		// the system-prompt style header is never blank.
+		styleLabel = "contentstyle:" + format
 	}
 
 	// Skill packs (ISI-7394 dynamic registry): additive writer guidance from
@@ -290,58 +293,31 @@ func (w *Writer) Write(ctx context.Context, rc pipeline.RunContext, s pipeline.S
 	}, nil
 }
 
-// resolveStyle resolves the style guide for the run's output format
-// (ISI-7965 W2): the ContentStyle CR source first (when a StyleResolver is
-// wired), then the repo styles/<format>.md file as the transitional
-// fallback. Fail-closed only when NEITHER source yields a usable guide —
-// the fail-closed writer never breaks live generation mid-migration; the
-// repo fallback is removed in W5, after the CRD source is verified live.
+// resolveStyle resolves the style guide for the run's output format from the
+// ContentStyle CR source (ISI-7965). The CRD is the SOLE style source since
+// the W5 cutover — the transitional repo styles/<format>.md fallback was
+// removed — so resolution is fail-closed: a nil resolver, a resolver error, or
+// an empty guide fails the write rather than silently sourcing a repo file.
 //
-// The returned source is "" on the repo path when no resolver is wired (the
-// Phase-1 path: the system prompt keeps its literal styles/<format>.md
-// header and Mix.Meta omits style_source, byte-for-byte the pre-W2 output).
-// Wired deployments return "contentstyle:<ns>/<name>" or
-// "repo:styles/<format>.md" so W5's cutover verification can see which
-// source served each run.
+// The returned source is the resolver's provenance label
+// ("contentstyle:<ns>/<name>"), defaulting to the generic "contentstyle" when
+// the resolver leaves it empty. It is echoed in the system-prompt style block
+// and recorded in Mix.Meta["style_source"] so run provenance stays traceable.
 func (w *Writer) resolveStyle(ctx context.Context, rc pipeline.RunContext, format string) (guide, source string, err error) {
-	fromRepo := func() (string, string, error) {
-		styleName := "styles/" + format + ".md"
-		styleBytes, rerr := w.FS.ReadFile(styleName)
-		if rerr != nil {
-			// The webhook names the missing style file to aid Admins; the
-			// writer is the runtime fail-closed enforcement point.
-			return "", "", fmt.Errorf("writer: reading %s: %w", styleName, rerr)
-		}
-		style := strings.TrimSpace(string(styleBytes))
-		if style == "" {
-			return "", "", fmt.Errorf("writer: style guide %s is empty", styleName)
-		}
-		return style, "repo:" + styleName, nil
-	}
 	if w.Styles == nil {
-		// Phase-1 / unwired deployment: repo file only, source empty.
-		g, _, gerr := fromRepo()
-		return g, "", gerr
+		return "", "", fmt.Errorf("writer: no ContentStyle resolver configured (the CRD is the sole style source since ISI-7965 W5)")
 	}
 	sg, serr := w.Styles.ResolveStyleGuide(ctx, rc, format)
-	if serr == nil {
-		if g := strings.TrimSpace(sg.Guide); g != "" {
-			src := strings.TrimSpace(sg.Source)
-			if src == "" {
-				src = "contentstyle"
-			}
-			return g, src, nil
-		}
-		// A nil error with an empty guide is a resolver bug: treat it as
-		// no-guide and fall back, never fail the run on it.
-		serr = fmt.Errorf("style resolver returned an empty guide: %w", ErrNoContentStyle)
+	if serr != nil {
+		return "", "", fmt.Errorf("writer: resolving ContentStyle guide for %q: %w", format, serr)
 	}
-	// Transitional fallback (ISI-7965 W2 scope): the CR source yielded no
-	// guide — missing CR, empty guide, or a read error — so the repo file
-	// serves the run. Only a repo failure fails the write (fail-closed).
-	g, src, gerr := fromRepo()
-	if gerr != nil {
-		return "", "", fmt.Errorf("%v; fallback also failed: %w", serr, gerr)
+	g := strings.TrimSpace(sg.Guide)
+	if g == "" {
+		return "", "", fmt.Errorf("writer: ContentStyle resolver returned an empty guide for %q: %w", format, ErrNoContentStyle)
+	}
+	src := strings.TrimSpace(sg.Source)
+	if src == "" {
+		src = "contentstyle"
 	}
 	return g, src, nil
 }
@@ -430,11 +406,10 @@ func mixMeta(now time.Time, rc pipeline.RunContext, s pipeline.Sample, modelUsed
 			"recycle_issue": rc.IssueNumber,
 		},
 	}
-	// style_source (ISI-7965 W2): provenance of the guide this run rendered
-	// against — "contentstyle:<ns>/<name>" (CR) or "repo:styles/<format>.md"
-	// (transitional fallback). Empty (no resolver wired) omits the key,
-	// keeping the Phase-1 meta byte-for-byte. W5's cutover verification reads
-	// this key to confirm the CRD source serves live runs.
+	// style_source (ISI-7965): provenance of the guide this run rendered
+	// against — "contentstyle:<ns>/<name>" from the ContentStyle CR (the sole
+	// style source since the W5 cutover). The resolver always sets a source,
+	// so this key is present on every run.
 	if styleSource != "" {
 		meta["style_source"] = styleSource
 	}

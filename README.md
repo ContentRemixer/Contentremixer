@@ -28,7 +28,7 @@ flowchart LR
   Issue["GitHub issue<br/>labels: recycle:blog · short · …"] -->|GitHub App webhook| Analyze
   subgraph Pipeline["Operator pipeline"]
     direction LR
-    Analyze[analyze] --> Write[write] --> Check["check · Mastering<br/>scrub rules + styles/&lt;format&gt;.md"]
+    Analyze[analyze] --> Write[write] --> Check["check · Mastering<br/>scrub rules + style guide"]
   end
   Check --> PR["Pull request<br/>recycled/&lt;slug&gt;/ · Sample clearance"]
   PR --> Review[review] --> Merge[merge] --> Drop["The Drop"]
@@ -39,7 +39,7 @@ A human reviews and merges every Mix — the agent proposes, you decide.
 ## Features
 
 - **One source, many formats.** Blog posts, YouTube shorts, teleprompter scripts, and tutorials from a single piece in the Crate — label it and go.
-- **Your team's voice.** Per-format style guides and per-author voice cards condition the writer, backed by retrieval over your own content (RAG + pgvector).
+- **Your team's voice.** Per-format style guides (managed in the Admin UI as `ContentStyle` resources) and per-author voice cards condition the writer, backed by retrieval over your own content (RAG + pgvector).
 - **Mastering before it ships.** Every Mix passes a brand-voice check plus hard scrub rules — no tenant IDs, tokens, IPs, or internal hostnames reach published copy.
 - **Sample clearance on every PR.** Each remix is traceable to its source, with attribution attached.
 - **Declarative by design.** You create Custom Resources (`ModelProfile`, `ReferenceRepo`, `DevRelPersona`), not config files; a validating webhook enforces the invariants.
@@ -93,7 +93,7 @@ Running a cluster already? Jump straight to [Install → Configure → Your firs
 | Path | Contents |
 |---|---|
 | `content/` | Reference content by type (videos, blog, livestreams, podcasts), one folder per piece with a `meta.yaml`. |
-| `styles/` | Per-format style guides the writer follows, plus `styles/authors/` voice cards. |
+| `styles/` | `styles/authors/` voice cards. Per-format style guides now live as `ContentStyle` resources managed in the Admin UI (Booth → **Content styles**), not repo files. |
 | `recycled/` | Generated Mixes, one folder per request, traceable to its source. |
 | `app/` | The Kubernetes operator (Go, kubebuilder). |
 | `booth/` | The Booth — admin web UI + API (separate Go module). |

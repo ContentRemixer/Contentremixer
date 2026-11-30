@@ -1,7 +1,8 @@
-// ContentStyle CR style resolution (ISI-7965 W2): the writer prefers the CR
-// source, falls back to the repo file, and fails closed only when neither
-// yields. The resolver runs against a fake client (the W1 webhook test
-// pattern); the Writer runs against stub resolvers and the fixture tree.
+// ContentStyle CR style resolution (ISI-7965): since the W5 cutover the CRD is
+// the sole style source — the writer resolves the guide from the CR and fails
+// closed when the resolver yields nothing (no repo fallback). The resolver runs
+// against a fake client (the W1 webhook test pattern); the Writer runs against
+// stub resolvers.
 package writer
 
 import (
@@ -106,7 +107,7 @@ func TestContentStyleResolverRequiresWiring(t *testing.T) {
 	}
 }
 
-// --- Writer integration: CR first, repo fallback, fail-closed if neither ---
+// --- Writer integration: CR is the sole source, fail-closed if it yields nothing ---
 
 func TestWriteUsesContentStyleGuide(t *testing.T) {
 	last, gen := captureGen(GenerateResponse{Content: blogDraft, Model: "m"}, nil)
@@ -132,44 +133,41 @@ func TestWriteUsesContentStyleGuide(t *testing.T) {
 	}
 }
 
-func TestWriteFallsBackToRepoWhenNoContentStyle(t *testing.T) {
-	last, gen := captureGen(GenerateResponse{Content: blogDraft}, nil)
-	w := newWriter(gen)
+func TestWriteFailsClosedOnNoContentStyle(t *testing.T) {
+	okGen := GeneratorFunc(func(context.Context, GenerateRequest) (GenerateResponse, error) {
+		return GenerateResponse{Content: "# T\n\nb"}, nil
+	})
+	w := newWriter(okGen)
+	// No CR for the format: since the W5 cutover there is no repo fallback, so
+	// the run fails closed.
 	w.Styles = &ContentStyleResolver{Reader: fakeStyleReader(), Namespace: crTestNamespace}
-	mix, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
-	if err != nil {
-		t.Fatalf("Write (CR miss must fall back to the repo file): %v", err)
+	_, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
+	if err == nil {
+		t.Fatal("expected fail-closed error when the CR source yields no guide")
 	}
-	if !strings.Contains(last.System, "--- repo:styles/blog.md ---") {
-		t.Fatalf("system prompt must name the repo fallback source:\n%s", last.System)
-	}
-	if !strings.Contains(last.System, "Title with the problem in it") {
-		t.Fatalf("repo style guide must serve the run:\n%s", last.System)
-	}
-	if mix.Meta["style_source"] != "repo:styles/blog.md" {
-		t.Fatalf("Meta.style_source = %v, want repo:styles/blog.md", mix.Meta["style_source"])
+	if !errors.Is(err, ErrNoContentStyle) {
+		t.Fatalf("error should wrap ErrNoContentStyle, got: %v", err)
 	}
 }
 
-func TestWriteFallsBackOnResolverError(t *testing.T) {
-	last, gen := captureGen(GenerateResponse{Content: blogDraft}, nil)
-	w := newWriter(gen)
+func TestWriteFailsClosedOnResolverError(t *testing.T) {
+	okGen := GeneratorFunc(func(context.Context, GenerateRequest) (GenerateResponse, error) {
+		return GenerateResponse{Content: "# T\n\nb"}, nil
+	})
+	w := newWriter(okGen)
 	w.Styles = StyleResolverFunc(func(context.Context, pipeline.RunContext, string) (StyleGuide, error) {
 		return StyleGuide{}, errors.New("apiserver down")
 	})
-	mix, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
-	if err != nil {
-		t.Fatalf("resolver error must degrade to the repo file, got %v", err)
+	_, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
+	if err == nil {
+		t.Fatal("resolver error must fail the write closed (no repo fallback since W5)")
 	}
-	if !strings.Contains(last.System, "Title with the problem in it") {
-		t.Fatalf("repo style guide must serve the run:\n%s", last.System)
-	}
-	if mix.Meta["style_source"] != "repo:styles/blog.md" {
-		t.Fatalf("Meta.style_source = %v, want repo:styles/blog.md", mix.Meta["style_source"])
+	if !strings.Contains(err.Error(), "apiserver down") || !strings.Contains(err.Error(), "resolving ContentStyle guide") {
+		t.Fatalf("error should name the resolver failure, got: %v", err)
 	}
 }
 
-func TestWriteFailsClosedWhenNeitherYields(t *testing.T) {
+func TestWriteFailsClosedWhenResolverYieldsNothing(t *testing.T) {
 	okGen := GeneratorFunc(func(context.Context, GenerateRequest) (GenerateResponse, error) {
 		return GenerateResponse{Content: "# T\n\nb"}, nil
 	})
@@ -177,24 +175,26 @@ func TestWriteFailsClosedWhenNeitherYields(t *testing.T) {
 	w.Styles = &ContentStyleResolver{Reader: fakeStyleReader(), Namespace: crTestNamespace}
 	_, err := w.Write(context.Background(), pipeline.RunContext{OutputFormat: FormatTutorial}, teleprompterSample())
 	if err == nil {
-		t.Fatal("expected fail-closed error when neither CR nor repo yields a guide")
+		t.Fatal("expected fail-closed error when the CR source yields no guide")
 	}
-	if !strings.Contains(err.Error(), "no ContentStyle") || !strings.Contains(err.Error(), "reading styles/tutorial.md") {
-		t.Fatalf("error should name both failed sources, got: %v", err)
+	if !strings.Contains(err.Error(), "no ContentStyle") {
+		t.Fatalf("error should name the missing ContentStyle, got: %v", err)
 	}
 }
 
-func TestWriteWithoutResolverKeepsPhase1Output(t *testing.T) {
-	last, gen := captureGen(GenerateResponse{Content: blogDraft}, nil)
-	mix, err := newWriter(gen).Write(context.Background(), blogRunContext(), teleprompterSample())
-	if err != nil {
-		t.Fatalf("Write: %v", err)
+func TestWriteFailsClosedWithoutResolver(t *testing.T) {
+	okGen := GeneratorFunc(func(context.Context, GenerateRequest) (GenerateResponse, error) {
+		return GenerateResponse{Content: blogDraft}, nil
+	})
+	// No resolver wired: the CRD is the sole style source (W5), so the writer
+	// fails closed rather than reading a repo file.
+	w := &Writer{FS: fixtureFS{root: "testdata"}, Generate: okGen}
+	_, err := w.Write(context.Background(), blogRunContext(), teleprompterSample())
+	if err == nil {
+		t.Fatal("expected fail-closed error when no ContentStyle resolver is wired")
 	}
-	if !strings.Contains(last.System, "--- styles/blog.md ---") {
-		t.Fatalf("unwired writer keeps the literal repo header:\n%s", last.System)
-	}
-	if _, ok := mix.Meta["style_source"]; ok {
-		t.Fatalf("unwired writer must not emit style_source: %+v", mix.Meta)
+	if !strings.Contains(err.Error(), "no ContentStyle resolver configured") {
+		t.Fatalf("error should name the missing resolver, got: %v", err)
 	}
 }
 

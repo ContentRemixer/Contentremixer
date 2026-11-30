@@ -1,7 +1,7 @@
-// ContentStyle CR style resolution (ISI-7965 W2): the primary style-guide
-// source for the writer. The repo styles/<format>.md read stays as the
-// transitional fallback and is removed in W5 after the CRD source is
-// verified live.
+// ContentStyle CR style resolution (ISI-7965): the CRD is the sole style-guide
+// source for the writer since the W5 cutover (the transitional repo
+// styles/<format>.md fallback was removed). The resolver error fails the run
+// (fail-closed) — there is no second source to fall back to.
 package writer
 
 import (
@@ -18,8 +18,9 @@ import (
 )
 
 // ErrNoContentStyle is the sentinel for "the CR source yielded no guide"
-// (missing CR, empty guide, unwired resolver, or a read error). The writer
-// treats it as the transitional repo-fallback signal, never as a failed run.
+// (missing CR, empty guide, unwired resolver, or a read error). Since the W5
+// cutover the CRD is the sole style source, so this now signals a hard,
+// fail-closed error that fails the run — not a fallback trigger.
 var ErrNoContentStyle = errors.New("writer: no ContentStyle guide resolved")
 
 // ContentStyleResolver resolves the output-format style guide from
@@ -43,7 +44,8 @@ var _ StyleResolver = (*ContentStyleResolver)(nil)
 // namespace, so at most one match exists; a multi-match (webhook bypassed
 // or racing writes) resolves deterministically by name so the writer never
 // errors on ambiguity. No match, an empty guide, or a read error returns an
-// error wrapping ErrNoContentStyle — the transitional repo fallback signal.
+// error wrapping ErrNoContentStyle — which, since the W5 cutover, fails the
+// run (fail-closed); the CRD is the sole style source.
 func (r *ContentStyleResolver) ResolveStyleGuide(ctx context.Context, rc pipeline.RunContext, format string) (StyleGuide, error) {
 	if r == nil || r.Reader == nil {
 		return StyleGuide{}, fmt.Errorf("contentstyle resolver has no reader: %w", ErrNoContentStyle)
@@ -70,7 +72,8 @@ func (r *ContentStyleResolver) ResolveStyleGuide(ctx context.Context, rc pipelin
 	guide := strings.TrimSpace(cr.Spec.Guide)
 	if guide == "" {
 		// The webhook rejects whitespace-only guides (W1); belt-and-braces:
-		// an empty guide degrades to the repo fallback, never fails the run.
+		// an empty guide fails the run closed (the CRD is the sole source
+		// since W5 — there is no fallback).
 		return StyleGuide{}, fmt.Errorf("%w: ContentStyle %s/%s has an empty guide", ErrNoContentStyle, ns, cr.Name)
 	}
 	return StyleGuide{

@@ -1,5 +1,6 @@
-// Style resolution seam (ISI-7965 W2): the writer resolves the output-format
-// style guide through this interface before falling back to the repo file.
+// Style resolution seam (ISI-7965): the writer resolves the output-format
+// style guide through this interface. Since the W5 cutover it is the sole
+// style source — there is no repo-file fallback behind it.
 package writer
 
 import (
@@ -20,20 +21,17 @@ type StyleGuide struct {
 	Source string
 }
 
-// StyleResolver resolves the style guide for one run (ISI-7965 W2: the
-// ContentStyle CR source becomes the primary style-guide source, with the
-// repo styles/<format>.md file kept as the transitional fallback until W5).
+// StyleResolver resolves the style guide for one run (ISI-7965: the
+// ContentStyle CR source is the SOLE style-guide source since the W5 cutover —
+// the transitional repo styles/<format>.md fallback was removed).
 //
-// The contract mirrors the optional Conditioner seam: optional on the
-// Writer (nil = repo-file path, byte-for-byte unchanged), invoked per run
-// with the RunContext threading the output format, and DEGRADE-NEVER-GATE
-// on the CR side — an error or a missing CR is the repo-fallback signal,
-// never a failed run. The writer fails closed only when NEITHER source
-// yields a usable guide.
+// Required on the Writer for recycle runs and invoked per run with the
+// RunContext threading the output format. FAIL-CLOSED: a resolver error or a
+// missing/empty CR fails the write — there is no second source to fall back to.
 type StyleResolver interface {
 	// ResolveStyleGuide returns the guide for the run's output format
 	// (format is the trimmed rc.OutputFormat). A resolver that yields no
-	// guide returns a non-nil error; the writer then tries the repo file.
+	// guide returns a non-nil error; the writer then fails the run closed.
 	ResolveStyleGuide(ctx context.Context, rc pipeline.RunContext, format string) (StyleGuide, error)
 }
 

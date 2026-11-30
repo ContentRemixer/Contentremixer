@@ -86,6 +86,11 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+            # The manager writes nothing to its root fs — webhook serving certs
+            # are a mounted (cert-manager) volume, metrics/health/leader-election
+            # are network-only. Matches every other workload (booth, postgres,
+            # substrate) and the kubebuilder default (Trivy KSV-0014).
+            readOnlyRootFilesystem: true
           resources:
             requests:
               cpu: 100m

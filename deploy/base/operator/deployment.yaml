@@ -34,6 +34,15 @@ spec:
             - --health-probe-bind-address=:8081
             - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
           env:
+            # Install namespace, surfaced via the downward API. Backs the
+            # default for both --persona-namespace (DevRelPersona conditioning)
+            # and --contentstyle-namespace (ContentStyle style resolution, ISI-
+            # 7965 W2); without it main.go leaves CR resolution disabled and the
+            # writer stays repo-file sourced (ISI-7993).
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # GitHub App auth (ISI-7836): optional so the operator still starts
             # PAT-only when the github-app Secret is absent. When present, the
             # operator mints installation tokens for ReferenceRepos with no

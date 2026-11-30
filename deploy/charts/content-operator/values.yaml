@@ -33,6 +33,10 @@ operator:
     - --metrics-bind-address=:8080
     - --health-probe-bind-address=:8081
     - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+  # -- Extra env vars appended to the manager container. POD_NAMESPACE (downward
+  # API) is always wired by the template; add e.g. GITHUB_APP_ID/_PRIVATE_KEY
+  # secretKeyRefs or PERSONA_NAMESPACE/CONTENTSTYLE_NAMESPACE overrides here.
+  extraEnv: []
   # -- Container ports. `admission` serves the ValidatingWebhook; `github` is
   # the (non-admission) delivery receiver.
   ports:

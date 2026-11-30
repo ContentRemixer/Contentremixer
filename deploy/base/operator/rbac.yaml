@@ -31,6 +31,16 @@ rules:
   - apiGroups: ["contentremixer.io"]
     resources: ["agents", "agentteams"]
     verbs: ["get", "list", "watch"]
+  # ContentStyle is admin-authored in Booth (global output-format style guides,
+  # ISI-7965). The operator only needs READ: the writer's ContentStyleResolver
+  # (ISI-7976 W2, main.go) lists them for write-time style resolution, and the
+  # ContentStyle validating webhook (ISI-7975 W1) lists for the uniqueness
+  # check. Both go through the cached client, which needs list/watch to back
+  # the reads. Without this grant the cached List returns forbidden and the
+  # resolver silently degrades to the repo file (ISI-7993).
+  - apiGroups: ["contentremixer.io"]
+    resources: ["contentstyles", "contentstyles/status"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["contentremixer.io"]
     resources: ["modelprofiles/status", "referencerepos/status", "devrelpersonas/status"]
     verbs: ["get", "update", "patch"]

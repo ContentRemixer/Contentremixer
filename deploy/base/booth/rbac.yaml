@@ -30,8 +30,11 @@ rules:
   #     Granted now so the ISI-7802 read-only Agents tab lists them and the boot
   #     seeder (booth/internal/seed) can create-if-absent the default set; CRUD UI
   #     + validating webhooks follow in ISI-7803.
+  #   - ContentStyle: Booth owns the admin-portal CRUD + the one-time repo
+  #     style-migration importer (ISI-7977 W3). Needs full CRUD; without it the
+  #     Content styles tab and importer get forbidden (ISI-7993).
   - apiGroups: ["contentremixer.io"]
-    resources: ["modelprofiles", "referencerepos", "devrelpersonas", "agents", "agentteams"]
+    resources: ["modelprofiles", "referencerepos", "devrelpersonas", "agents", "agentteams", "contentstyles"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
   # devrelpersonas/status: the persona-validate action (ISI-7359) writes the
   # `Validated` status condition — the cheap declarative mirror of the

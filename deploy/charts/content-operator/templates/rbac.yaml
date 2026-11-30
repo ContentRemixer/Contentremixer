@@ -20,6 +20,14 @@ rules:
   - apiGroups: ["contentremixer.io"]
     resources: ["agents", "agentteams"]
     verbs: ["get", "list", "watch"]
+  # ContentStyle is admin-authored in Booth (ISI-7965). The operator needs READ
+  # only: the writer's ContentStyleResolver (ISI-7976) and the ContentStyle
+  # validating webhook (ISI-7975) list through the cached client, which needs
+  # list/watch. Without this the cached List returns forbidden and resolution
+  # silently falls back to the repo file (ISI-7993).
+  - apiGroups: ["contentremixer.io"]
+    resources: ["contentstyles", "contentstyles/status"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["contentremixer.io"]
     resources: ["modelprofiles/status", "referencerepos/status", "devrelpersonas/status"]
     verbs: ["get", "update", "patch"]

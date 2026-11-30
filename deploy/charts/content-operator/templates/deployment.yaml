@@ -26,6 +26,18 @@ spec:
           imagePullPolicy: {{ .Values.operator.image.pullPolicy }}
           args:
             {{- toYaml .Values.operator.args | nindent 12 }}
+          env:
+            # Install namespace via the downward API — backs the default for
+            # --persona-namespace and --contentstyle-namespace (ISI-7965 W2).
+            # Without it the operator leaves CR style/persona resolution
+            # disabled and the writer stays repo-file sourced (ISI-7993).
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with .Values.operator.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: admission
               containerPort: {{ .Values.operator.ports.admission }}

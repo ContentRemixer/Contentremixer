@@ -2,6 +2,7 @@ package pr
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,105 @@ func TestRunnerDepositsDraftInsteadOfPR(t *testing.T) {
 	bodies := comments.bodies()
 	if len(bodies) == 0 || !strings.Contains(bodies[len(bodies)-1], "deposited a draft") {
 		t.Errorf("expected a draft-deposited issue comment, got %v", bodies)
+	}
+}
+
+// fakeRunRecorder is an in-memory ISI-8063 run store keyed on repo#issue, so
+// the run-visibility lifecycle is testable without Postgres.
+type fakeRunRecorder struct {
+	mu   sync.Mutex
+	runs map[string]appcontent.RunRecord
+}
+
+func newFakeRunRecorder() *fakeRunRecorder {
+	return &fakeRunRecorder{runs: map[string]appcontent.RunRecord{}}
+}
+
+func runKey(repo string, issue int) string { return fmt.Sprintf("%s#%d", repo, issue) }
+
+func (f *fakeRunRecorder) UpsertRun(_ context.Context, rec appcontent.RunRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[runKey(rec.Repo, rec.Issue)] = rec
+	return nil
+}
+
+func (f *fakeRunRecorder) DeleteRun(_ context.Context, repo string, issue int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.runs, runKey(repo, issue))
+	return nil
+}
+
+func (f *fakeRunRecorder) get(repo string, issue int) (appcontent.RunRecord, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.runs[runKey(repo, issue)]
+	return r, ok
+}
+
+// TestRunnerClearsRunRecordOnDeposit proves the ISI-8063 success path: a run
+// that deposits a draft leaves NO pending run record (the Content row is the
+// record of the run), so the Requests view never double-counts it.
+func TestRunnerClearsRunRecordOnDeposit(t *testing.T) {
+	fake := &fakeGitHub{}
+	srv := fake.server(t)
+	runner := newRunner(writer.GeneratorFunc(func(context.Context, writer.GenerateRequest) (writer.GenerateResponse, error) {
+		return writer.GenerateResponse{
+			Content: "# The boring fix\n\nRotate early.\n\n## Steps\n\nOne at a time.\n",
+			Model:   "anthropic/claude-opus-4",
+		}, nil
+	}), &recordingComments{}, srv.URL)
+	runner.Deposit = newFakeDepositor()
+	runner.DraftOwner = "system:recycle"
+	rec := newFakeRunRecorder()
+	runner.Runs = rec
+
+	out, err := runner.Run(context.Background(), runContext(), contentremixerv1alpha1.PRTargetSpec{}, testPAT)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out.DraftID == "" {
+		t.Fatalf("expected a deposited draft: %+v", out)
+	}
+	if r, ok := rec.get(testRepo, testIssue); ok {
+		t.Fatalf("a deposited run must leave no pending run record, got %+v", r)
+	}
+}
+
+// TestRunnerRecordsFailedRun proves the ISI-8063 gap fix: a run whose stage
+// errors (so it deposits NO draft) leaves a `failed` run record carrying the
+// origin, stage, owner, and redacted error — the Requests view's only handle on
+// a run that otherwise exists solely as a GitHub issue comment.
+func TestRunnerRecordsFailedRun(t *testing.T) {
+	fake := &fakeGitHub{}
+	srv := fake.server(t)
+	runner := newRunner(writer.GeneratorFunc(func(context.Context, writer.GenerateRequest) (writer.GenerateResponse, error) {
+		return writer.GenerateResponse{}, fmt.Errorf("model gateway exploded: token sk-should-be-redacted-by-truncate")
+	}), &recordingComments{}, srv.URL)
+	runner.Deposit = newFakeDepositor()
+	runner.DraftOwner = "system:recycle"
+	rec := newFakeRunRecorder()
+	runner.Runs = rec
+
+	if _, err := runner.Run(context.Background(), runContext(), contentremixerv1alpha1.PRTargetSpec{}, testPAT); err == nil {
+		t.Fatalf("expected the writer failure to propagate")
+	}
+	r, ok := rec.get(testRepo, testIssue)
+	if !ok {
+		t.Fatalf("a failed run must leave a run record for the Requests view")
+	}
+	if r.State != appcontent.RunFailed {
+		t.Errorf("state = %q, want %q", r.State, appcontent.RunFailed)
+	}
+	if r.OwnerSubject != "system:recycle" {
+		t.Errorf("owner = %q, want system:recycle", r.OwnerSubject)
+	}
+	if !strings.Contains(r.Stage, "writing") {
+		t.Errorf("stage = %q, want the write stage", r.Stage)
+	}
+	if !strings.Contains(r.Error, "model gateway exploded") {
+		t.Errorf("error should carry the stage failure, got %q", r.Error)
 	}
 }
 

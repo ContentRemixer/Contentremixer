@@ -58,6 +58,7 @@ const (
 	kindComment      = "Comment"
 	kindThread       = "ReviewThread"
 	kindIllustration = "IllustrationRequest"
+	kindPipelineRun  = "PipelineRun"
 )
 
 // Verbs recorded in audit entries.
@@ -79,6 +80,8 @@ type Repository interface {
 	ListContents(ctx context.Context, ownerFilter string) ([]appcontent.Content, error)
 	UpdateContent(ctx context.Context, id string, patch appcontent.ContentPatch) (appcontent.Content, error)
 	DeleteContent(ctx context.Context, id string) error
+
+	ListRuns(ctx context.Context, ownerFilter string) ([]appcontent.RunRecord, error)
 
 	InsertComment(ctx context.Context, c appcontent.Comment) error
 	ListComments(ctx context.Context, contentID string) ([]appcontent.Comment, error)
@@ -249,6 +252,25 @@ func (s *Store) ListContents(ctx context.Context, sess auth.Session) ([]appconte
 		return nil, err
 	}
 	s.audit(ctx, sess, verbList, kindContent, "", true)
+	return out, nil
+}
+
+// ListRuns returns the pipeline-run records §6.3 admits — all of them for an
+// Admin, only the caller's own for a DevRel — applying the SAME tenancy rule as
+// ListContents so the Requests view (B1) can merge runs and drafts under one
+// predicate. In Phase 1 recycle runs are platform-owned (system:recycle), so a
+// DevRel sees none and failed-run diagnostics stay an Admin concern.
+func (s *Store) ListRuns(ctx context.Context, sess auth.Session) ([]appcontent.RunRecord, error) {
+	ownerFilter := ""
+	if sess.Role != auth.RoleAdmin {
+		ownerFilter = sess.Subject
+	}
+	out, err := s.db.ListRuns(ctx, ownerFilter)
+	if err != nil {
+		s.audit(ctx, sess, verbList, kindPipelineRun, "", false)
+		return nil, err
+	}
+	s.audit(ctx, sess, verbList, kindPipelineRun, "", true)
 	return out, nil
 }
 

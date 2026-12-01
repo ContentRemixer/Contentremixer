@@ -214,7 +214,12 @@ func labelledValue(hit string) (string, bool) {
 func (cp compiledPolicy) valueIsPlaceholder(val string) bool {
 	v := strings.TrimSpace(strings.Trim(strings.TrimSpace(val), `"'`))
 	if v == "" {
-		return true
+		// An empty extracted value is NEVER a legitimate placeholder: the labelled
+		// secret/tenant matchers require {12,}/{5,} value chars, so an empty value
+		// only arises when labelledValue splits a Bearer hit on its base64 "=" pad
+		// (checker.go bearer rule: `…{16,}=*`). Returning true here would allowlist
+		// a real single-"=" -padded token straight through the gate (ISI-8069).
+		return false
 	}
 	if hasRepeatedRun(v, 6) {
 		return true

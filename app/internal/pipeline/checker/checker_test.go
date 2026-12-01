@@ -69,6 +69,9 @@ func TestPlantedSecretsBlocked(t *testing.T) {
 		{"jwt", "Authorization uses eyJhbGciOiJod_zzz.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4.", RuleToken},
 		{"aws-key", "AWS key AKIAIOSFODNN7EXAMPLE committed.", RuleToken},
 		{"bearer", "curl -H 'Authorization: Bearer abcDEF0123456789ghiJKL' api", RuleToken},
+		// Single "=" base64 pad: labelledValue must not split on the pad and treat
+		// the empty tail as a placeholder (ISI-8069 regression guard).
+		{"bearer-b64-pad", "Authorization: Bearer abcDEF0123456789ghiJKLmn0pQ= set", RuleToken},
 		{"rfc1918-ipv4", "ssh into 10.0.12.34 to debug.", RuleIP},
 		{"public-ipv4", "DNS resolver 8.8.8.8 responded.", RuleIP},
 		{"ipv6-loopback", "bound to ::1 on startup.", RuleIP},

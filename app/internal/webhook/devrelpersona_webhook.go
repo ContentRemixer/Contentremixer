@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -120,12 +121,37 @@ func validateDevRelPersona(p *contentremixerv1alpha1.DevRelPersona) error {
 		))
 	}
 
+	// Delivery routes (ISI-8059): sourceRepo/destinationRepo are required+non-empty
+	// by the CRD; re-check the "owner/name" shape here so a malformed route is
+	// rejected at admission rather than stamping a bad TargetRepo the publish path
+	// only discovers at publish time. PathTemplate/branch fields are free-form.
+	for i, rt := range p.Spec.DeliveryRoutes {
+		if !looksLikeRepo(rt.SourceRepo) {
+			errs = append(errs, field.Invalid(
+				field.NewPath("spec", "deliveryRoutes").Index(i).Child("sourceRepo"),
+				rt.SourceRepo, `must be a GitHub "owner/name" repository`))
+		}
+		if !looksLikeRepo(rt.DestinationRepo) {
+			errs = append(errs, field.Invalid(
+				field.NewPath("spec", "deliveryRoutes").Index(i).Child("destinationRepo"),
+				rt.DestinationRepo, `must be a GitHub "owner/name" repository`))
+		}
+	}
+
 	if len(errs) > 0 {
 		return apierrors.NewInvalid(
 			contentremixerv1alpha1.GroupVersion.WithKind("DevRelPersona").GroupKind(),
 			p.Name, errs)
 	}
 	return nil
+}
+
+// looksLikeRepo reports whether s is a plausible GitHub "owner/name" slug: a
+// single slash with non-empty, slash-free owner and name. Mirrors the publish
+// path's repo guard so a route rejected here can never surprise publish later.
+func looksLikeRepo(s string) bool {
+	owner, name, ok := strings.Cut(strings.TrimSpace(s), "/")
+	return ok && owner != "" && name != "" && !strings.Contains(name, "/")
 }
 
 func knownReferenceKind(kind string) bool {

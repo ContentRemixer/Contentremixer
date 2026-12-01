@@ -141,6 +141,74 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              deliveryRoutes:
+                description: |-
+                  DeliveryRoutes is the per-DevRel publish route table (ISI-8059, plan
+                  ISI-8048 decision #4). Each entry maps a recycled draft's SOURCE repo to
+                  the DESTINATION repo/path/branch its publishing PR targets. Resolution runs
+                  at deposit — the recycle terminus stamps TargetRepo/TargetPath on the
+                  ContentDraft from the matched route instead of defaulting to the source
+                  repo — and flows through to the C3 publish unchanged (it already honours a
+                  cross-repo Content.TargetRepo). A source with no matching route falls back
+                  to same-repo (the pre-ISI-8059 behaviour); resolution NEVER fails closed.
+                  Optional and backward compatible: an empty table reproduces destination =
+                  source for every draft. See ResolveDeliveryRoute for the match semantics.
+                items:
+                  description: |-
+                    DeliveryRoute is one per-DevRel publish route (ISI-8059): it maps a recycled
+                    draft's SOURCE repo to the DESTINATION repo (and optional path/branch) its
+                    publishing PR targets. See DevRelPersonaSpec.DeliveryRoutes.
+
+                    Board-specified semantics (ISI-8048 decision #4 / constraints):
+                      - many sources → one destination: several routes with distinct SourceRepo
+                        may share one DestinationRepo (E→B and A→B both resolve to B). The
+                        listMapKey is sourceRepo, so each source has at most one route — a source
+                        can never fan out to two destinations.
+                      - same-repo is valid: DestinationRepo == SourceRepo (F→F) is allowed and
+                        reproduces the default behaviour explicitly.
+                      - unmatched falls back to same-repo: a source with no route keeps the
+                        current behaviour (destination = source). Resolution NEVER fails closed.
+                  properties:
+                    baseBranch:
+                      description: |-
+                        BaseBranch is the publishing PR's base branch on the destination repo
+                        (mirrors PRTargetSpec.BaseBranch). Empty keeps the publisher default
+                        ("main"). Consumed by the publish path (C3).
+                      type: string
+                    branchPrefix:
+                      description: |-
+                        BranchPrefix prefixes the publishing PR's head branch on the destination
+                        repo (mirrors PRTargetSpec.BranchPrefix). Empty keeps the publisher
+                        default. Consumed by the publish path (C3); see ResolveDeliveryRoute.
+                      type: string
+                    destinationRepo:
+                      description: |-
+                        DestinationRepo is the GitHub "owner/name" the publishing PR targets. It
+                        MAY equal SourceRepo (same-repo F→F) and MAY be shared by several routes
+                        (many sources → one destination).
+                      minLength: 1
+                      type: string
+                    pathTemplate:
+                      description: |-
+                        PathTemplate is the destination path for the published file, with the
+                        token {slug} expanded to the draft's slug. Empty keeps the pipeline
+                        default ("recycled/{slug}/index.md"). Example: "blog/{slug}/index.md".
+                      type: string
+                    sourceRepo:
+                      description: |-
+                        SourceRepo is the GitHub "owner/name" of the recycled draft's source
+                        repository — the match key. Each SourceRepo appears at most once
+                        (listMapKey), so a source resolves to exactly one destination.
+                      minLength: 1
+                      type: string
+                  required:
+                  - destinationRepo
+                  - sourceRepo
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - sourceRepo
+                x-kubernetes-list-type: map
               owner:
                 description: |-
                   Owner is the DevRel that owns this persona. REQUIRED for DevRelPersona

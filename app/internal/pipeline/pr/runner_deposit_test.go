@@ -179,3 +179,93 @@ func TestRunnerDepositRecordsScrubFindingsNotBlock(t *testing.T) {
 		t.Errorf("deposit comment must not re-leak the caught secret:\n%s", last)
 	}
 }
+
+// fakeRouteResolver is an in-memory pr.RouteResolver (ISI-8059): it returns a
+// fixed route and records the args it was called with, so the deposit terminus'
+// route resolution is testable without a k8s client.
+type fakeRouteResolver struct {
+	route    contentremixerv1alpha1.DeliveryRoute
+	ok       bool
+	gotOwner string
+	gotName  string
+	gotSrc   string
+}
+
+func (f *fakeRouteResolver) ResolveRoute(_ context.Context, ownerSubject, personaName, sourceRepo string) (contentremixerv1alpha1.DeliveryRoute, bool) {
+	f.gotOwner, f.gotName, f.gotSrc = ownerSubject, personaName, sourceRepo
+	return f.route, f.ok
+}
+
+// TestRunnerDepositStampsResolvedRoute proves ISI-8059: when a per-DevRel route
+// matches the draft's source repo, the deposited draft's TargetRepo/TargetPath
+// are stamped from the route (cross-repo destination + {slug}-expanded path),
+// and the resolver is handed the run's owner/persona/source.
+func TestRunnerDepositStampsResolvedRoute(t *testing.T) {
+	fake := &fakeGitHub{}
+	srv := fake.server(t)
+	runner := newRunner(writer.GeneratorFunc(func(context.Context, writer.GenerateRequest) (writer.GenerateResponse, error) {
+		return writer.GenerateResponse{Content: "# Routed draft\n\nBody.\n", Model: "anthropic/claude-opus-4"}, nil
+	}), &recordingComments{}, srv.URL)
+	dep := newFakeDepositor()
+	runner.Deposit = dep
+	runner.DraftOwner = "system:recycle"
+	resolver := &fakeRouteResolver{
+		route: contentremixerv1alpha1.DeliveryRoute{
+			SourceRepo:      testRepo,
+			DestinationRepo: "ContentRemixer/blog-site",
+			PathTemplate:    "blog/{slug}/index.md",
+		},
+		ok: true,
+	}
+	runner.Routes = resolver
+
+	rc := runContext()
+	rc.Owner = contentremixerv1alpha1.OwnerRef{Subject: "devrel-alice"}
+	rc.PersonaName = "alice"
+
+	out, err := runner.Run(context.Background(), rc, contentremixerv1alpha1.PRTargetSpec{}, testPAT)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out.DraftID == "" {
+		t.Fatalf("expected a deposited draft: %+v", out)
+	}
+	got := dep.deposited[0]
+	if got.TargetRepo != "ContentRemixer/blog-site" {
+		t.Errorf("TargetRepo = %q, want ContentRemixer/blog-site (route destination)", got.TargetRepo)
+	}
+	if got.TargetPath != "blog/42-blog-demo-video/index.md" {
+		t.Errorf("TargetPath = %q, want blog/42-blog-demo-video/index.md ({slug} expanded)", got.TargetPath)
+	}
+	// Origin stays the SOURCE repo even when the destination differs (the issue
+	// to comment back on lives in the source repo).
+	if got.Origin == nil || got.Origin.Repo != testRepo {
+		t.Errorf("origin repo = %+v, want source %s", got.Origin, testRepo)
+	}
+	if resolver.gotOwner != "devrel-alice" || resolver.gotName != "alice" || resolver.gotSrc != testRepo {
+		t.Errorf("resolver args = (%q,%q,%q), want (devrel-alice,alice,%s)", resolver.gotOwner, resolver.gotName, resolver.gotSrc, testRepo)
+	}
+}
+
+// TestRunnerDepositUnmatchedRouteFallsBackToSameRepo proves the ISI-8059
+// no-fail-closed constraint: when the resolver returns no route, the draft keeps
+// the default same-repo destination.
+func TestRunnerDepositUnmatchedRouteFallsBackToSameRepo(t *testing.T) {
+	fake := &fakeGitHub{}
+	srv := fake.server(t)
+	runner := newRunner(writer.GeneratorFunc(func(context.Context, writer.GenerateRequest) (writer.GenerateResponse, error) {
+		return writer.GenerateResponse{Content: "# Unrouted\n\nBody.\n", Model: "anthropic/claude-opus-4"}, nil
+	}), &recordingComments{}, srv.URL)
+	dep := newFakeDepositor()
+	runner.Deposit = dep
+	runner.DraftOwner = "system:recycle"
+	runner.Routes = &fakeRouteResolver{ok: false}
+
+	if _, err := runner.Run(context.Background(), runContext(), contentremixerv1alpha1.PRTargetSpec{}, testPAT); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	got := dep.deposited[0]
+	if got.TargetRepo != testRepo || got.TargetPath != "recycled/42-blog-demo-video/index.md" {
+		t.Errorf("unmatched route must fall back to same-repo default; got %s/%s", got.TargetRepo, got.TargetPath)
+	}
+}

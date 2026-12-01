@@ -24,7 +24,7 @@ import type { Content, ScrubFinding } from "../content/types";
 // deposited under their own subject). The pre-deposit transient states
 // (queued/generating/scrubbing) and hard-failure runs that never produce a
 // draft are operator-side only and are not persisted to Booth; surfacing those
-// needs a run-record the operator writes per transition (follow-up ISI-8056).
+// needs a run-record the operator writes per transition (follow-up ISI-8063).
 
 const unresolved = (c: Content): ScrubFinding[] =>
   (c.scrubFindings ?? []).filter((f) => !f.waived);

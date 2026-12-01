@@ -343,6 +343,14 @@ func systemPrompt(format, styleSource, style string, packs []loadedPack, overlay
 		b.WriteString("The style guide outranks the persona voice: never break the required format to match the voice.\n")
 	}
 	b.WriteString("Rules:\n- Output ONLY the finished draft as Markdown, with no preamble or explanation.\n- The first line must be the H1 title heading: \"# <title>\".\n- Reuse the substance of the source; do not invent facts, numbers, or quotes.\n- No marketing voice.\n")
+	// ISI-8052 (A2): standing scrub-rule / placeholder instruction. This is the
+	// prevention layer — a format-agnostic restatement of every styles/*.md
+	// "Scrub rules" header — so the model is told to emit placeholders on EVERY
+	// run regardless of which style guide served it. A deterministic post-write
+	// redact pass (checker.RedactBlocks) is the fail-safe when the model ignores
+	// it, but keeping the instruction here means most drafts arrive already
+	// clean and need no redaction.
+	b.WriteString("- Never emit a real secret, API key, token, tenant/customer/account ID, IP address, or internal/cluster hostname — not even one that appears in the source. Substitute a placeholder in angle brackets instead: `<API_KEY>`, `<TENANT_ID>`, `<IP_ADDRESS>`, `<CLUSTER-DNS>`, or a descriptive `<PLACEHOLDER>`. This is a public repository.\n")
 	return b.String()
 }
 

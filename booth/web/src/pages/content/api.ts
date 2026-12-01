@@ -11,6 +11,7 @@ import type {
   CreateReviewRequest,
   IllustrationRequest,
   PublishDraftResult,
+  MentionDirectory,
   ReviewThread,
   UpdateContentRequest,
   UpdateIllustrationRequest,
@@ -39,6 +40,13 @@ export const contentApi = {
   // still block; 400 when no publish target is set.
   publish: (id: string) =>
     api.post<PublishDraftResult>(`/v1/content/${encodeURIComponent(id)}/publish`),
+
+  // The @mention directory the comment composer sources (plan §6 P2): fixed
+  // agent personas + the username roster. Returned as two groups.
+  mentionDirectory: () =>
+    api
+      .get<MentionDirectory | null>("/v1/mention-directory")
+      .then((d) => d ?? { agents: [], people: [] }),
 
   listComments: (id: string) =>
     api.get<Comment[] | null>(`/v1/content/${encodeURIComponent(id)}/comments`).then(arr),

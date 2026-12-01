@@ -837,12 +837,15 @@ func TestWaiveFinding(t *testing.T) {
 	ctx := context.Background()
 
 	c := mustCreate(t, s, devrel("alice"), "Doc")
-	// Seed two scrub findings directly on the stored row (C2 populates these via
-	// Backfill in production; the interactive route only waives).
+	// Seed two blocking scrub findings directly on the stored row (C2 populates
+	// these via Backfill in production; the interactive route only waives). Both
+	// are block-severity so each gates publish until waived — warn-severity
+	// findings are advisory and never block (ISI-8053; that policy is pinned in
+	// app/content.TestScrubGate), so they would not exercise the gate here.
 	seeded := repo.contents[c.ID]
 	seeded.ScrubFindings = []appcontent.ScrubFinding{
 		{Rule: "aws-access-key", Severity: "block", Message: "key in body"},
-		{Rule: "email-pii", Severity: "warn"},
+		{Rule: "email-pii", Severity: "block", Message: "address in body"},
 	}
 	repo.contents[c.ID] = seeded
 

@@ -206,6 +206,7 @@ type Origin struct {
 //     explicitly waives it (or it is resolved by a re-scrub that drops it).
 //   - SeverityWarn: advisory only. Surfaced on the draft and optionally
 //     waivable, but NEVER blocks publish.
+//
 // Any other (empty/unknown) severity is treated as blocking — fail-closed, so a
 // malformed or unlabelled finding is never silently published over.
 const (

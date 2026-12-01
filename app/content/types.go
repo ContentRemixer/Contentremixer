@@ -187,6 +187,11 @@ type Content struct {
 	ScrubFindings []ScrubFinding `json:"scrubFindings,omitempty"`
 	// PRURL is the publishing PR, back-filled by C3 when the draft is shipped.
 	PRURL string `json:"prUrl,omitempty"`
+	// SourceMD is the source text a recycled draft was generated from (the
+	// pipeline Sample.Body), captured at ingest and immutable thereafter so a
+	// reviewer compares against the exact material used rather than a live,
+	// mutable GitHub issue (ISI-8056/B2). Empty for manual drafts.
+	SourceMD string `json:"sourceMd,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

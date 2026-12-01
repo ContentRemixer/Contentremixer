@@ -40,7 +40,7 @@ import { ReviewThreadList } from "./ReviewThreadList";
 import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
-import { contentStatuses, findingBlocks } from "./types";
+import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
   Comment,
@@ -92,6 +92,10 @@ export function ContentDetailPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [tab, setTab] = useState("comments");
+  // Source↔generated compare (ISI-8056/B2): off by default so the single-pane
+  // annotated reader is unchanged until a reviewer opts in. Only offered when
+  // the draft carries a captured source body.
+  const [compareSource, setCompareSource] = useState(false);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
@@ -182,6 +186,12 @@ export function ContentDetailPage() {
     };
   }, []);
 
+  // Reset the compare toggle when navigating between documents so it doesn't
+  // carry over to a draft that may have no captured source (ISI-8056/B2 review).
+  useEffect(() => {
+    setCompareSource(false);
+  }, [id]);
+
   // Highlights are derived from the anchored comments plus the live selection
   // the author is about to comment on.
   const highlights = useMemo<Highlight[]>(() => {
@@ -229,6 +239,14 @@ export function ContentDetailPage() {
           })
         : null,
     [content, highlights],
+  );
+
+  // The captured source text, rendered read-only (no annotations: comments and
+  // scrub findings anchor into the GENERATED bodyMd, not the source). ISI-8056/B2.
+  const sourceBody = useMemo(
+    () =>
+      content?.sourceMd ? renderMarkdown(content.sourceMd, { highlights: [] }) : null,
+    [content?.sourceMd],
   );
 
   // Resolve the live reader selection to a bodyMd anchor plus its screen rect.
@@ -502,6 +520,15 @@ export function ContentDetailPage() {
   if (!content) return null;
   const meta = statusMeta[content.status];
   const source = sourceMeta[content.source === "recycle" ? "recycle" : "manual"];
+  // Provenance (ISI-8056/B2): the stored Origin is rendered as a GitHub deep
+  // link so a reviewer can trace the draft back to its source issue.
+  const origin = content.origin;
+  const originHref = origin ? originUrl(origin) : null;
+  // The captured source body powers the side-by-side compare. When absent
+  // (manual drafts, or recycle drafts deposited before capture by B1) the
+  // compare toggle is not offered and the provenance block explains why.
+  const hasSource = Boolean(content.sourceMd && content.sourceMd.trim());
+  const showCompare = compareSource && hasSource;
   const findings = content.scrubFindings ?? [];
   // Only blocking findings (block/unknown severity, unwaived) gate publish; warn
   // is advisory (findingBlocks mirrors the server gate, ISI-8053).
@@ -612,34 +639,96 @@ export function ContentDetailPage() {
         </p>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        {/* Reader */}
-        <div
-          ref={readerRef}
-          onMouseUp={onMouseUp}
-          onContextMenu={onContextMenu}
-          className="relative rounded-lg border border-border bg-surface p-6 text-[15px] shadow-card sm:p-8"
-        >
-          {body}
-
-          {/* Secondary affordance: floating toolbar over the live selection.
-              Right-click (onContextMenu) is the primary gesture. */}
-          {selection ? (
-            <div
-              className="absolute z-20 -translate-x-1/2 -translate-y-full"
-              style={{ top: selection.top - 8, left: selection.left }}
+      {/* Provenance (ISI-8056/B2): render the stored source Origin — a recycled
+          draft deep-links back to the GitHub issue it was generated from. This
+          was the gap the ticket named ("the source Origin … is stored but not
+          rendered"). */}
+      {origin ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-surface px-4 py-3 text-sm">
+          <span className="font-medium text-text">Source</span>
+          <span className="text-text-muted">·</span>
+          {originHref ? (
+            <a
+              href={originHref}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
             >
-              <div className="flex items-center gap-1 rounded-lg border border-border bg-surface-raised p-1 shadow-card">
-                <Button variant="ghost" size="sm" onClick={() => startComment(selection.anchor)}>
-                  Comment
-                </Button>
-                <div className="h-4 w-px bg-border" />
-                <Button variant="ghost" size="sm" onClick={() => startIllustration(selection.anchor)}>
-                  Request illustration
-                </Button>
-              </div>
+              {originLabel(origin)}
+            </a>
+          ) : (
+            <span className="text-text">{originLabel(origin)}</span>
+          )}
+          {!hasSource ? (
+            <span className="text-xs text-text-muted">· source text not captured for this draft</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        {/* Reader column: optional source↔generated side-by-side (ISI-8056/B2).
+            Compare is off by default and only offered when a source body was
+            captured, so the single-pane annotated reader is unchanged otherwise. */}
+        <div className="flex min-w-0 flex-col gap-3">
+          {hasSource ? (
+            <div className="flex items-center justify-end">
+              <Button
+                variant={showCompare ? "secondary" : "ghost"}
+                size="sm"
+                onClick={() => setCompareSource((v) => !v)}
+                aria-pressed={showCompare}
+              >
+                {showCompare ? "Hide source" : "Compare source"}
+              </Button>
             </div>
           ) : null}
+
+          <div className={showCompare ? "grid gap-4 md:grid-cols-2" : ""}>
+            {showCompare ? (
+              <div className="min-w-0 rounded-lg border border-border bg-surface-2/40 p-6 text-[15px] sm:p-8">
+                <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  Source
+                </p>
+                {sourceBody}
+              </div>
+            ) : null}
+
+            {/* Generated draft — the annotated, selectable reader. Comment and
+                scrub-finding anchors index this body, so selection stays here
+                even in compare mode (the source pane is read-only). */}
+            <div
+              ref={readerRef}
+              onMouseUp={onMouseUp}
+              onContextMenu={onContextMenu}
+              className="relative min-w-0 rounded-lg border border-border bg-surface p-6 text-[15px] shadow-card sm:p-8"
+            >
+              {showCompare ? (
+                <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  Generated
+                </p>
+              ) : null}
+              {body}
+
+              {/* Secondary affordance: floating toolbar over the live selection.
+                  Right-click (onContextMenu) is the primary gesture. */}
+              {selection ? (
+                <div
+                  className="absolute z-20 -translate-x-1/2 -translate-y-full"
+                  style={{ top: selection.top - 8, left: selection.left }}
+                >
+                  <div className="flex items-center gap-1 rounded-lg border border-border bg-surface-raised p-1 shadow-card">
+                    <Button variant="ghost" size="sm" onClick={() => startComment(selection.anchor)}>
+                      Comment
+                    </Button>
+                    <div className="h-4 w-px bg-border" />
+                    <Button variant="ghost" size="sm" onClick={() => startIllustration(selection.anchor)}>
+                      Request illustration
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
         </div>
 
         {/* Collaboration rail */}

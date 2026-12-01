@@ -60,6 +60,21 @@ export interface Origin {
 export const SEVERITY_BLOCK = "block";
 export const SEVERITY_WARN = "warn";
 
+/** A human label for an Origin: "owner/name#123", or just the repo when the
+ * draft is not issue-scoped (issue 0/absent). */
+export function originLabel(o: Origin): string {
+  return o.issue ? `${o.repo}#${o.issue}` : o.repo;
+}
+
+/** The github.com URL for an Origin — deep-links to the issue when issue-scoped,
+ * otherwise the repository. Returns null when the repo isn't "owner/name". */
+export function originUrl(o: Origin): string | null {
+  if (!/^[^/\s]+\/[^/\s]+$/.test(o.repo)) return null;
+  return o.issue
+    ? `https://github.com/${o.repo}/issues/${o.issue}`
+    : `https://github.com/${o.repo}`;
+}
+
 /**
  * ScrubFinding is one secret/PII-scrub annotation on a draft body (C1/C2/C3
  * contract, app/content.ScrubFinding). It renders as a review annotation, not a
@@ -102,6 +117,12 @@ export interface Content {
    * empty until a target is bound. */
   targetRepo?: string;
   targetPath?: string;
+  /** The source text the draft was generated from — the exact reference body
+   * captured at recycle time (pipeline Sample.Body), persisted on the draft so
+   * a reviewer compares against what was actually used rather than a live,
+   * mutable GitHub issue (ISI-8056/B2; populated by the run surface, ISI-8055/B1).
+   * Absent for manual drafts and for recycle drafts deposited before capture. */
+  sourceMd?: string;
   /** Secret/PII-scrub annotations (C2). Block-severity gates publish until
    * resolved/waived; warn is advisory (findingBlocks, ISI-8053). */
   scrubFindings?: ScrubFinding[];

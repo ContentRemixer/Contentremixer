@@ -171,6 +171,9 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 		Origin:     &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
 		TargetRepo: rc.Repo,
 		TargetPath: "recycled/" + slug + "/index.md",
+		// Capture the source text the Mix was generated from so a reviewer can
+		// compare source↔generated in the content detail view (ISI-8056/B2).
+		SourceMD: sample.Body,
 	})
 	if err != nil {
 		r.reportFailure(ctx, rc, token, "depositing the content draft", err)

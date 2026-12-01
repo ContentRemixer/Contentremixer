@@ -20,6 +20,9 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 		return
 	}
 	mux.Handle("GET /v1/content", s.protect(s.listContents))
+	// ISI-8063: recycle pipeline runs that never deposited a draft (hard
+	// failures / in-flight), merged with deposited drafts by the Requests view.
+	mux.Handle("GET /v1/pipeline-runs", s.protect(s.listPipelineRuns))
 	mux.Handle("POST /v1/content", s.protect(s.createContent))
 	mux.Handle("GET /v1/content/{id}", s.protect(s.getContent))
 	mux.Handle("PUT /v1/content/{id}", s.protect(s.updateContent))
@@ -56,6 +59,23 @@ func (s *Server) listContents(w http.ResponseWriter, r *http.Request) {
 	}
 	if out == nil {
 		out = []appcontent.Content{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	out, err := s.content.ListRuns(r.Context(), sess)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	if out == nil {
+		out = []appcontent.RunRecord{}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

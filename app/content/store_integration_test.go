@@ -2,6 +2,7 @@ package content
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 )
@@ -280,5 +281,73 @@ func TestStore_IllustrationRequests(t *testing.T) {
 	}
 	if err := st.DeleteContent(ctx, "c1"); err != ErrNotFound {
 		t.Fatalf("double delete: want ErrNotFound, got %v", err)
+	}
+}
+
+// TestPipelineRunLifecycle exercises the ISI-8063 run store against live SQL:
+// UPSERT on (repo, issue) refreshes one row (never duplicates), ListRuns
+// honours the owner filter, and DeleteRun clears the record a deposit retires.
+func TestPipelineRunLifecycle(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	if err := st.UpsertRun(ctx, RunRecord{Repo: "Org/Repo", Issue: 9, State: RunRunning, OwnerSubject: "system:recycle"}); err != nil {
+		t.Fatalf("upsert running: %v", err)
+	}
+	// Same origin, new state: UPSERT must refresh in place, not duplicate.
+	if err := st.UpsertRun(ctx, RunRecord{Repo: "Org/Repo", Issue: 9, State: RunFailed, Stage: "writing the blog draft", Error: "gateway 500", OwnerSubject: "system:recycle"}); err != nil {
+		t.Fatalf("upsert failed: %v", err)
+	}
+	// A second origin owned by a DevRel, to prove the owner filter.
+	if err := st.UpsertRun(ctx, RunRecord{Repo: "Org/Repo", Issue: 10, State: RunFailed, OwnerSubject: "alice"}); err != nil {
+		t.Fatalf("upsert alice: %v", err)
+	}
+
+	all, err := st.ListRuns(ctx, "")
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("UPSERT should hold one row per origin, got %d: %+v", len(all), all)
+	}
+
+	sysRuns, err := st.ListRuns(ctx, "system:recycle")
+	if err != nil {
+		t.Fatalf("list owner: %v", err)
+	}
+	if len(sysRuns) != 1 {
+		t.Fatalf("owner filter: want 1, got %d", len(sysRuns))
+	}
+	got := sysRuns[0]
+	if got.Issue != 9 || got.State != RunFailed || got.Stage != "writing the blog draft" || got.Error != "gateway 500" {
+		t.Fatalf("refreshed row not read back: %+v", got)
+	}
+
+	if err := st.DeleteRun(ctx, "Org/Repo", 9); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if left, _ := st.ListRuns(ctx, ""); len(left) != 1 {
+		t.Fatalf("delete should retire exactly the one origin, got %+v", left)
+	}
+	// Deleting a non-existent origin is a no-op, never an error.
+	if err := st.DeleteRun(ctx, "Org/Repo", 9); err != nil {
+		t.Fatalf("idempotent delete: %v", err)
+	}
+}
+
+// TestUpsertRunRejectsBadInput covers the input invariants, which fail before
+// any DB call, so this runs even without CONTENT_TEST_DSN.
+func TestUpsertRunRejectsBadInput(t *testing.T) {
+	s := &Store{}
+	ctx := context.Background()
+	cases := []RunRecord{
+		{Issue: 1, State: RunRunning},                   // empty repo
+		{Repo: "o/r", State: RunRunning},                // zero issue
+		{Repo: "o/r", Issue: 1, State: RunState("huh")}, // unknown state
+	}
+	for _, rec := range cases {
+		if err := s.UpsertRun(ctx, rec); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("UpsertRun(%+v) err = %v, want ErrBadRequest", rec, err)
+		}
 	}
 }

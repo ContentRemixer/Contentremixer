@@ -31,6 +31,7 @@ type memRepo struct {
 	threads  map[string]appcontent.ReviewThread
 	messages map[string][]appcontent.ReviewMessage
 	requests map[string]appcontent.IllustrationRequest
+	runs     []appcontent.RunRecord
 }
 
 var errBoom = errors.New("boom")
@@ -66,6 +67,19 @@ func (f *memRepo) ListContents(_ context.Context, ownerFilter string) ([]appcont
 	for _, c := range f.contents {
 		if ownerFilter == "" || c.OwnerSubject == ownerFilter {
 			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *memRepo) ListRuns(_ context.Context, ownerFilter string) ([]appcontent.RunRecord, error) {
+	if f.fail {
+		return nil, errBoom
+	}
+	var out []appcontent.RunRecord
+	for _, r := range f.runs {
+		if ownerFilter == "" || r.OwnerSubject == ownerFilter {
+			out = append(out, r)
 		}
 	}
 	return out, nil
@@ -518,6 +532,40 @@ func TestContentRoutes_BadBodies(t *testing.T) {
 	rec = do(t, h, "GET", "/v1/illustration-requests/missing", alice, "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing illustration: want 404, got %d", rec.Code)
+	}
+}
+
+// TestPipelineRunsRoute proves the ISI-8063 endpoint is mounted and applies the
+// same §6.3 tenancy as the content list: an Admin sees all run records, a DevRel
+// only their own (so platform-owned recycle-failure runs stay Admin-only).
+func TestPipelineRunsRoute(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	memRepoForTest.runs = []appcontent.RunRecord{
+		{Repo: "o/r", Issue: 1, State: appcontent.RunFailed, Stage: "writing the blog draft", OwnerSubject: "system:recycle"},
+		{Repo: "o/r", Issue: 2, State: appcontent.RunFailed, OwnerSubject: "alice"},
+	}
+
+	admin := tokenFor(t, codec, "root", auth.RoleAdmin)
+	rec := do(t, h, "GET", "/v1/pipeline-runs", admin, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin pipeline-runs: %d %s", rec.Code, rec.Body.String())
+	}
+	var adminRuns []appcontent.RunRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &adminRuns); err != nil {
+		t.Fatalf("decode runs: %v", err)
+	}
+	if len(adminRuns) != 2 {
+		t.Fatalf("admin should see all runs, got %+v", adminRuns)
+	}
+
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+	rec = do(t, h, "GET", "/v1/pipeline-runs", alice, "")
+	var aliceRuns []appcontent.RunRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &aliceRuns); err != nil {
+		t.Fatalf("decode runs: %v", err)
+	}
+	if len(aliceRuns) != 1 || aliceRuns[0].OwnerSubject != "alice" {
+		t.Fatalf("devrel run list not owner-filtered: %+v", aliceRuns)
 	}
 }
 

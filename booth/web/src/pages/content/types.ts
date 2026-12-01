@@ -102,6 +102,27 @@ export function findingBlocks(f: ScrubFinding): boolean {
   return f.severity !== SEVERITY_WARN && !f.waived;
 }
 
+/** RunState is the lifecycle of a recycle run that has NOT deposited a draft. */
+export type RunState = "running" | "failed";
+
+/**
+ * PipelineRun is a lightweight recycle-run record (ISI-8063, app/content.
+ * RunRecord) for runs that never produce a Content row — hard failures and
+ * in-flight runs. The Requests view (B1, ISI-8055) merges these with deposited
+ * drafts, deduped on repo#issue: a run that later deposits a draft has its
+ * record deleted, so a PipelineRun here is always a run with no draft to show.
+ */
+export interface PipelineRun {
+  repo: string;
+  issue: number;
+  state: RunState;
+  stage?: string;
+  error?: string;
+  owner: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Content {
   id: string;
   owner: string;

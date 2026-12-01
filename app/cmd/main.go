@@ -467,6 +467,10 @@ func main() {
 				defer contentStore.Close()
 				contentRunner.Deposit = contentStore
 				contentRunner.DraftOwner = recycleDraftOwner
+				// ISI-8063: the same store records pipeline-run state so runs
+				// that never deposit a draft (hard failures / in-flight) surface
+				// in the Requests view (B1), not only as a GitHub issue comment.
+				contentRunner.Runs = contentStore
 				setupLog.Info("recycle terminus deposits ContentDrafts", "draftOwner", recycleDraftOwner)
 				// Per-DevRel delivery routes (ISI-8059): resolve the draft's
 				// destination from the owning persona's spec.deliveryRoutes at

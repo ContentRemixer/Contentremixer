@@ -342,6 +342,11 @@ func main() {
 		setupLog.Error(err, "unable to create webhook", "webhook", "ContentStyle")
 		os.Exit(1)
 	}
+	cpValidator := &opwebhook.ContentPolicyCustomValidator{Client: mgr.GetClient()}
+	if err := cpValidator.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create webhook", "webhook", "ContentPolicy")
+		os.Exit(1)
+	}
 	agValidator := &opwebhook.AgentCustomValidator{Client: mgr.GetClient()}
 	if err := agValidator.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "Agent")

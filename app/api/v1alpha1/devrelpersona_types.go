@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -198,11 +200,92 @@ type DevRelPersonaSpec struct {
 	// +listMapKey=contentType
 	ContentFormatTargets []ContentFormatTarget `json:"contentFormatTargets,omitempty"`
 
+	// DeliveryRoutes is the per-DevRel publish route table (ISI-8059, plan
+	// ISI-8048 decision #4). Each entry maps a recycled draft's SOURCE repo to
+	// the DESTINATION repo/path/branch its publishing PR targets. Resolution runs
+	// at deposit — the recycle terminus stamps TargetRepo/TargetPath on the
+	// ContentDraft from the matched route instead of defaulting to the source
+	// repo — and flows through to the C3 publish unchanged (it already honours a
+	// cross-repo Content.TargetRepo). A source with no matching route falls back
+	// to same-repo (the pre-ISI-8059 behaviour); resolution NEVER fails closed.
+	// Optional and backward compatible: an empty table reproduces destination =
+	// source for every draft. See ResolveDeliveryRoute for the match semantics.
+	// +optional
+	// +listType=map
+	// +listMapKey=sourceRepo
+	DeliveryRoutes []DeliveryRoute `json:"deliveryRoutes,omitempty"`
+
 	// Retrieval tunes top-k owner-scoped exemplar retrieval at write time
 	// (design §5). Optional; defaults apply when unset. Read by the P2-D writer
 	// conditioner (ISI-7147), never by the ingestion reconciler.
 	// +optional
 	Retrieval RetrievalSpec `json:"retrieval,omitempty"`
+}
+
+// DeliveryRoute is one per-DevRel publish route (ISI-8059): it maps a recycled
+// draft's SOURCE repo to the DESTINATION repo (and optional path/branch) its
+// publishing PR targets. See DevRelPersonaSpec.DeliveryRoutes.
+//
+// Board-specified semantics (ISI-8048 decision #4 / constraints):
+//   - many sources → one destination: several routes with distinct SourceRepo
+//     may share one DestinationRepo (E→B and A→B both resolve to B). The
+//     listMapKey is sourceRepo, so each source has at most one route — a source
+//     can never fan out to two destinations.
+//   - same-repo is valid: DestinationRepo == SourceRepo (F→F) is allowed and
+//     reproduces the default behaviour explicitly.
+//   - unmatched falls back to same-repo: a source with no route keeps the
+//     current behaviour (destination = source). Resolution NEVER fails closed.
+type DeliveryRoute struct {
+	// SourceRepo is the GitHub "owner/name" of the recycled draft's source
+	// repository — the match key. Each SourceRepo appears at most once
+	// (listMapKey), so a source resolves to exactly one destination.
+	// +kubebuilder:validation:MinLength=1
+	SourceRepo string `json:"sourceRepo"`
+
+	// DestinationRepo is the GitHub "owner/name" the publishing PR targets. It
+	// MAY equal SourceRepo (same-repo F→F) and MAY be shared by several routes
+	// (many sources → one destination).
+	// +kubebuilder:validation:MinLength=1
+	DestinationRepo string `json:"destinationRepo"`
+
+	// PathTemplate is the destination path for the published file, with the
+	// token {slug} expanded to the draft's slug. Empty keeps the pipeline
+	// default ("recycled/{slug}/index.md"). Example: "blog/{slug}/index.md".
+	// +optional
+	PathTemplate string `json:"pathTemplate,omitempty"`
+
+	// BranchPrefix prefixes the publishing PR's head branch on the destination
+	// repo (mirrors PRTargetSpec.BranchPrefix). Empty keeps the publisher
+	// default. Consumed by the publish path (C3); see ResolveDeliveryRoute.
+	// +optional
+	BranchPrefix string `json:"branchPrefix,omitempty"`
+
+	// BaseBranch is the publishing PR's base branch on the destination repo
+	// (mirrors PRTargetSpec.BaseBranch). Empty keeps the publisher default
+	// ("main"). Consumed by the publish path (C3).
+	// +optional
+	BaseBranch string `json:"baseBranch,omitempty"`
+}
+
+// ResolveDeliveryRoute returns the DevRel's delivery route for sourceRepo and
+// true when one is configured; otherwise it returns the zero route and false,
+// and the caller falls back to same-repo (ISI-8059 — resolution never fails
+// closed). Matching is exact and case-sensitive on the trimmed "owner/name"
+// source repo (consistent with the existing LabelRoutes exact-match pattern):
+// an Admin configures routes to match the repo slugs the pipeline reports, so a
+// case mismatch simply falls back to same-repo rather than mis-routing. Because
+// the route list is keyed by sourceRepo (listMapKey), at most one route matches.
+func (s DevRelPersonaSpec) ResolveDeliveryRoute(sourceRepo string) (DeliveryRoute, bool) {
+	src := strings.TrimSpace(sourceRepo)
+	if src == "" {
+		return DeliveryRoute{}, false
+	}
+	for _, r := range s.DeliveryRoutes {
+		if strings.TrimSpace(r.SourceRepo) == src {
+			return r, true
+		}
+	}
+	return DeliveryRoute{}, false
 }
 
 // PersonaReference is a single style exemplar source.

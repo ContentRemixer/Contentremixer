@@ -28,6 +28,11 @@ type DepositRequest struct {
 	Origin     *Origin
 	TargetRepo string
 	TargetPath string
+	// BranchPrefix / BaseBranch carry the matched delivery route's publish
+	// branch config (ISI-8066). Empty keeps the publisher defaults, so an
+	// unrouted deposit is unchanged.
+	BranchPrefix string
+	BaseBranch   string
 	// SourceMD is the source text the draft was generated from (recycle pipeline
 	// Sample.Body); stamped once at Deposit and immutable thereafter (ISI-8056).
 	SourceMD string
@@ -80,10 +85,12 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 			// Refresh the existing draft; Status is left nil so the human's
 			// lifecycle position is never clobbered by a re-delivery.
 			return s.UpdateContent(ctx, existing.ID, ContentPatch{
-				Title:      &req.Title,
-				BodyMD:     &req.BodyMD,
-				TargetRepo: &req.TargetRepo,
-				TargetPath: &req.TargetPath,
+				Title:        &req.Title,
+				BodyMD:       &req.BodyMD,
+				TargetRepo:   &req.TargetRepo,
+				TargetPath:   &req.TargetPath,
+				BranchPrefix: &req.BranchPrefix,
+				BaseBranch:   &req.BaseBranch,
 			})
 		} else if !errors.Is(err, ErrNotFound) {
 			return Content{}, err
@@ -99,6 +106,8 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 		Origin:       req.Origin,
 		TargetRepo:   req.TargetRepo,
 		TargetPath:   req.TargetPath,
+		BranchPrefix: req.BranchPrefix,
+		BaseBranch:   req.BaseBranch,
 		SourceMD:     req.SourceMD,
 	}
 	if err := s.InsertContent(ctx, c); err != nil {

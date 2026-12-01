@@ -468,6 +468,20 @@ func main() {
 				contentRunner.Deposit = contentStore
 				contentRunner.DraftOwner = recycleDraftOwner
 				setupLog.Info("recycle terminus deposits ContentDrafts", "draftOwner", recycleDraftOwner)
+				// Per-DevRel delivery routes (ISI-8059): resolve the draft's
+				// destination from the owning persona's spec.deliveryRoutes at
+				// deposit, instead of defaulting destination = source. Degrades to
+				// same-repo when no persona/route matches, so Phase-1 platform-owned
+				// recycle runs are unchanged. Reads DevRelPersona from the persona
+				// namespace (same resolution as the writer conditioner).
+				nsForRoutes := personaNamespace
+				if nsForRoutes == "" {
+					nsForRoutes = os.Getenv("POD_NAMESPACE")
+				}
+				if nsForRoutes != "" {
+					contentRunner.Routes = &persona.RouteResolver{Reader: mgr.GetClient(), Namespace: nsForRoutes}
+					setupLog.Info("per-DevRel delivery routes enabled", "personaNamespace", nsForRoutes)
+				}
 			}
 		}
 		// SEO enrichment (ISI-7806): a bounded post-write LLM pass that fills

@@ -38,3 +38,54 @@ func TestDevRelPersonaSpecDeepCopyNilContentKinds(t *testing.T) {
 		t.Fatalf("nil ContentKinds should stay nil, got %v", cp.ContentKinds)
 	}
 }
+
+// TestResolveDeliveryRoute exercises the ISI-8059 board constraints: many
+// sources resolve to one destination, same-repo (F→F) is a valid route, and an
+// unmatched source falls back (ok==false) rather than failing closed.
+func TestResolveDeliveryRoute(t *testing.T) {
+	spec := DevRelPersonaSpec{
+		Owner: OwnerRef{Subject: "alice"},
+		DeliveryRoutes: []DeliveryRoute{
+			{SourceRepo: "org/E", DestinationRepo: "org/B"},
+			{SourceRepo: "org/A", DestinationRepo: "org/B", PathTemplate: "blog/{slug}/index.md"},
+			{SourceRepo: "org/F", DestinationRepo: "org/F"},
+		},
+	}
+
+	cases := []struct {
+		name     string
+		source   string
+		wantOK   bool
+		wantDest string
+		wantPath string
+	}{
+		{"many-to-one E->B", "org/E", true, "org/B", ""},
+		{"many-to-one A->B with path", "org/A", true, "org/B", "blog/{slug}/index.md"},
+		{"same-repo F->F", "org/F", true, "org/F", ""},
+		{"unmatched falls back", "org/Z", false, "", ""},
+		{"trimmed match", "  org/E  ", true, "org/B", ""},
+		{"empty source no match", "", false, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ok := spec.ResolveDeliveryRoute(tc.source)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
+			}
+			if ok {
+				if r.DestinationRepo != tc.wantDest {
+					t.Fatalf("destination = %q, want %q", r.DestinationRepo, tc.wantDest)
+				}
+				if r.PathTemplate != tc.wantPath {
+					t.Fatalf("pathTemplate = %q, want %q", r.PathTemplate, tc.wantPath)
+				}
+			}
+		})
+	}
+
+	// Empty route table => every source falls back (never fails closed).
+	empty := DevRelPersonaSpec{Owner: OwnerRef{Subject: "bob"}}
+	if _, ok := empty.ResolveDeliveryRoute("org/A"); ok {
+		t.Fatal("empty route table resolved a route; want fallback (ok==false)")
+	}
+}

@@ -33,6 +33,12 @@ func personaWithKinds(subject string, primary contentremixerv1alpha1.PrimaryCont
 	return p
 }
 
+func personaWithRoutes(subject string, routes ...contentremixerv1alpha1.DeliveryRoute) *contentremixerv1alpha1.DevRelPersona {
+	p := persona(subject)
+	p.Spec.DeliveryRoutes = routes
+	return p
+}
+
 func TestValidateDevRelPersona(t *testing.T) {
 	ok := contentremixerv1alpha1.PersonaReference{URL: "https://youtu.be/abc", Kind: "youtube"}
 	art := contentremixerv1alpha1.PersonaReference{URL: "https://example.com/post", Kind: "article"}
@@ -94,6 +100,27 @@ func TestValidateDevRelPersona(t *testing.T) {
 			in:       personaWithKinds("alice", contentremixerv1alpha1.PrimaryContentTalk, contentremixerv1alpha1.PrimaryContentBlog, contentremixerv1alpha1.PrimaryContentVideo),
 			wantErr:  true,
 			contains: "primaryContentKind",
+		},
+		{
+			name: "valid delivery routes (many->one + same-repo)",
+			in: personaWithRoutes("alice",
+				contentremixerv1alpha1.DeliveryRoute{SourceRepo: "org/E", DestinationRepo: "org/B"},
+				contentremixerv1alpha1.DeliveryRoute{SourceRepo: "org/A", DestinationRepo: "org/B", PathTemplate: "blog/{slug}/index.md"},
+				contentremixerv1alpha1.DeliveryRoute{SourceRepo: "org/F", DestinationRepo: "org/F"},
+			),
+			wantErr: false,
+		},
+		{
+			name:     "malformed route source repo",
+			in:       personaWithRoutes("alice", contentremixerv1alpha1.DeliveryRoute{SourceRepo: "no-slash", DestinationRepo: "org/B"}),
+			wantErr:  true,
+			contains: "sourceRepo",
+		},
+		{
+			name:     "malformed route destination repo",
+			in:       personaWithRoutes("alice", contentremixerv1alpha1.DeliveryRoute{SourceRepo: "org/A", DestinationRepo: "org/B/extra"}),
+			wantErr:  true,
+			contains: "destinationRepo",
 		},
 	}
 

@@ -36,6 +36,11 @@ ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_repo    TEXT  NOT NUL
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_path    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS scrub_findings JSONB;
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS pr_url         TEXT  NOT NULL DEFAULT '';
+-- ISI-8066 (ISI-8059 follow-up): the publish route's branch config, stamped at
+-- deposit when a per-DevRel delivery route matches. Empty defaults keep the
+-- publisher's own ("content/" prefix, "main" base) for pre-redesign/unrouted rows.
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS branch_prefix  TEXT  NOT NULL DEFAULT '';
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS base_branch    TEXT  NOT NULL DEFAULT '';
 -- ISI-8056 (Part 2 B2): the captured source text a recycled draft was generated
 -- from (pipeline Sample.Body), so a reviewer can compare source↔generated. Empty
 -- for manual drafts and for recycle drafts deposited before capture.

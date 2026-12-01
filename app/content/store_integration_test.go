@@ -109,6 +109,7 @@ func TestStore_ContentLifecycle(t *testing.T) {
 		ID: "rec1", OwnerSubject: "alice", Title: "R", BodyMD: "b", Status: ContentDraft,
 		Source: SourceRecycle, Origin: &Origin{Repo: "Org/Repo", Issue: 7},
 		TargetRepo: "Org/Content", TargetPath: "p.md",
+		BranchPrefix: "devrel/", BaseBranch: "develop", // ISI-8066: route branch config round-trips
 	}
 	if err := st.InsertContent(ctx, rec); err != nil {
 		t.Fatalf("insert recycle: %v", err)
@@ -126,7 +127,7 @@ func TestStore_ContentLifecycle(t *testing.T) {
 	if recUpd.Source != SourceRecycle || recUpd.Origin == nil || recUpd.Origin.Issue != 7 ||
 		recUpd.Status != ContentPublished || recUpd.PRURL != pr ||
 		len(recUpd.ScrubFindings) != 1 || recUpd.ScrubFindings[0].Rule != "aws-key" ||
-		recUpd.TargetPath != "p.md" {
+		recUpd.TargetPath != "p.md" || recUpd.BranchPrefix != "devrel/" || recUpd.BaseBranch != "develop" {
 		t.Fatalf("recycle round-trip wrong: %+v", recUpd)
 	}
 	if err := st.DeleteContent(ctx, "rec1"); err != nil {

@@ -31,6 +31,18 @@ type Depositor interface {
 	Backfill(ctx context.Context, id string, req appcontent.BackfillRequest) (appcontent.Content, error)
 }
 
+// RouteResolver resolves the per-DevRel delivery route (ISI-8059) for a run:
+// given the run's owner/persona scope and the draft's source repo, it returns
+// the configured destination route and true, or false to fall back to same-repo
+// (resolution never fails closed). Satisfied by the operator's
+// persona.RouteResolver, which reads spec.deliveryRoutes off the DevRelPersona
+// CR. Plain-string args keep this seam free of a pipeline import on the
+// resolver side (no import cycle). Nil keeps the pre-ISI-8059 behaviour
+// (destination = source) for every draft.
+type RouteResolver interface {
+	ResolveRoute(ctx context.Context, ownerSubject, personaName, sourceRepo string) (contentremixerv1alpha1.DeliveryRoute, bool)
+}
+
 // Runner executes one recycle route end-to-end.
 type Runner struct {
 	// Analyzer is pipeline stage E. Required.
@@ -62,6 +74,12 @@ type Runner struct {
 	// owner is invisible to everyone but an Admin and is rejected by the seam.
 	// Required when Deposit is wired.
 	DraftOwner string
+	// Routes resolves the per-DevRel delivery route (ISI-8059) at deposit time:
+	// it maps the draft's source repo to the destination repo/path its
+	// publishing PR targets. Optional — when nil (or no route matches) the
+	// terminus falls back to same-repo (destination = source), the pre-ISI-8059
+	// behaviour. Only consulted on the Deposit path.
+	Routes RouteResolver
 	// Comments reports blocked/failed runs and opened PRs on the issue.
 	// When nil, the runner only logs via the returned error.
 	Comments IssueCommenter
@@ -161,16 +179,36 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 	if title == "" {
 		title = "recycled " + mix.OutputFormat
 	}
-	// TargetRepo/TargetPath record where C3's PR will publish this draft: the
-	// reference repo, at the same recycled/<slug>/index.md the Assembler writes.
+	// TargetRepo/TargetPath record where C3's PR will publish this draft. By
+	// default this is the SOURCE repo at recycled/<slug>/index.md (the path the
+	// Assembler writes). When a per-DevRel delivery route matches the source repo
+	// (ISI-8059), the destination is stamped from the route instead — many
+	// sources may resolve to one destination, same-repo is valid, and an
+	// unmatched source keeps the default. The C3 publish already honours a
+	// cross-repo Content.TargetRepo, so stamping here is the whole wiring.
+	targetRepo := rc.Repo
+	targetPath := "recycled/" + slug + "/index.md"
+	// branchPrefix/baseBranch stay empty (publisher defaults) unless a route
+	// sets them (ISI-8066); the C3 publish path reads them off the draft.
+	var branchPrefix, baseBranch string
+	if r.Routes != nil {
+		if route, ok := r.Routes.ResolveRoute(ctx, rc.Owner.Subject, rc.PersonaName, rc.Repo); ok {
+			targetRepo = route.DestinationRepo
+			targetPath = renderPathTemplate(route.PathTemplate, slug, targetPath)
+			branchPrefix = route.BranchPrefix
+			baseBranch = route.BaseBranch
+		}
+	}
 	draft, err := r.Deposit.Deposit(ctx, appcontent.DepositRequest{
-		Owner:      r.DraftOwner,
-		Source:     appcontent.SourceRecycle,
-		Title:      title,
-		BodyMD:     mix.Markdown,
-		Origin:     &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
-		TargetRepo: rc.Repo,
-		TargetPath: "recycled/" + slug + "/index.md",
+		Owner:        r.DraftOwner,
+		Source:       appcontent.SourceRecycle,
+		Title:        title,
+		BodyMD:       mix.Markdown,
+		Origin:       &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
+		TargetRepo:   targetRepo,
+		TargetPath:   targetPath,
+		BranchPrefix: branchPrefix,
+		BaseBranch:   baseBranch,
 		// Capture the source text the Mix was generated from so a reviewer can
 		// compare source↔generated in the content detail view (ISI-8056/B2).
 		SourceMD: sample.Body,
@@ -192,6 +230,18 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 	}
 	r.comment(ctx, rc, token, depositedComment(rc, sample, draft, findings))
 	return RunOutcome{DraftID: draft.ID, Slug: slug}, nil
+}
+
+// renderPathTemplate expands a delivery route's PathTemplate (ISI-8059),
+// replacing the {slug} token with the draft slug. An empty template keeps the
+// pipeline default path (def), so a route that sets only a destination repo
+// still publishes at recycled/<slug>/index.md.
+func renderPathTemplate(tmpl, slug, def string) string {
+	t := strings.TrimSpace(tmpl)
+	if t == "" {
+		return def
+	}
+	return strings.ReplaceAll(t, "{slug}", slug)
 }
 
 // scrubFindings maps the checker's redacted Violations onto draft annotations.

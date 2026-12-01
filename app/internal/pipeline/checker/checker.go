@@ -178,21 +178,33 @@ var placeholders = map[string]string{
 // to rewrite safely, and the fail-closed gate already catches them — so leaving
 // them to the gate keeps this pass's blast radius to model-authored prose.
 //
-// ISI-8051 integration: this pass reuses the static blockRules, NOT a
-// ScrubPolicy allowlist. When the policy layer lands, RedactBlocks should skip
-// matches the live policy allowlists (so an allowlisted generic cluster-DNS
-// example is not needlessly placeholdered) — the single seam is the per-rule
-// loop below.
+// ISI-8051 integration (ISI-8074): the pass resolves and consults the SAME live
+// ScrubPolicy the gate does, so the two never disagree about what is a leak. A
+// hit the policy allowlists (e.g. a generic "*.svc.cluster.local" example) is
+// left intact — placeholdering it here would over-redact a value Check lets
+// through. Resolution mirrors Check exactly (resolver → static fallback), so an
+// operator ContentPolicy edit reaches both passes together.
 //
 // ponytail: full-match replacement. For a LABELLED match ("password: hunter2…")
 // the whole "label: value" span becomes the placeholder, dropping the label
 // word; the secret is removed (the point) but the sentence may read tersely.
 // Upgrade path is capture-group-aware replacement that keeps the label.
-func RedactBlocks(m pipeline.Mix) (pipeline.Mix, []pipeline.Violation) {
+func (c *Checker) RedactBlocks(ctx context.Context, m pipeline.Mix) (pipeline.Mix, []pipeline.Violation) {
 	md := m.Markdown
 	if strings.TrimSpace(md) == "" {
 		return m, nil
 	}
+	// Resolve the live policy exactly as Check does (resolver → static fallback;
+	// a resolver error degrades to the static policy so the pass stays live).
+	// cp.allow then clears precisely what Check would clear (ISI-8074).
+	pol := c.policy
+	if c.resolver != nil {
+		if rp, err := c.resolver.Resolve(ctx); err == nil {
+			pol = rp
+		}
+	}
+	cp := pol.compile()
+
 	var vs []pipeline.Violation
 	seen := map[string]bool{} // dedupe identical (rule, evidence) across repeats
 	for _, r := range blockRules {
@@ -201,6 +213,9 @@ func RedactBlocks(m pipeline.Mix) (pipeline.Mix, []pipeline.Violation) {
 			continue // no placeholder for this rule: leave it for the gate
 		}
 		md = r.re.ReplaceAllStringFunc(md, func(hit string) string {
+			if cp.allow(r.id, hit) {
+				return hit // policy allowlists this value: leave it intact, as Check will
+			}
 			key := r.id + "\x00" + hit
 			if !seen[key] {
 				seen[key] = true

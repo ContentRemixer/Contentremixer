@@ -12,8 +12,15 @@ import (
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline"
-	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker"
 )
+
+// blockRedactor is optionally implemented by a Checker that can pre-redact
+// block-severity leaks honoring its own live ScrubPolicy (ISI-8052 A2 +
+// ISI-8074). The subtask-G *checker.Checker satisfies it; the runner treats it
+// as optional so the gate (Checker.Check) remains the only required contract.
+type blockRedactor interface {
+	RedactBlocks(ctx context.Context, m pipeline.Mix) (pipeline.Mix, []pipeline.Violation)
+}
 
 // IssueCommenter posts a comment on a recycle issue. Satisfied by
 // *githubapp.GitHubClient (structural — the pr package does not import the
@@ -137,7 +144,16 @@ func (r *Runner) Run(ctx context.Context, rc pipeline.RunContext, target content
 	// warn-severity annotation so a reviewer sees what was auto-redacted; it
 	// never blocks. Un-mappable block leaks (and any in Mix.Meta, untouched
 	// here) still trip the fail-closed gate below.
-	mix, redactions := checker.RedactBlocks(mix)
+	//
+	// ISI-8074: when the Checker is policy-aware (the subtask-G *checker.Checker),
+	// the redact pass consults the SAME live ScrubPolicy the gate uses, so an
+	// allowlisted value is left intact instead of needlessly placeholdered. A
+	// Checker that is not policy-aware simply skips the pass — the gate below
+	// still runs fail-closed, so no leak escapes.
+	var redactions []pipeline.Violation
+	if rd, ok := r.Checker.(blockRedactor); ok {
+		mix, redactions = rd.RedactBlocks(ctx, mix)
+	}
 	check, err := r.Checker.Check(ctx, mix)
 	if err != nil {
 		r.reportFailure(ctx, rc, token, "mastering check", err)

@@ -214,6 +214,8 @@ func TestRunnerDepositStampsResolvedRoute(t *testing.T) {
 			SourceRepo:      testRepo,
 			DestinationRepo: "ContentRemixer/blog-site",
 			PathTemplate:    "blog/{slug}/index.md",
+			BranchPrefix:    "devrel/",
+			BaseBranch:      "develop",
 		},
 		ok: true,
 	}
@@ -236,6 +238,11 @@ func TestRunnerDepositStampsResolvedRoute(t *testing.T) {
 	}
 	if got.TargetPath != "blog/42-blog-demo-video/index.md" {
 		t.Errorf("TargetPath = %q, want blog/42-blog-demo-video/index.md ({slug} expanded)", got.TargetPath)
+	}
+	// ISI-8066: the route's branch config is stamped onto the deposit so the C3
+	// publish path can honour it.
+	if got.BranchPrefix != "devrel/" || got.BaseBranch != "develop" {
+		t.Errorf("branch config = (%q,%q), want (devrel/,develop) from route", got.BranchPrefix, got.BaseBranch)
 	}
 	// Origin stays the SOURCE repo even when the destination differs (the issue
 	// to comment back on lives in the source repo).

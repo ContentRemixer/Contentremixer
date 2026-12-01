@@ -74,7 +74,7 @@ func TestPlantedSecretsBlocked(t *testing.T) {
 		{"ipv6-loopback", "bound to ::1 on startup.", RuleIP},
 		{"ipv6-linklocal", "neighbor fe80::1ff:fe23:4567:890a appeared.", RuleIP},
 		{"host-local", "reach db.prod.local from the pod.", RuleInternalHostname},
-		{"host-svc", "curl http://payments.default.svc.cluster.local/health", RuleInternalHostname},
+		{"host-svc-bare", "curl http://grafana.monitoring.svc/health", RuleInternalHostname},
 		{"host-internal", "the registry at registry.corp.internal is down.", RuleInternalHostname},
 	}
 	for _, tc := range cases {

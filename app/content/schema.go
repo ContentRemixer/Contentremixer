@@ -117,4 +117,28 @@ CREATE INDEX IF NOT EXISTS illustration_requests_assignee_idx
     ON booth.illustration_requests (assigned_agent, status);
 CREATE INDEX IF NOT EXISTS illustration_requests_owner_idx
     ON booth.illustration_requests (owner_subject);
+
+-- ISI-8063: lightweight pipeline-run records for recycle runs that never
+-- deposit a draft (hard failures) or are still in flight (transient states).
+-- The Requests view (B1, ISI-8055) lists runs by their deposited draft; a run
+-- that errors out produces no Content row and so was invisible except as a
+-- GitHub issue comment. The operator UPSERTs one row per GitHub origin
+-- (repo+issue) at each state transition and DELETEs it once the run deposits a
+-- draft (the Content row then represents the run). The Requests view merges the
+-- survivors with deposited drafts, deduped on repo#issue. Keyed on (repo,
+-- issue) so a webhook re-delivery (GitHub fires both opened and labeled)
+-- refreshes the same record rather than piling up duplicates — the same
+-- dedup-per-origin discipline the ingest seam uses for recycled drafts.
+CREATE TABLE IF NOT EXISTS booth.pipeline_runs (
+    repo          TEXT        NOT NULL,
+    issue         INT         NOT NULL,
+    state         TEXT        NOT NULL,
+    stage         TEXT        NOT NULL DEFAULT '',
+    error_text    TEXT        NOT NULL DEFAULT '',
+    owner_subject TEXT        NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (repo, issue)
+);
+CREATE INDEX IF NOT EXISTS pipeline_runs_owner_idx ON booth.pipeline_runs (owner_subject);
 `

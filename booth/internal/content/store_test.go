@@ -21,6 +21,7 @@ type fakeRepo struct {
 	threads  map[string]appcontent.ReviewThread
 	messages map[string][]appcontent.ReviewMessage
 	requests map[string]appcontent.IllustrationRequest
+	runs     []appcontent.RunRecord
 
 	// beforeUpdate, when set, runs at the top of UpdateContent to simulate a
 	// concurrent writer landing between a caller's read and its CAS write.
@@ -64,6 +65,19 @@ func (f *fakeRepo) ListContents(_ context.Context, ownerFilter string) ([]appcon
 	for _, c := range f.contents {
 		if ownerFilter == "" || c.OwnerSubject == ownerFilter {
 			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) ListRuns(_ context.Context, ownerFilter string) ([]appcontent.RunRecord, error) {
+	if f.fail {
+		return nil, errRepo
+	}
+	var out []appcontent.RunRecord
+	for _, r := range f.runs {
+		if ownerFilter == "" || r.OwnerSubject == ownerFilter {
+			out = append(out, r)
 		}
 	}
 	return out, nil
@@ -393,6 +407,32 @@ func TestGate_ContentListFilteredServerSide(t *testing.T) {
 	}
 	if len(adminRows) != 2 {
 		t.Fatalf("admin list should see all: %+v", adminRows)
+	}
+}
+
+func TestGate_RunListFilteredServerSide(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+	// Recycle runs are platform-owned (system:recycle); seed one owned by a
+	// DevRel too to prove the tenancy filter is the SAME as ListContents.
+	repo.runs = []appcontent.RunRecord{
+		{Repo: "o/r", Issue: 1, State: appcontent.RunFailed, OwnerSubject: "system:recycle"},
+		{Repo: "o/r", Issue: 2, State: appcontent.RunFailed, OwnerSubject: "alice"},
+	}
+
+	aliceRuns, err := s.ListRuns(ctx, devrel("alice"))
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(aliceRuns) != 1 || aliceRuns[0].OwnerSubject != "alice" {
+		t.Fatalf("devrel run list not owner-filtered: %+v", aliceRuns)
+	}
+	adminRuns, err := s.ListRuns(ctx, admin("root"))
+	if err != nil {
+		t.Fatalf("admin list runs: %v", err)
+	}
+	if len(adminRuns) != 2 {
+		t.Fatalf("admin run list should see all: %+v", adminRuns)
 	}
 }
 

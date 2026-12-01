@@ -6,6 +6,7 @@ import { api } from "../../app/api";
 import type {
   Comment,
   Content,
+  PipelineRun,
   CreateCommentRequest,
   CreateIllustrationRequest,
   CreateReviewRequest,
@@ -24,6 +25,12 @@ const arr = <T>(v: T[] | null): T[] => v ?? [];
 
 export const contentApi = {
   list: () => api.get<Content[] | null>("/v1/content").then(arr),
+
+  // Recycle runs that never deposited a draft (hard failures / in-flight),
+  // merged with the draft list by the Requests view (ISI-8063). §6.3-gated:
+  // an Admin sees all, a DevRel only their own (none in Phase 1 — recycle runs
+  // are platform-owned, so failed-run diagnostics are an Admin concern).
+  listRuns: () => api.get<PipelineRun[] | null>("/v1/pipeline-runs").then(arr),
 
   get: (id: string) => api.get<Content>(`/v1/content/${encodeURIComponent(id)}`),
 

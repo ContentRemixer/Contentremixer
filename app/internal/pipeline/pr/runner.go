@@ -29,6 +29,18 @@ type IssueCommenter interface {
 	PostComment(ctx context.Context, repoFullName string, issueNumber int, token, body string) error
 }
 
+// RunRecorder is the ISI-8063 seam the runner writes lightweight pipeline-run
+// records through: a `running` record at the start of a run, a `failed` record
+// when any stage errors (so a run that never deposits a draft is still visible
+// in the Requests view, B1), and a delete once the run deposits a draft (the
+// Content row then represents the run). Satisfied structurally by the SAME
+// *appcontent.Store the Depositor uses — it is the operator's handle on the
+// shared booth.contents DSN — so wiring it costs no new connection.
+type RunRecorder interface {
+	UpsertRun(ctx context.Context, rec appcontent.RunRecord) error
+	DeleteRun(ctx context.Context, repo string, issue int) error
+}
+
 // Depositor is the C1 ingest seam (ISI-7968) the recycle terminus deposits a
 // ContentDraft through (C2, ISI-7969). Satisfied structurally by
 // *appcontent.Store, which the operator opens against the shared booth.contents
@@ -87,6 +99,10 @@ type Runner struct {
 	// terminus falls back to same-repo (destination = source), the pre-ISI-8059
 	// behaviour. Only consulted on the Deposit path.
 	Routes RouteResolver
+	// Runs records pipeline-run state for the Requests view (ISI-8063). Optional
+	// and wired alongside Deposit (same store, same DSN): when nil the runner is
+	// byte-for-byte unchanged and run visibility stays on the issue-comment path.
+	Runs RunRecorder
 	// Comments reports blocked/failed runs and opened PRs on the issue.
 	// When nil, the runner only logs via the returned error.
 	Comments IssueCommenter
@@ -115,6 +131,11 @@ func (r *Runner) Run(ctx context.Context, rc pipeline.RunContext, target content
 	if r == nil || r.Analyzer == nil || r.Writer == nil || r.Checker == nil || r.Assembler == nil {
 		return RunOutcome{}, fmt.Errorf("pr: runner is not fully wired (analyzer, writer, checker, assembler)")
 	}
+
+	// ISI-8063: mark the run in flight so a run still generating (or one that
+	// crashes before any stage reports) is visible in the Requests view. A
+	// failure overwrites this with `failed`; a successful deposit clears it.
+	r.recordRun(ctx, rc, appcontent.RunRunning, "", nil)
 
 	sample, err := r.Analyzer.Analyze(ctx, rc)
 	if err != nil {
@@ -244,6 +265,9 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 			r.comment(ctx, rc, token, fmt.Sprintf("🎛️ **ContentRemixer** deposited draft `%s` but could not attach %d scrub finding(s): %s\n", draft.ID, len(findings), truncate(err.Error(), 400)))
 		}
 	}
+	// The draft is the record of this run now (ISI-8063): drop any run record so
+	// the Requests view never double-counts a deposited run as a pending one.
+	r.clearRun(ctx, rc)
 	r.comment(ctx, rc, token, depositedComment(rc, sample, draft, findings))
 	return RunOutcome{DraftID: draft.ID, Slug: slug}, nil
 }
@@ -324,9 +348,41 @@ func openedComment(rc pipeline.RunContext, s pipeline.Sample, res AssembleResult
 }
 
 // reportFailure posts a stage failure on the issue before the error travels
-// up (fail-visible: nothing silently disappears on a public issue).
+// up (fail-visible: nothing silently disappears on a public issue). It is the
+// single choke point every stage error flows through, so it is also where the
+// run record is marked `failed` (ISI-8063) — one place, every failure.
 func (r *Runner) reportFailure(ctx context.Context, rc pipeline.RunContext, token, stage string, err error) {
+	r.recordRun(ctx, rc, appcontent.RunFailed, stage, err)
 	r.comment(ctx, rc, token, fmt.Sprintf("🎛️ **ContentRemixer** run failed while %s — no PR was opened.\n\n```\n%s\n```\n", stage, truncate(err.Error(), 800)))
+}
+
+// recordRun writes one run-state record when the ISI-8063 seam is wired. It is
+// best-effort: run visibility must never block or fail a run, so a store error
+// is swallowed (the issue comment remains the authoritative fail-visible path).
+func (r *Runner) recordRun(ctx context.Context, rc pipeline.RunContext, state appcontent.RunState, stage string, cause error) {
+	if r.Runs == nil {
+		return
+	}
+	rec := appcontent.RunRecord{
+		Repo:         rc.Repo,
+		Issue:        rc.IssueNumber,
+		State:        state,
+		Stage:        stage,
+		OwnerSubject: r.DraftOwner,
+	}
+	if cause != nil {
+		rec.Error = truncate(cause.Error(), 800)
+	}
+	_ = r.Runs.UpsertRun(ctx, rec)
+}
+
+// clearRun drops a run's record once it deposits a draft. Best-effort for the
+// same reason as recordRun.
+func (r *Runner) clearRun(ctx context.Context, rc pipeline.RunContext) {
+	if r.Runs == nil {
+		return
+	}
+	_ = r.Runs.DeleteRun(ctx, rc.Repo, rc.IssueNumber)
 }
 
 // comment posts unless commenting is not wired.

@@ -305,6 +305,38 @@ function PersonaDetail({
         </Card>
 
         <Card>
+          <CardHeader
+            title="Delivery routes"
+            subtitle="Where recycled drafts publish (source → destination repo)"
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(`/personas/${name}/routes`)}
+              >
+                Edit
+              </Button>
+            }
+          />
+          <CardBody className="flex flex-col gap-2">
+            {(persona.spec.deliveryRoutes ?? []).length === 0 ? (
+              <p className="text-sm text-text-muted">
+                No routes — drafts publish back to their source repo. Add routes via Edit to send a
+                source repo&apos;s drafts to a different destination.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {(persona.spec.deliveryRoutes ?? []).map((r) => (
+                  <div key={r.sourceRepo} className="text-sm text-text">
+                    <span className="text-text-muted">{r.sourceRepo}</span> → {r.destinationRepo}
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        <Card>
           <CardHeader title="Content test" subtitle="Try your persona on a live topic" />
           <CardBody>
             <p className="text-sm text-text-muted">

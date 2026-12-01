@@ -44,6 +44,22 @@ export interface PersonaReference {
   kind: ReferenceKind;
 }
 
+// DeliveryRoute is one per-DevRel publish route (ISI-8059/C1). Field names and
+// semantics mirror app/api/v1alpha1/devrelpersona_types.go (DeliveryRoute)
+// exactly: sourceRepo is the match key ("owner/name", at most once per
+// persona), destinationRepo is where the publishing PR targets (MAY equal
+// sourceRepo for F→F, MAY be shared by several sources for many→one), and the
+// path/branch fields mirror PRTargetSpec. Only sourceRepo/destinationRepo are
+// required; the admission webhook rejects a sourceRepo/destinationRepo that is
+// not a plausible "owner/name" slug.
+export interface DeliveryRoute {
+  sourceRepo: string;
+  destinationRepo: string;
+  pathTemplate?: string;
+  branchPrefix?: string;
+  baseBranch?: string;
+}
+
 // Output content types for ContentFormatTargets (D1b, ISI-7370) — the closed
 // set mirrored from v1alpha1.KnownContentFormatTypes.
 export const CONTENT_FORMAT_TYPES = [
@@ -94,6 +110,13 @@ export interface DevRelPersona {
     contentKinds?: PrimaryContentKind[];
     references?: PersonaReference[];
     contentFormatTargets?: ContentFormatTarget[];
+    // Per-DevRel publish route table (ISI-8059/C1): maps a recycled draft's
+    // source repo to the destination repo + path/branch the publishing PR
+    // targets. Resolved at deposit to stamp Content.targetRepo/targetPath; an
+    // unmatched source falls back to same-repo. Edited by the C3 routes panel
+    // (ISI-8061); MUST round-trip on every persona PUT or a full-object save
+    // wipes the stored routes. Field name mirrors the Go json tag exactly.
+    deliveryRoutes?: DeliveryRoute[];
   };
   status?: {
     phase?: string;

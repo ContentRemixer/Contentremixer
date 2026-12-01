@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Badge,
@@ -10,6 +10,11 @@ import {
   DialogFooter,
   Field,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Textarea,
   useToast,
 } from "../../ui";
@@ -19,7 +24,16 @@ import { FullScreenLoader } from "../../components/Loader";
 import { api, ApiError } from "../../app/api";
 import { contentApi } from "./api";
 import { timeAgo } from "./time";
-import type { Content, ContentStatus } from "./types";
+import type { Content, ContentSource, ContentStatus } from "./types";
+import {
+  DEFAULT_FACETS,
+  anyUntargeted,
+  facetsAreDefault,
+  filterSortContent,
+  targetRepoOptions,
+  type ContentFacets,
+  type SortKey,
+} from "./facets";
 
 const statusMeta: Record<ContentStatus, { label: string; tone: BadgeTone }> = {
   draft: { label: "Draft", tone: "neutral" },
@@ -28,12 +42,57 @@ const statusMeta: Record<ContentStatus, { label: string; tone: BadgeTone }> = {
   published: { label: "Published", tone: "primary" },
 };
 
+const sourceMeta: Record<ContentSource, { label: string; tone: BadgeTone }> = {
+  manual: { label: "Manual", tone: "neutral" },
+  recycle: { label: "Recycle", tone: "info" },
+};
+
+const STATUS_ORDER: ContentStatus[] = ["draft", "in_review", "approved", "published"];
+const sortLabels: Record<SortKey, string> = {
+  updated: "Recently updated",
+  title: "Title A–Z",
+  status: "Status",
+};
+
+type Option = { value: string; label: string };
+
+function FacetSelect({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  options: Option[];
+}) {
+  return (
+    <label className="flex min-w-[9.5rem] flex-col gap-1 text-xs font-medium text-text-muted">
+      {label}
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="h-9 text-sm font-normal text-text">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </label>
+  );
+}
+
 export function ContentListPage() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [items, setItems] = useState<Content[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [facets, setFacets] = useState<ContentFacets>(DEFAULT_FACETS);
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -55,6 +114,19 @@ export function ContentListPage() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  const repos = useMemo(() => targetRepoOptions(items), [items]);
+  const hasUntargeted = useMemo(() => anyUntargeted(items), [items]);
+  const visible = useMemo(() => filterSortContent(items, facets), [items, facets]);
+
+  const set = <K extends keyof ContentFacets>(key: K) => (v: string) =>
+    setFacets((f) => ({ ...f, [key]: v as ContentFacets[K] }));
+
+  const targetOptions: Option[] = [
+    { value: "all", label: "Any target" },
+    ...(hasUntargeted ? [{ value: "none", label: "No target" }] : []),
+    ...repos.map((r) => ({ value: r, label: r })),
+  ];
 
   async function create() {
     const t = title.trim();
@@ -78,6 +150,8 @@ export function ContentListPage() {
 
   if (loading) return <FullScreenLoader label="Loading content…" />;
 
+  const filtering = !facetsAreDefault(facets);
+
   return (
     <section className="flex flex-col gap-5">
       <header className="flex items-center justify-between gap-3">
@@ -91,6 +165,60 @@ export function ContentListPage() {
           New document
         </Button>
       </header>
+
+      {!error && items.length > 0 && (
+        <div className="flex flex-wrap items-end gap-3">
+          <FacetSelect
+            label="Status"
+            value={facets.status}
+            onChange={set("status")}
+            options={[
+              { value: "all", label: "Any status" },
+              ...STATUS_ORDER.map((s) => ({ value: s, label: statusMeta[s].label })),
+            ]}
+          />
+          <FacetSelect
+            label="Source"
+            value={facets.source}
+            onChange={set("source")}
+            options={[
+              { value: "all", label: "Any source" },
+              { value: "manual", label: sourceMeta.manual.label },
+              { value: "recycle", label: sourceMeta.recycle.label },
+            ]}
+          />
+          <FacetSelect
+            label="Findings"
+            value={facets.findings}
+            onChange={set("findings")}
+            options={[
+              { value: "all", label: "Any findings" },
+              { value: "unresolved", label: "Unresolved findings" },
+              { value: "clean", label: "No findings" },
+            ]}
+          />
+          <FacetSelect
+            label="Target repo"
+            value={facets.target}
+            onChange={set("target")}
+            options={targetOptions}
+          />
+          <FacetSelect
+            label="Sort"
+            value={facets.sort}
+            onChange={set("sort")}
+            options={(Object.keys(sortLabels) as SortKey[]).map((k) => ({
+              value: k,
+              label: sortLabels[k],
+            }))}
+          />
+          {filtering && (
+            <Button variant="ghost" className="h-9" onClick={() => setFacets(DEFAULT_FACETS)}>
+              Clear filters
+            </Button>
+          )}
+        </div>
+      )}
 
       {error ? (
         <div className="rounded-lg border border-border bg-surface p-4 text-sm text-text-muted">
@@ -107,10 +235,20 @@ export function ContentListPage() {
             New document
           </Button>
         </div>
+      ) : visible.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border px-6 py-16 text-center">
+          <p className="text-sm font-medium text-text">No documents match these filters</p>
+          <p className="mt-1 text-sm text-text-muted">Try widening or clearing the filters.</p>
+          <Button className="mt-4" variant="secondary" onClick={() => setFacets(DEFAULT_FACETS)}>
+            Clear filters
+          </Button>
+        </div>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">
-          {items.map((c) => {
+          {visible.map((c) => {
             const meta = statusMeta[c.status];
+            const src = sourceMeta[c.source] ?? sourceMeta.manual;
+            const unresolved = (c.scrubFindings ?? []).filter((f) => !f.waived).length;
             return (
               <li key={c.id}>
                 <Card
@@ -123,6 +261,19 @@ export function ContentListPage() {
                     <Badge tone={meta.tone} dot>
                       {meta.label}
                     </Badge>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Badge tone={src.tone}>{src.label}</Badge>
+                    {unresolved > 0 && (
+                      <Badge tone="warning">
+                        {unresolved} finding{unresolved === 1 ? "" : "s"}
+                      </Badge>
+                    )}
+                    {c.targetRepo && (
+                      <span className="truncate text-xs text-text-muted" title={c.targetRepo}>
+                        → {c.targetRepo}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-2 text-xs text-text-muted">
                     {c.owner} · updated {timeAgo(c.updatedAt)}

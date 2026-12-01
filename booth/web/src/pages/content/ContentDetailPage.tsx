@@ -632,6 +632,28 @@ export function ContentDetailPage() {
             Save target
           </Button>
         </div>
+        {/* Resolved destination (ISI-8061/C3): the target repo/path are stamped
+            at deposit by the persona's delivery route (ISI-8059/C1). Surface
+            whether this draft is routed cross-repo (destination ≠ source) or
+            publishes back to its source (the unmatched-source fallback), so a
+            reviewer sees where a route is sending the content before approving. */}
+        {hasTarget ? (
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <span className="font-medium text-text-muted">Resolves to</span>
+            <span className="text-text">
+              {content.targetRepo} · {content.targetPath}
+            </span>
+            {content.origin?.repo && content.origin.repo !== content.targetRepo ? (
+              <Badge tone="primary" title={`Routed from ${content.origin.repo} by a delivery route`}>
+                routed cross-repo
+              </Badge>
+            ) : content.origin?.repo ? (
+              <Badge tone="neutral" title="No delivery route matched — publishes back to its source repo">
+                same-repo
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
         <p className="mt-2 text-xs text-text-muted">
           {prEligible
             ? "This draft is PR-eligible — it can be approved and published."

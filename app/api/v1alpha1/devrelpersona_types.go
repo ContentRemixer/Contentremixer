@@ -270,7 +270,10 @@ type DeliveryRoute struct {
 // ResolveDeliveryRoute returns the DevRel's delivery route for sourceRepo and
 // true when one is configured; otherwise it returns the zero route and false,
 // and the caller falls back to same-repo (ISI-8059 — resolution never fails
-// closed). Matching is exact on the trimmed "owner/name" source repo. Because
+// closed). Matching is exact and case-sensitive on the trimmed "owner/name"
+// source repo (consistent with the existing LabelRoutes exact-match pattern):
+// an Admin configures routes to match the repo slugs the pipeline reports, so a
+// case mismatch simply falls back to same-repo rather than mis-routing. Because
 // the route list is keyed by sourceRepo (listMapKey), at most one route matches.
 func (s DevRelPersonaSpec) ResolveDeliveryRoute(sourceRepo string) (DeliveryRoute, bool) {
 	src := strings.TrimSpace(sourceRepo)

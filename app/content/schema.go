@@ -36,6 +36,11 @@ ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_repo    TEXT  NOT NUL
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_path    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS scrub_findings JSONB;
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS pr_url         TEXT  NOT NULL DEFAULT '';
+-- ISI-8066 (ISI-8059 follow-up): the publish route's branch config, stamped at
+-- deposit when a per-DevRel delivery route matches. Empty defaults keep the
+-- publisher's own ("content/" prefix, "main" base) for pre-redesign/unrouted rows.
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS branch_prefix  TEXT  NOT NULL DEFAULT '';
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS base_branch    TEXT  NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS contents_source_idx ON booth.contents (source);
 
 -- Anchored inline comments: text-range anchors over contents.body_md.

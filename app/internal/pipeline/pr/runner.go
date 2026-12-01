@@ -176,20 +176,27 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 	// cross-repo Content.TargetRepo, so stamping here is the whole wiring.
 	targetRepo := rc.Repo
 	targetPath := "recycled/" + slug + "/index.md"
+	// branchPrefix/baseBranch stay empty (publisher defaults) unless a route
+	// sets them (ISI-8066); the C3 publish path reads them off the draft.
+	var branchPrefix, baseBranch string
 	if r.Routes != nil {
 		if route, ok := r.Routes.ResolveRoute(ctx, rc.Owner.Subject, rc.PersonaName, rc.Repo); ok {
 			targetRepo = route.DestinationRepo
 			targetPath = renderPathTemplate(route.PathTemplate, slug, targetPath)
+			branchPrefix = route.BranchPrefix
+			baseBranch = route.BaseBranch
 		}
 	}
 	draft, err := r.Deposit.Deposit(ctx, appcontent.DepositRequest{
-		Owner:      r.DraftOwner,
-		Source:     appcontent.SourceRecycle,
-		Title:      title,
-		BodyMD:     mix.Markdown,
-		Origin:     &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
-		TargetRepo: targetRepo,
-		TargetPath: targetPath,
+		Owner:        r.DraftOwner,
+		Source:       appcontent.SourceRecycle,
+		Title:        title,
+		BodyMD:       mix.Markdown,
+		Origin:       &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
+		TargetRepo:   targetRepo,
+		TargetPath:   targetPath,
+		BranchPrefix: branchPrefix,
+		BaseBranch:   baseBranch,
 	})
 	if err != nil {
 		r.reportFailure(ctx, rc, token, "depositing the content draft", err)

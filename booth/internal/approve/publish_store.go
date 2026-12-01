@@ -114,6 +114,10 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 		Body:   c.BodyMD,
 		Title:  publishTitle(c),
 		PRBody: publishBody(c),
+		// Route-stamped publish branch config (ISI-8066); empty keeps the
+		// publisher's own defaults ("content/" prefix, "main" base).
+		BranchPrefix: c.BranchPrefix,
+		BaseBranch:   c.BaseBranch,
 	}
 	if c.Origin != nil && c.Origin.Issue > 0 {
 		in.OriginIssue = c.Origin.Issue // disambiguates the branch name across issues

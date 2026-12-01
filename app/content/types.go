@@ -182,6 +182,12 @@ type Content struct {
 	// (the file C3's PR writes). Empty until known.
 	TargetRepo string `json:"targetRepo,omitempty"`
 	TargetPath string `json:"targetPath,omitempty"`
+	// BranchPrefix / BaseBranch carry the per-DevRel delivery route's publish
+	// branch config (ISI-8066, ISI-8059 follow-up), stamped at deposit when a
+	// route matches. Empty keeps the publisher's defaults ("content/" prefix,
+	// "main" base), so pre-redesign and unrouted drafts are unaffected.
+	BranchPrefix string `json:"branchPrefix,omitempty"`
+	BaseBranch   string `json:"baseBranch,omitempty"`
 	// ScrubFindings are secret/PII-scrub annotations populated by C2. C1 owns
 	// only the column; the finding shape is intentionally minimal and additive.
 	ScrubFindings []ScrubFinding `json:"scrubFindings,omitempty"`
@@ -254,6 +260,8 @@ type ContentPatch struct {
 	Status        *ContentStatus
 	TargetRepo    *string
 	TargetPath    *string
+	BranchPrefix  *string
+	BaseBranch    *string
 	ScrubFindings []ScrubFinding // non-nil replaces the stored slice
 	PRURL         *string
 

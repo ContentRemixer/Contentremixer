@@ -28,6 +28,11 @@ type DepositRequest struct {
 	Origin     *Origin
 	TargetRepo string
 	TargetPath string
+	// BranchPrefix / BaseBranch carry the matched delivery route's publish
+	// branch config (ISI-8066). Empty keeps the publisher defaults, so an
+	// unrouted deposit is unchanged.
+	BranchPrefix string
+	BaseBranch   string
 }
 
 // BackfillRequest is the back-fill seam's input: the system-side annotation
@@ -77,10 +82,12 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 			// Refresh the existing draft; Status is left nil so the human's
 			// lifecycle position is never clobbered by a re-delivery.
 			return s.UpdateContent(ctx, existing.ID, ContentPatch{
-				Title:      &req.Title,
-				BodyMD:     &req.BodyMD,
-				TargetRepo: &req.TargetRepo,
-				TargetPath: &req.TargetPath,
+				Title:        &req.Title,
+				BodyMD:       &req.BodyMD,
+				TargetRepo:   &req.TargetRepo,
+				TargetPath:   &req.TargetPath,
+				BranchPrefix: &req.BranchPrefix,
+				BaseBranch:   &req.BaseBranch,
 			})
 		} else if !errors.Is(err, ErrNotFound) {
 			return Content{}, err
@@ -96,6 +103,8 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 		Origin:       req.Origin,
 		TargetRepo:   req.TargetRepo,
 		TargetPath:   req.TargetPath,
+		BranchPrefix: req.BranchPrefix,
+		BaseBranch:   req.BaseBranch,
 	}
 	if err := s.InsertContent(ctx, c); err != nil {
 		return Content{}, err

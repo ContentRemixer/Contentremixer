@@ -127,6 +127,24 @@ func TestPublishDraft_HappyPath(t *testing.T) {
 	}
 }
 
+// TestPublishDraft_RouteBranchConfig proves ISI-8066: the draft's route-stamped
+// branchPrefix/baseBranch are threaded into the publish request (empty would let
+// the publisher fall back to its own "content/"/"main" defaults).
+func TestPublishDraft_RouteBranchConfig(t *testing.T) {
+	d := reviewedDraft()
+	d.BranchPrefix = "devrel/"
+	d.BaseBranch = "develop"
+	drafts := &fakeDrafts{draft: d}
+	pub := &fakePublisher{pubResult: PublishResult{PRURL: "u"}}
+	g := NewDraftGate(drafts, pub, &capAudit{})
+	if _, err := g.PublishDraft(context.Background(), sess(), "c-1"); err != nil {
+		t.Fatalf("PublishDraft: %v", err)
+	}
+	if pub.lastInput.BranchPrefix != "devrel/" || pub.lastInput.BaseBranch != "develop" {
+		t.Fatalf("branch config not threaded: prefix=%q base=%q", pub.lastInput.BranchPrefix, pub.lastInput.BaseBranch)
+	}
+}
+
 func TestPublishDraft_ScrubGateBlocks(t *testing.T) {
 	d := reviewedDraft()
 	d.ScrubFindings = []appcontent.ScrubFinding{{Rule: "aws-key", Severity: "block"}}

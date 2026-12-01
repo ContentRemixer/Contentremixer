@@ -21,6 +21,7 @@ resources:
   - crds/contentremixer.io_agents.yaml
   - crds/contentremixer.io_agentteams.yaml
   - crds/contentremixer.io_contentstyles.yaml
+  - crds/contentremixer.io_contentpolicies.yaml
   - operator/serviceaccount.yaml
   - operator/rbac.yaml
   - operator/certificates.yaml

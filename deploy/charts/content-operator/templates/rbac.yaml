@@ -28,6 +28,12 @@ rules:
   - apiGroups: ["contentremixer.io"]
     resources: ["contentstyles", "contentstyles/status"]
     verbs: ["get", "list", "watch"]
+  # ContentPolicy (ISI-8051): read-only scrub allowlist/severity config the
+  # checker resolver lists at Check time; fails open to built-in defaults if
+  # absent.
+  - apiGroups: ["contentremixer.io"]
+    resources: ["contentpolicies", "contentpolicies/status"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["contentremixer.io"]
     resources: ["modelprofiles/status", "referencerepos/status", "devrelpersonas/status"]
     verbs: ["get", "update", "patch"]

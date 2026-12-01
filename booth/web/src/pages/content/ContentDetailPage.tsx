@@ -40,7 +40,7 @@ import { ReviewThreadList } from "./ReviewThreadList";
 import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
-import { contentStatuses, originLabel, originUrl } from "./types";
+import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
   Comment,
@@ -530,7 +530,9 @@ export function ContentDetailPage() {
   const hasSource = Boolean(content.sourceMd && content.sourceMd.trim());
   const showCompare = compareSource && hasSource;
   const findings = content.scrubFindings ?? [];
-  const unresolvedFindings = findings.filter((f) => !f.waived).length;
+  // Only blocking findings (block/unknown severity, unwaived) gate publish; warn
+  // is advisory (findingBlocks mirrors the server gate, ISI-8053).
+  const unresolvedFindings = findings.filter(findingBlocks).length;
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
   // The approval→publish terminal action (C3) is permitted from in_review or
@@ -791,8 +793,8 @@ export function ContentDetailPage() {
 
             <TabsContent value="review" className="mt-4 flex flex-col gap-4">
               {/* Scrub findings (C4): secret/PII annotations surfaced as a
-                  review surface, each waivable. Every unwaived finding blocks
-                  the approval→publish action below. */}
+                  review surface, each waivable. A block-severity finding gates
+                  the approval→publish action below; warn is advisory (ISI-8053). */}
               <ScrubFindingsPanel
                 findings={findings}
                 busyIndex={waiveBusyIndex}

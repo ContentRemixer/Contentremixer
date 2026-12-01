@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Button, Card, CardBody, CardHeader, useToast } from "../../ui";
 import { ApiError, api } from "../../app/api";
+import { useAuth } from "../../app/auth";
 import type { CrObject } from "../admin/CrPanel";
 import { getPersona, updatePersona } from "./api";
 import { fromSpec, RoutesFields, toSpec, validateRoutes } from "./DeliveryRoutesEditor";
@@ -18,9 +19,13 @@ import type { DeliveryRoute, DevRelPersona } from "./types";
 // Credential validation (board ask): a referenced repo "has credentials" when a
 // Ready ReferenceRepo CR covers it. We best-effort list ReferenceRepos and warn
 // (advisory, never fail-closed — mirrors the route fallback policy) on repos
-// outside that set. A DevRel without admin read gets 403/404 on the list; then
-// credKnown is false and no warnings render (degrade, don't assume). End-to-end
-// coverage across every concrete src+dest repo is C2's job (ISI-8060).
+// outside that set. The inventory is only trustworthy for an Admin: List on the
+// AdminOnly referencerepos kind returns 200 + an EMPTY array for a DevRel (not
+// 403/404 — the store scopes by owner, and no DevRel owns an Admin CR). Trusting
+// that empty list would paint every route "no credentials found". So cred
+// warnings are gated on the Admin role; a DevRel sees the "hidden" degrade path
+// (credKnown=false). End-to-end coverage across every src+dest repo is C2's job
+// (ISI-8060).
 
 // readyReferenceRepos returns the set of "owner/name" repos backed by a Ready
 // ReferenceRepo, and whether the inventory could be read at all.
@@ -52,6 +57,8 @@ function isReady(o: CrObject): boolean {
 export function PersonaRoutesPanel() {
   const { name = "" } = useParams();
   const { toast } = useToast();
+  const { session } = useAuth();
+  const isAdmin = session?.role === "Admin";
   const [persona, setPersona] = useState<DevRelPersona | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rows, setRows] = useState<DeliveryRoute[]>([]);
@@ -68,11 +75,19 @@ export function PersonaRoutesPanel() {
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Failed to load persona"));
     // Credential inventory is best-effort and independent of the persona load.
-    readyReferenceRepos().then(({ repos, known }) => {
-      setCredRepos(repos);
-      setCredKnown(known);
-    });
-  }, [name]);
+    // Only an Admin gets a meaningful list (a DevRel gets 200 + empty, which we
+    // must NOT treat as "nothing has credentials") — so skip the fetch entirely
+    // for non-admins and keep credKnown=false (the hidden degrade path).
+    if (isAdmin) {
+      readyReferenceRepos().then(({ repos, known }) => {
+        setCredRepos(repos);
+        setCredKnown(known);
+      });
+    } else {
+      setCredRepos(new Set());
+      setCredKnown(false);
+    }
+  }, [name, isAdmin]);
 
   useEffect(load, [load]);
 

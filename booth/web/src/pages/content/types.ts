@@ -56,6 +56,10 @@ export interface Origin {
   issue?: number;
 }
 
+/** Scrub-finding severities (mirror app/content.SeverityBlock/SeverityWarn). */
+export const SEVERITY_BLOCK = "block";
+export const SEVERITY_WARN = "warn";
+
 /** A human label for an Origin: "owner/name#123", or just the repo when the
  * draft is not issue-scoped (issue 0/absent). */
 export function originLabel(o: Origin): string {
@@ -74,9 +78,9 @@ export function originUrl(o: Origin): string | null {
 /**
  * ScrubFinding is one secret/PII-scrub annotation on a draft body (C1/C2/C3
  * contract, app/content.ScrubFinding). It renders as a review annotation, not a
- * silent block: it gates the approval→publish action until it is resolved
- * (removed by a C2 re-scrub) or explicitly waived by a reviewer (C4). A finding
- * with waived=false still blocks, regardless of severity (fail-closed).
+ * silent block: a block-severity finding gates the approval→publish action
+ * until it is resolved (removed by a C2 re-scrub) or explicitly waived by a
+ * reviewer (C4); a warn-severity finding is advisory and never blocks (ISI-8053).
  */
 export interface ScrubFinding {
   rule: string;
@@ -85,6 +89,17 @@ export interface ScrubFinding {
   anchor?: Anchor;
   waived?: boolean;
   waivedBy?: string;
+}
+
+/**
+ * findingBlocks mirrors app/content.ScrubFinding.Blocks() (ISI-8053): a warn
+ * finding is advisory and never blocks; every other severity blocks publish
+ * until it is waived. An empty/unknown severity blocks (fail-closed), matching
+ * the authoritative server gate (UnresolvedFindings), so the UI never offers a
+ * publish the server would 409.
+ */
+export function findingBlocks(f: ScrubFinding): boolean {
+  return f.severity !== SEVERITY_WARN && !f.waived;
 }
 
 export interface Content {
@@ -108,7 +123,8 @@ export interface Content {
    * mutable GitHub issue (ISI-8056/B2; populated by the run surface, ISI-8055/B1).
    * Absent for manual drafts and for recycle drafts deposited before capture. */
   sourceMd?: string;
-  /** Secret/PII-scrub annotations (C2). Each blocks publish until resolved/waived. */
+  /** Secret/PII-scrub annotations (C2). Block-severity gates publish until
+   * resolved/waived; warn is advisory (findingBlocks, ISI-8053). */
   scrubFindings?: ScrubFinding[];
   /** The publishing PR, back-filled by C3 once the draft is shipped. */
   prUrl?: string;

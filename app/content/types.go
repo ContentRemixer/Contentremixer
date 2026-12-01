@@ -198,21 +198,38 @@ type Origin struct {
 	Issue int    `json:"issue,omitempty"` // issue number, 0 if not issue-scoped
 }
 
+// Severity values a ScrubFinding carries. These mirror the generation-side
+// checker (app/internal/pipeline.SeverityBlock/SeverityWarn) but are redeclared
+// here so app/content — the package shared by Booth and the operator — needs no
+// operator-internal import. One reconciled policy spans both gates (ISI-8053):
+//   - SeverityBlock: a hard block. Gates publish until an authorized reviewer
+//     explicitly waives it (or it is resolved by a re-scrub that drops it).
+//   - SeverityWarn: advisory only. Surfaced on the draft and optionally
+//     waivable, but NEVER blocks publish.
+// Any other (empty/unknown) severity is treated as blocking — fail-closed, so a
+// malformed or unlabelled finding is never silently published over.
+const (
+	SeverityBlock = "block"
+	SeverityWarn  = "warn"
+)
+
 // ScrubFinding is one secret/PII-scrub annotation on a draft body. C2 owns the
 // detection and populates these; C1 defines a minimal, forward-compatible shape
 // so the column exists and round-trips. Anchor pins the finding to BodyMD when
 // the finding is span-local (nil for document-level findings).
 //
-// Waived/WaivedBy are the C3/C4 gate contract (ISI-7970): a finding blocks the
-// approval→publish terminal action until it is RESOLVED or explicitly WAIVED.
-// "Resolved" is removal — C2/C4 re-scrub a fixed body and the finding drops out
-// of the slice. "Waived" is an explicit, attributable keep-but-accept decision
-// a reviewer records through C4's review UX. Both are additive JSONB fields
-// (scrub_findings round-trips the whole struct), so no migration is needed and
-// pre-ISI-7970 rows read back as unwaived. The gate is Blocks()/UnresolvedFindings().
+// Waived/WaivedBy are the C3/C4 gate contract (ISI-7970): a block-severity
+// finding blocks the approval→publish terminal action until it is RESOLVED or
+// explicitly WAIVED; a warn-severity finding is advisory and never blocks
+// (ISI-8053). "Resolved" is removal — C2/C4 re-scrub a fixed body and the
+// finding drops out of the slice. "Waived" is an explicit, attributable
+// keep-but-accept decision a reviewer records through C4's review UX. Both are
+// additive JSONB fields (scrub_findings round-trips the whole struct), so no
+// migration is needed and pre-ISI-7970 rows read back as unwaived. The gate is
+// Blocks()/UnresolvedFindings().
 type ScrubFinding struct {
 	Rule     string  `json:"rule"`               // detector id, e.g. "aws-access-key"
-	Severity string  `json:"severity,omitempty"` // C2-defined, e.g. "block"/"warn"
+	Severity string  `json:"severity,omitempty"` // SeverityBlock | SeverityWarn (empty => blocks, fail-closed)
 	Message  string  `json:"message,omitempty"`  // human-readable detail
 	Anchor   *Anchor `json:"anchor,omitempty"`   // span in BodyMD, if local
 	// Waived marks the finding as explicitly accepted by a reviewer (C4), so it
@@ -223,16 +240,20 @@ type ScrubFinding struct {
 }
 
 // Blocks reports whether this finding still gates the approval→publish action
-// (ISI-7970 C3): a finding blocks until it is explicitly waived. A resolved
-// finding is removed from the slice and so never reaches this predicate, which
-// is why removal and waiver are the only two ways past the gate. Fail-closed:
-// a fresh (unwaived) finding of ANY severity blocks, so nothing is silently
-// published over.
-func (f ScrubFinding) Blocks() bool { return !f.Waived }
+// (ISI-7970 C3, reconciled ISI-8053). The policy matches the generation gate
+// (app/internal/pipeline/checker: Passed=false only on a block-severity
+// violation): a SeverityWarn finding is advisory and never blocks publish,
+// while every other severity blocks until it is RESOLVED (removed from the
+// slice by a re-scrub of a fixed body) or explicitly WAIVED by a reviewer.
+// Fail-closed: an empty/unknown severity is treated as blocking, so nothing
+// unlabelled is silently published over. A waived warn is a reviewer no-op for
+// the gate (warn never blocked) but is still an allowed, attributable record.
+func (f ScrubFinding) Blocks() bool { return f.Severity != SeverityWarn && !f.Waived }
 
 // UnresolvedFindings returns the subset of findings that still block publish
-// (every unwaived finding). An empty result means the scrub gate is clear. It
-// never returns the input slice, so callers can surface the blockers verbatim.
+// (every finding for which Blocks() is true: unwaived block/unknown severity;
+// warn is excluded as advisory). An empty result means the scrub gate is clear.
+// It never returns the input slice, so callers can surface the blockers verbatim.
 func UnresolvedFindings(findings []ScrubFinding) []ScrubFinding {
 	var out []ScrubFinding
 	for _, f := range findings {

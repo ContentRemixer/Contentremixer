@@ -1,6 +1,6 @@
 import type { ComponentType, SVGProps } from "react";
 import type { Role } from "../app/auth";
-import { HomeIcon, ContentIcon, ScraperIcon, AdminIcon, PersonaIcon } from "../components/icons";
+import { HomeIcon, ContentIcon, ScraperIcon, AdminIcon, PersonaIcon, RefreshIcon } from "../components/icons";
 
 export interface NavItem {
   to: string;
@@ -14,6 +14,15 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { to: "/", label: "Home", icon: HomeIcon, roles: ["Admin", "DevRel"], end: true },
   { to: "/content", label: "Content", icon: ContentIcon, roles: ["Admin", "DevRel"] },
+  {
+    to: "/requests",
+    label: "Requests",
+    icon: RefreshIcon,
+    // Generation-pipeline runs (recycle a GitHub issue → draft), ISI-8055 B1.
+    // Server-gated: an Admin sees every run, a DevRel sees runs under their own
+    // subject. Cosmetic nav only — §6.3 is authoritative.
+    roles: ["Admin", "DevRel"],
+  },
   {
     to: "/personas",
     label: "Personas",

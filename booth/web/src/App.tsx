@@ -6,6 +6,7 @@ import { useAuth } from "./app/auth";
 import { LoginPage } from "./pages/LoginPage";
 import { HomePage } from "./pages/HomePage";
 import { ContentPage } from "./pages/ContentPage";
+import { RequestsPage } from "./pages/requests/RequestsPage";
 import { PersonaPage } from "./pages/personas/PersonaPage";
 import { ScraperReviewPage } from "./pages/ScraperReviewPage";
 import { AdminPage } from "./pages/AdminPage";
@@ -45,6 +46,7 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route index element={<HomePage />} />
           <Route path="content/*" element={<ContentPage />} />
+          <Route path="requests" element={<RequestsPage />} />
           <Route path="personas/*" element={<PersonaPage />} />
           <Route path="scraper-review/*" element={<ScraperReviewPage />} />
           <Route path="admin/*" element={<RequireAuth role="Admin"><AdminPage /></RequireAuth>} />

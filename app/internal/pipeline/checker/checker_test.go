@@ -370,3 +370,71 @@ func hasSchemaWarn(vs []pipeline.Violation) bool {
 	}
 	return false
 }
+
+// TestRedactBlocksReplacesLeaks reproduces the ISI-8052 leak — the generator
+// synthesized "ollama.svc.cluster.local" and an "api_…/sk-" token despite the
+// teleprompter header demanding placeholders — and proves RedactBlocks (A2)
+// substitutes placeholders so the body passes the fail-closed gate, while
+// recording each substitution as a warn annotation.
+func TestRedactBlocksReplacesLeaks(t *testing.T) {
+	m := pipeline.Mix{
+		OutputFormat: "teleprompter",
+		Title:        "Run the model locally",
+		Markdown: strings.Join([]string{
+			"# Run the model locally",
+			"",
+			"Point the client at ollama.svc.cluster.local and set",
+			"api_key: sk-live0123456789abcdef in the env.",
+			"The box answers on 10.0.0.226, tenant 615e9564-65df-4465-9b19-a5afb73446c6.",
+		}, "\n"),
+	}
+
+	red, reds := RedactBlocks(m)
+
+	// Every concrete leak is gone; a placeholder stands in its place.
+	for _, leak := range []string{
+		"ollama.svc.cluster.local", "sk-live0123456789abcdef",
+		"10.0.0.226", "615e9564-65df-4465-9b19-a5afb73446c6",
+	} {
+		if strings.Contains(red.Markdown, leak) {
+			t.Errorf("leak %q survived redaction:\n%s", leak, red.Markdown)
+		}
+	}
+	for _, ph := range []string{"<CLUSTER-DNS>", "<API_KEY>", "<IP_ADDRESS>", "<TENANT_ID>"} {
+		if !strings.Contains(red.Markdown, ph) {
+			t.Errorf("expected placeholder %q in redacted body:\n%s", ph, red.Markdown)
+		}
+	}
+
+	// The redacted body passes the gate (the root-cause outcome: a publishable
+	// draft, not a blocked run), and each substitution is a warn annotation.
+	res, err := New().Check(context.Background(), red)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Passed {
+		t.Fatalf("redacted body should pass the gate, got violations: %+v", res.Violations)
+	}
+	if len(reds) == 0 {
+		t.Fatal("expected redaction annotations, got none")
+	}
+	for _, v := range reds {
+		if v.Severity != pipeline.SeverityWarn || v.Rule != RuleAutoRedact {
+			t.Errorf("redaction should be a warn %q annotation, got %+v", RuleAutoRedact, v)
+		}
+	}
+}
+
+// TestRedactBlocksLeavesCleanDraftUntouched proves the pass is a no-op on a
+// clean body — no spurious placeholders, no annotations — so it cannot corrupt
+// a draft that never leaked (acceptance: clean drafts pass unchanged).
+func TestRedactBlocksLeavesCleanDraftUntouched(t *testing.T) {
+	in := cleanDraft()
+	red, reds := RedactBlocks(in)
+	if red.Markdown != in.Markdown {
+		t.Errorf("clean body was modified:\nbefore:\n%s\nafter:\n%s", in.Markdown, red.Markdown)
+	}
+	if len(reds) != 0 {
+		t.Errorf("expected no redactions on a clean draft, got %+v", reds)
+	}
+}

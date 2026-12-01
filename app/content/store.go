@@ -56,7 +56,7 @@ func (s *Store) Close() { s.pool.Close() }
 // place so Insert/Get/List/Update stay in lockstep with scanContent.
 const contentCols = `id, owner_subject, title, body_md, status,
 	source, origin_repo, origin_issue, target_repo, target_path, scrub_findings, pr_url,
-	created_at, updated_at`
+	source_md, created_at, updated_at`
 
 // scanContent materializes one booth.contents row. Legacy rows read back with
 // zero-valued ISI-7968 fields; an empty source is normalised to SourceManual so
@@ -68,7 +68,7 @@ func scanContent(row scanner) (Content, error) {
 	var findings []byte
 	if err := row.Scan(&c.ID, &c.OwnerSubject, &c.Title, &c.BodyMD, &status,
 		&source, &origin.Repo, &origin.Issue, &c.TargetRepo, &c.TargetPath, &findings, &c.PRURL,
-		&c.CreatedAt, &c.UpdatedAt); err != nil {
+		&c.SourceMD, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Content{}, ErrNotFound
 		}
@@ -111,10 +111,10 @@ func (s *Store) InsertContent(ctx context.Context, c Content) error {
 INSERT INTO booth.contents
 	(id, owner_subject, title, body_md, status,
 	 source, origin_repo, origin_issue, target_repo, target_path, scrub_findings, pr_url,
-	 created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now())`,
+	 source_md, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), now())`,
 		c.ID, c.OwnerSubject, c.Title, c.BodyMD, string(c.Status),
-		string(source), originRepo, originIssue, c.TargetRepo, c.TargetPath, findings, c.PRURL); err != nil {
+		string(source), originRepo, originIssue, c.TargetRepo, c.TargetPath, findings, c.PRURL, c.SourceMD); err != nil {
 		return fmt.Errorf("content: insert content: %w", err)
 	}
 	return nil

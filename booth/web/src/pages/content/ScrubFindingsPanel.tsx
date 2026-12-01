@@ -1,18 +1,18 @@
 import { Badge, Button } from "../../ui";
 import type { BadgeTone } from "../../ui";
-import type { ScrubFinding } from "./types";
+import { findingBlocks, SEVERITY_WARN, type ScrubFinding } from "./types";
 
 // ScrubFindingsPanel renders the secret/PII-scrub annotations on a draft as a
-// review surface (C4, ISI-7972) — NOT a silent block. Each unwaived finding
+// review surface (C4, ISI-7972) — NOT a silent block. A block-severity finding
 // gates the approval→publish action; a reviewer resolves it (by fixing the body,
-// which a C2 re-scrub drops) or explicitly waives it here. The waive decision is
+// which a C2 re-scrub drops) or explicitly waives it here. A warn-severity
+// finding is advisory and never blocks (ISI-8053). The waive decision is
 // attributed (waivedBy) for the §6.4 audit trail.
 
-// Every unwaived finding blocks publish regardless of severity (fail-closed),
-// so the badge always reads as a warning. "info" is reserved for the resolved/
-// cosmetic case, which the panel never shows (waived rows render neutral).
-function toneFor(_severity?: string): BadgeTone {
-  return "warning";
+// A blocking finding reads as a warning; an advisory (warn) finding reads as
+// info so a reviewer can tell at a glance what actually gates publish.
+function toneFor(severity?: string): BadgeTone {
+  return severity === SEVERITY_WARN ? "info" : "warning";
 }
 
 export interface ScrubFindingsPanelProps {
@@ -25,7 +25,7 @@ export interface ScrubFindingsPanelProps {
 }
 
 export function ScrubFindingsPanel({ findings, busyIndex, onWaive, onFocus }: ScrubFindingsPanelProps) {
-  const unresolved = findings.filter((f) => !f.waived).length;
+  const blocking = findings.filter(findingBlocks).length;
 
   return (
     <section className="rounded-lg border border-border bg-surface shadow-card">
@@ -36,13 +36,13 @@ export function ScrubFindingsPanel({ findings, busyIndex, onWaive, onFocus }: Sc
             <Badge tone="success" dot>
               Clear
             </Badge>
-          ) : unresolved > 0 ? (
+          ) : blocking > 0 ? (
             <Badge tone="warning" dot>
-              {unresolved} to resolve
+              {blocking} to resolve
             </Badge>
           ) : (
             <Badge tone="success" dot>
-              All waived
+              No blockers
             </Badge>
           )}
         </div>

@@ -53,16 +53,18 @@ code change in the publisher.
 Gate predicate (shipped with C3, colocated with the model in `app/content`):
 
 ```go
-func (f ScrubFinding) Blocks() bool { return !f.Waived }
-func UnresolvedFindings(findings []ScrubFinding) []ScrubFinding // every unwaived finding
+func (f ScrubFinding) Blocks() bool { return f.Severity != SeverityWarn && !f.Waived }
+func UnresolvedFindings(findings []ScrubFinding) []ScrubFinding // every finding Blocks() is true for
 ```
 
-Contract, fail-closed:
+Contract, fail-closed (severity reconciled in ISI-8053):
 
-- **Every unwaived finding blocks publish, regardless of severity.** A fresh
-  finding of any severity (`block`, `warn`, anything) gates the action. This is
-  the inverse of C1's original silent hard-block: nothing is dropped, and
-  nothing is published over.
+- **A block-severity finding blocks publish until resolved or waived; a
+  warn-severity finding is advisory and never blocks** (surfaced + optionally
+  waivable). An empty/unknown severity blocks (fail-closed), so nothing
+  unlabelled is published over. This matches the generation gate
+  (`app/internal/pipeline/checker`: `Passed=false` only on a `block` violation)
+  and is the inverse of C1's original silent hard-block: nothing is dropped.
 - Two — and only two — ways past the gate:
   1. **Resolved** = the finding is removed from the slice. C2/C4 re-scrub a
      fixed body and the finding no longer appears.

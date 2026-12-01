@@ -41,6 +41,13 @@ rules:
   - apiGroups: ["contentremixer.io"]
     resources: ["contentstyles", "contentstyles/status"]
     verbs: ["get", "list", "watch"]
+  # ContentPolicy (ISI-8051): the checker's contentpolicy.Resolver lists these
+  # through the cached client at Check time for the scrub allowlist/severity
+  # config. Read-only — no controller reconciles it (the resolver fails open to
+  # the built-in defaults if the grant is missing).
+  - apiGroups: ["contentremixer.io"]
+    resources: ["contentpolicies", "contentpolicies/status"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["contentremixer.io"]
     resources: ["modelprofiles/status", "referencerepos/status", "devrelpersonas/status"]
     verbs: ["get", "update", "patch"]

@@ -56,6 +56,21 @@ export interface Origin {
   issue?: number;
 }
 
+/** A human label for an Origin: "owner/name#123", or just the repo when the
+ * draft is not issue-scoped (issue 0/absent). */
+export function originLabel(o: Origin): string {
+  return o.issue ? `${o.repo}#${o.issue}` : o.repo;
+}
+
+/** The github.com URL for an Origin — deep-links to the issue when issue-scoped,
+ * otherwise the repository. Returns null when the repo isn't "owner/name". */
+export function originUrl(o: Origin): string | null {
+  if (!/^[^/\s]+\/[^/\s]+$/.test(o.repo)) return null;
+  return o.issue
+    ? `https://github.com/${o.repo}/issues/${o.issue}`
+    : `https://github.com/${o.repo}`;
+}
+
 /**
  * ScrubFinding is one secret/PII-scrub annotation on a draft body (C1/C2/C3
  * contract, app/content.ScrubFinding). It renders as a review annotation, not a
@@ -87,6 +102,12 @@ export interface Content {
    * empty until a target is bound. */
   targetRepo?: string;
   targetPath?: string;
+  /** The source text the draft was generated from — the exact reference body
+   * captured at recycle time (pipeline Sample.Body), persisted on the draft so
+   * a reviewer compares against what was actually used rather than a live,
+   * mutable GitHub issue (ISI-8056/B2; populated by the run surface, ISI-8055/B1).
+   * Absent for manual drafts and for recycle drafts deposited before capture. */
+  sourceMd?: string;
   /** Secret/PII-scrub annotations (C2). Each blocks publish until resolved/waived. */
   scrubFindings?: ScrubFinding[];
   /** The publishing PR, back-filled by C3 once the draft is shipped. */
@@ -95,14 +116,46 @@ export interface Content {
   updatedAt: string;
 }
 
+export type MentionKind = "agent" | "person";
+
+/**
+ * A structured @mention span on a comment (plan §6 P2). Mirrors
+ * app/content.Mention: kind+ref name the directory entry, label is the display
+ * name captured at mention time, and [start,end) point at the
+ * `[@label](<kind>://<ref>)` machine form in the comment body. Persisted so P3
+ * can resolve mentions server-side without re-parsing prose.
+ */
+export interface Mention {
+  kind: MentionKind;
+  ref: string;
+  label: string;
+  start: number;
+  end: number;
+}
+
 export interface Comment {
   id: string;
   contentId: string;
   author: string;
   body: string;
   anchor: Anchor;
+  mentions?: Mention[];
   resolved: boolean;
   createdAt: string;
+}
+
+/** One row of the @mention directory (GET /v1/mention-directory). */
+export interface MentionEntry {
+  id: string;
+  name: string;
+  role?: string;
+  isAgent: boolean;
+}
+
+/** The @mention directory: agents and people as separate groups. */
+export interface MentionDirectory {
+  agents: MentionEntry[];
+  people: MentionEntry[];
 }
 
 export interface ReviewMessage {
@@ -196,6 +249,8 @@ export interface PublishDraftResult {
 export interface CreateCommentRequest {
   body: string;
   anchor: Anchor;
+  /** Structured @mention spans parsed from body at submit (plan §6 P2). */
+  mentions?: Mention[];
 }
 
 export interface CreateReviewRequest {

@@ -33,6 +33,9 @@ type DepositRequest struct {
 	// unrouted deposit is unchanged.
 	BranchPrefix string
 	BaseBranch   string
+	// SourceMD is the source text the draft was generated from (recycle pipeline
+	// Sample.Body); stamped once at Deposit and immutable thereafter (ISI-8056).
+	SourceMD string
 }
 
 // BackfillRequest is the back-fill seam's input: the system-side annotation
@@ -105,6 +108,7 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 		TargetPath:   req.TargetPath,
 		BranchPrefix: req.BranchPrefix,
 		BaseBranch:   req.BaseBranch,
+		SourceMD:     req.SourceMD,
 	}
 	if err := s.InsertContent(ctx, c); err != nil {
 		return Content{}, err

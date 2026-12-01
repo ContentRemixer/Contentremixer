@@ -194,3 +194,10 @@ export const PersonaIcon = (p: IconProps) => (
     <path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" />
   </svg>
 );
+
+export const CopyIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);

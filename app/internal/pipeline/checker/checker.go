@@ -54,15 +54,37 @@ const (
 	RuleSEOMeta          = "seo-meta"
 )
 
-// Checker is the subtask-G implementation of pipeline.Checker. It carries no
-// configuration — the Phase-1 rule catalogue is built in — so the zero value
-// is ready to use.
-type Checker struct{}
+// PolicyResolver resolves the live ScrubPolicy at Check time (ISI-8051) so an
+// operator edit to the policy source (a ContentPolicy CR) takes effect without
+// restarting the operator. A Resolve error is non-fatal: the Checker degrades
+// to its construction-time policy (fail-open to safe defaults — the gate stays
+// live; operational errors never fail a run, design §4).
+type PolicyResolver interface {
+	Resolve(ctx context.Context) (ScrubPolicy, error)
+}
+
+// Checker is the subtask-G implementation of pipeline.Checker. The built-in
+// rule catalogue is fixed; a ScrubPolicy (ISI-8051) configures the allowlists
+// and per-rule severities over it. New() installs DefaultScrubPolicy.
+type Checker struct {
+	policy   ScrubPolicy
+	resolver PolicyResolver
+}
 
 var _ pipeline.Checker = (*Checker)(nil)
 
-// New returns a ready Checker.
-func New() *Checker { return &Checker{} }
+// New returns a Checker with the built-in default scrub policy: generic cluster
+// DNS allowlisted, obvious secret placeholders ignored, native severities.
+func New() *Checker { return &Checker{policy: DefaultScrubPolicy()} }
+
+// NewWithPolicy returns a Checker whose static policy is p, used as-is (build it
+// from DefaultScrubPolicy() and tweak — fields are NOT merged with the default).
+func NewWithPolicy(p ScrubPolicy) *Checker { return &Checker{policy: p} }
+
+// WithResolver attaches a live policy resolver and returns the Checker for
+// chaining. Each Check then resolves the policy fresh (cache-served), falling
+// back to the static policy on a resolver error.
+func (c *Checker) WithResolver(r PolicyResolver) *Checker { c.resolver = r; return c }
 
 // rule pairs a compiled matcher with its id and severity.
 type rule struct {
@@ -123,6 +145,79 @@ var blockRules = []rule{
 		`(?i)\b[a-z0-9-]+\.[a-z0-9-]+\.svc(?:\.cluster\.local)?\b`)},
 }
 
+// RuleAutoRedact labels a warn-severity Violation recording that RedactBlocks
+// substituted a placeholder for a block-severity leak before the gate ran
+// (ISI-8052). It never blocks — it is an annotation so a reviewer sees that an
+// auto-redaction happened and can polish the surrounding prose.
+const RuleAutoRedact = "auto-redact"
+
+// placeholders maps each block rule id to the teleprompter placeholder token
+// (styles/*.md "Scrub rules": hosts and secrets as <PLACEHOLDER>) that stands
+// in for a concrete value of that kind. A block rule WITHOUT an entry here is
+// deliberately left untouched by RedactBlocks so it still trips the fail-closed
+// gate — placeholder substitution is opt-in per rule, never a silent swallow.
+var placeholders = map[string]string{
+	RuleTenantID:         "<TENANT_ID>",
+	RuleToken:            "<API_KEY>",
+	RuleIP:               "<IP_ADDRESS>",
+	RuleInternalHostname: "<CLUSTER-DNS>",
+}
+
+// RedactBlocks substitutes teleprompter placeholders for every block-severity
+// match in m.Markdown and returns the redacted Mix plus one warn-severity
+// Violation per distinct substitution (ISI-8052 A2, the root-cause fix).
+//
+// It reuses the SAME blockRules the gate enforces, so the body it returns is
+// clean under those rules: a subsequent Check sees placeholders, not secrets,
+// and so only genuinely un-mappable block hits (or leaks in Mix.Meta, which
+// this pass does not touch) survive to flip Passed. The writer is also told to
+// emit placeholders up front (writer.systemPrompt); this pass is the
+// deterministic fail-safe for when the model emits a concrete value anyway.
+//
+// Meta is intentionally not rewritten: meta leaks are rare, structurally harder
+// to rewrite safely, and the fail-closed gate already catches them — so leaving
+// them to the gate keeps this pass's blast radius to model-authored prose.
+//
+// ISI-8051 integration: this pass reuses the static blockRules, NOT a
+// ScrubPolicy allowlist. When the policy layer lands, RedactBlocks should skip
+// matches the live policy allowlists (so an allowlisted generic cluster-DNS
+// example is not needlessly placeholdered) — the single seam is the per-rule
+// loop below.
+//
+// ponytail: full-match replacement. For a LABELLED match ("password: hunter2…")
+// the whole "label: value" span becomes the placeholder, dropping the label
+// word; the secret is removed (the point) but the sentence may read tersely.
+// Upgrade path is capture-group-aware replacement that keeps the label.
+func RedactBlocks(m pipeline.Mix) (pipeline.Mix, []pipeline.Violation) {
+	md := m.Markdown
+	if strings.TrimSpace(md) == "" {
+		return m, nil
+	}
+	var vs []pipeline.Violation
+	seen := map[string]bool{} // dedupe identical (rule, evidence) across repeats
+	for _, r := range blockRules {
+		ph, ok := placeholders[r.id]
+		if !ok {
+			continue // no placeholder for this rule: leave it for the gate
+		}
+		md = r.re.ReplaceAllStringFunc(md, func(hit string) string {
+			key := r.id + "\x00" + hit
+			if !seen[key] {
+				seen[key] = true
+				vs = append(vs, pipeline.Violation{
+					Rule:     RuleAutoRedact,
+					Match:    fmt.Sprintf("%s → %s (%s)", redact(r.id, hit), ph, r.id),
+					Severity: pipeline.SeverityWarn,
+					Where:    "markdown",
+				})
+			}
+			return ph
+		})
+	}
+	m.Markdown = md
+	return m, vs
+}
+
 // warnRules are soft brand-voice matchers. ponytail: deterministic
 // marketing-phrase blocklist stands in for the design's "tone check against
 // styles/<format>.md"; a style-conditioned tone model is Phase 2. warn never
@@ -164,7 +259,17 @@ var aiTellsRe = regexp.MustCompile(`(?i)\b(?:` + strings.Join([]string{
 
 // Check implements pipeline.Checker: scan Markdown + flattened Meta, collect
 // violations, and set Passed = (no block violation).
-func (c *Checker) Check(_ context.Context, m pipeline.Mix) (pipeline.CheckResult, error) {
+func (c *Checker) Check(ctx context.Context, m pipeline.Mix) (pipeline.CheckResult, error) {
+	// Resolve the live policy; a resolver error degrades to the static policy so
+	// the gate stays live (design §4: operational errors never fail a run).
+	pol := c.policy
+	if c.resolver != nil {
+		if rp, err := c.resolver.Resolve(ctx); err == nil {
+			pol = rp
+		}
+	}
+	cp := pol.compile()
+
 	var out []pipeline.Violation
 
 	surfaces := []struct{ where, text string }{{"markdown", m.Markdown}}
@@ -177,10 +282,10 @@ func (c *Checker) Check(_ context.Context, m pipeline.Mix) (pipeline.CheckResult
 			continue
 		}
 		for _, r := range blockRules {
-			out = append(out, matches(r, s.where, s.text)...)
+			out = append(out, cp.scan(r, s.where, s.text)...)
 		}
 		for _, r := range warnRules {
-			out = append(out, matches(r, s.where, s.text)...)
+			out = append(out, cp.scan(r, s.where, s.text)...)
 		}
 	}
 
@@ -189,6 +294,10 @@ func (c *Checker) Check(_ context.Context, m pipeline.Mix) (pipeline.CheckResult
 	// 140-160 chars, title tag at most 60 chars. Warn-only by design: SEO
 	// quality advises, it never blocks (fail-closed is reserved for leaks).
 	out = append(out, seoMetaCheck(m)...)
+
+	// Per-rule severity overrides (ISI-8051): remap or drop findings last, so an
+	// operator can soften/silence any rule — including seo-meta — from config.
+	out = cp.applyOverrides(out)
 
 	passed := true
 	for _, v := range out {
@@ -352,32 +461,6 @@ func hasJSONLD(m pipeline.Mix) bool {
 		return true
 	}
 	return firstMetaString(m.Meta, "schema", "json_ld", "jsonld", "structured_data") != ""
-}
-
-// matches runs one rule over one surface, deduping identical redacted hits
-// (the same secret echoed twice in a field is one finding).
-func matches(r rule, where, text string) []pipeline.Violation {
-	found := r.re.FindAllString(text, -1)
-	if len(found) == 0 {
-		return nil
-	}
-	seen := map[string]bool{}
-	var vs []pipeline.Violation
-	for _, hit := range found {
-		red := redact(r.id, hit)
-		key := red + "\x00" + where
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		vs = append(vs, pipeline.Violation{
-			Rule:     r.id,
-			Match:    red,
-			Severity: r.severity,
-			Where:    where,
-		})
-	}
-	return vs
 }
 
 // redact turns a raw match into safe evidence. Secrets (tenant-id, token) are

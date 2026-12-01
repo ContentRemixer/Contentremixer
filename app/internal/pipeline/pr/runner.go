@@ -12,6 +12,7 @@ import (
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline"
+	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker"
 )
 
 // IssueCommenter posts a comment on a recycle issue. Satisfied by
@@ -127,11 +128,22 @@ func (r *Runner) Run(ctx context.Context, rc pipeline.RunContext, target content
 			mix = enriched
 		}
 	}
+	// ISI-8052 (A2): deterministic auto-redact BEFORE Mastering. The writer is
+	// instructed to emit placeholders (writer.systemPrompt), but models don't
+	// always comply — so substitute teleprompter placeholders for any
+	// block-severity leak (api_… token, cluster DNS, IP, tenant ID) the model
+	// synthesized. The redacted Mix is what the checker, the deposited draft,
+	// and the eventual PR all see. Each substitution is recorded as a
+	// warn-severity annotation so a reviewer sees what was auto-redacted; it
+	// never blocks. Un-mappable block leaks (and any in Mix.Meta, untouched
+	// here) still trip the fail-closed gate below.
+	mix, redactions := checker.RedactBlocks(mix)
 	check, err := r.Checker.Check(ctx, mix)
 	if err != nil {
 		r.reportFailure(ctx, rc, token, "mastering check", err)
 		return RunOutcome{}, err
 	}
+	check.Violations = append(check.Violations, redactions...)
 
 	// C2 (ISI-7969): when the ingest seam is wired, deposit a ContentDraft into
 	// /content instead of opening a PR. The scrubber's findings become
@@ -197,6 +209,9 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 		TargetPath:   targetPath,
 		BranchPrefix: branchPrefix,
 		BaseBranch:   baseBranch,
+		// Capture the source text the Mix was generated from so a reviewer can
+		// compare source↔generated in the content detail view (ISI-8056/B2).
+		SourceMD: sample.Body,
 	})
 	if err != nil {
 		r.reportFailure(ctx, rc, token, "depositing the content draft", err)

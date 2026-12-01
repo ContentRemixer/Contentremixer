@@ -1,4 +1,5 @@
 import { cx, CommentComposer, CommentThread, Button } from "../../ui";
+import type { Mentionable, MentionSpan } from "../../ui";
 import { timeAgo } from "./time";
 import type { Comment, Anchor } from "./types";
 
@@ -11,12 +12,16 @@ export interface CommentsRailProps {
   comments: Comment[];
   /** Pending selection the composer will anchor a new comment to. */
   pendingAnchor: Anchor | null;
+  /** Seed text the composer opens with (e.g. a pre-filled @mention). */
+  composerSeed?: string;
+  /** Agents + people the composer's `@` autocomplete offers (plan §6 P2). */
+  mentionables?: Mentionable[];
   activeCommentId: string | null;
   busy: boolean;
   /** Comment currently awaiting a resolve/reopen round-trip. */
   busyCommentId: string | null;
   onFocus: (commentId: string) => void;
-  onSubmit: (body: string) => void;
+  onSubmit: (body: string, mentions: MentionSpan[]) => void;
   onCancelCompose: () => void;
   /** Toggle a comment's resolved flag (ISI-7821 P4). */
   onResolve: (commentId: string, resolved: boolean) => void;
@@ -25,6 +30,8 @@ export interface CommentsRailProps {
 export function CommentsRail({
   comments,
   pendingAnchor,
+  composerSeed = "",
+  mentionables,
   activeCommentId,
   busy,
   busyCommentId,
@@ -43,7 +50,12 @@ export function CommentsRail({
             </p>
           ) : null}
           <CommentComposer
+            // Remount when the seed changes so a freshly picked menu action
+            // re-seeds the box even if the composer is already open.
+            key={`${pendingAnchor.start}:${composerSeed}`}
             autoFocus
+            initialValue={composerSeed}
+            mentionables={mentionables}
             submitLabel="Comment"
             busy={busy}
             onSubmit={onSubmit}

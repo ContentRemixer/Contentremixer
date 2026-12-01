@@ -56,7 +56,7 @@ func (s *Store) Close() { s.pool.Close() }
 // place so Insert/Get/List/Update stay in lockstep with scanContent.
 const contentCols = `id, owner_subject, title, body_md, status,
 	source, origin_repo, origin_issue, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
-	created_at, updated_at`
+	source_md, created_at, updated_at`
 
 // scanContent materializes one booth.contents row. Legacy rows read back with
 // zero-valued ISI-7968 fields; an empty source is normalised to SourceManual so
@@ -68,7 +68,7 @@ func scanContent(row scanner) (Content, error) {
 	var findings []byte
 	if err := row.Scan(&c.ID, &c.OwnerSubject, &c.Title, &c.BodyMD, &status,
 		&source, &origin.Repo, &origin.Issue, &c.TargetRepo, &c.TargetPath, &c.BranchPrefix, &c.BaseBranch, &findings, &c.PRURL,
-		&c.CreatedAt, &c.UpdatedAt); err != nil {
+		&c.SourceMD, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Content{}, ErrNotFound
 		}
@@ -111,10 +111,10 @@ func (s *Store) InsertContent(ctx context.Context, c Content) error {
 INSERT INTO booth.contents
 	(id, owner_subject, title, body_md, status,
 	 source, origin_repo, origin_issue, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
-	 created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())`,
+	 source_md, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), now())`,
 		c.ID, c.OwnerSubject, c.Title, c.BodyMD, string(c.Status),
-		string(source), originRepo, originIssue, c.TargetRepo, c.TargetPath, c.BranchPrefix, c.BaseBranch, findings, c.PRURL); err != nil {
+		string(source), originRepo, originIssue, c.TargetRepo, c.TargetPath, c.BranchPrefix, c.BaseBranch, findings, c.PRURL, c.SourceMD); err != nil {
 		return fmt.Errorf("content: insert content: %w", err)
 	}
 	return nil
@@ -254,22 +254,31 @@ func (s *Store) DeleteContent(ctx context.Context, id string) error {
 
 // --- comments -------------------------------------------------------------
 
-// InsertComment stores a new anchored comment as-is.
+// InsertComment stores a new anchored comment as-is, persisting its structured
+// @mention spans as JSONB (nil/empty → SQL NULL).
 func (s *Store) InsertComment(ctx context.Context, c Comment) error {
+	var mentions []byte
+	if len(c.Mentions) > 0 {
+		var err error
+		if mentions, err = json.Marshal(c.Mentions); err != nil {
+			return fmt.Errorf("content: marshal mentions: %w", err)
+		}
+	}
 	_, err := s.pool.Exec(ctx, `
-INSERT INTO booth.comments (id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
-		c.ID, c.ContentID, c.AuthorSubject, c.Body, c.Anchor.Start, c.Anchor.End, c.Anchor.Quote)
+INSERT INTO booth.comments (id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
+		c.ID, c.ContentID, c.AuthorSubject, c.Body, c.Anchor.Start, c.Anchor.End, c.Anchor.Quote, mentions)
 	if err != nil {
 		return fmt.Errorf("content: insert comment: %w", err)
 	}
 	return nil
 }
 
-// ListComments returns one document's comments oldest-first.
+// ListComments returns one document's comments oldest-first, each with its
+// structured @mention spans attached.
 func (s *Store) ListComments(ctx context.Context, contentID string) ([]Comment, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, resolved, created_at
+SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, resolved, created_at
   FROM booth.comments WHERE content_id = $1 ORDER BY created_at ASC`, contentID)
 	if err != nil {
 		return nil, fmt.Errorf("content: list comments: %w", err)
@@ -278,9 +287,15 @@ SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_qu
 	var out []Comment
 	for rows.Next() {
 		var c Comment
+		var mentions []byte
 		if err := rows.Scan(&c.ID, &c.ContentID, &c.AuthorSubject, &c.Body,
-			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Resolved, &c.CreatedAt); err != nil {
+			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &mentions, &c.Resolved, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("content: scan comment: %w", err)
+		}
+		if len(mentions) > 0 {
+			if err := json.Unmarshal(mentions, &c.Mentions); err != nil {
+				return nil, fmt.Errorf("content: unmarshal mentions: %w", err)
+			}
 		}
 		out = append(out, c)
 	}

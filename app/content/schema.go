@@ -41,6 +41,10 @@ ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS pr_url         TEXT  NOT NUL
 -- publisher's own ("content/" prefix, "main" base) for pre-redesign/unrouted rows.
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS branch_prefix  TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS base_branch    TEXT  NOT NULL DEFAULT '';
+-- ISI-8056 (Part 2 B2): the captured source text a recycled draft was generated
+-- from (pipeline Sample.Body), so a reviewer can compare source↔generated. Empty
+-- for manual drafts and for recycle drafts deposited before capture.
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS source_md      TEXT  NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS contents_source_idx ON booth.contents (source);
 
 -- Anchored inline comments: text-range anchors over contents.body_md.
@@ -56,6 +60,12 @@ CREATE TABLE IF NOT EXISTS booth.comments (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS comments_content_idx ON booth.comments (content_id);
+
+-- Structured @mention spans on a comment (plan §6 P2): a JSONB array of
+-- {kind,ref,label,start,end} so P3 can resolve mentions to tracked work
+-- server-side without re-parsing prose. Added forward-only so existing rows
+-- keep NULL (read back as an empty slice).
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS mentions JSONB;
 
 -- Peer-review threads and their messages.
 CREATE TABLE IF NOT EXISTS booth.review_threads (

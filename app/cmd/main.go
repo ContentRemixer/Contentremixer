@@ -43,6 +43,7 @@ import (
 	"github.com/ContentRemixer/Contentremixer/app/internal/litellm"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/analyzer"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker"
+	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker/contentpolicy"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/persona"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/pr"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/seo"
@@ -185,6 +186,7 @@ func main() {
 	var pgvectorDSN string
 	var personaNamespace string
 	var contentStyleNamespace string
+	var contentPolicyNamespace string
 	var contentDSN string
 	var recycleDraftOwner string
 	var substrateEndpoint string
@@ -204,6 +206,8 @@ func main() {
 		"Namespace DevRelPersona CRs live in, for write-time conditioning lookup. Defaults to the pod namespace (POD_NAMESPACE) when empty.")
 	flag.StringVar(&contentStyleNamespace, "contentstyle-namespace", os.Getenv("CONTENTSTYLE_NAMESPACE"),
 		"Namespace ContentStyle CRs (global output-format style guides) live in, for write-time style resolution (ISI-7965 W2). Defaults to the pod namespace (POD_NAMESPACE) when empty. Empty keeps the writer repo-file sourced (transitional).")
+	flag.StringVar(&contentPolicyNamespace, "contentpolicy-namespace", os.Getenv("CONTENTPOLICY_NAMESPACE"),
+		"Namespace ContentPolicy CRs (global scrub allowlist/severity config) live in, for Check-time policy resolution (ISI-8051). Defaults to the pod namespace (POD_NAMESPACE) when empty. Empty keeps the checker on its built-in default scrub policy.")
 	flag.StringVar(&contentDSN, "content-dsn", os.Getenv("CONTENT_DSN"),
 		"Postgres DSN for the booth.contents table the recycle pipeline deposits ContentDrafts into (C2, ISI-7969). Defaults to PGVECTOR_DSN (the same Postgres Booth uses for BOOTH_CONTENT_DSN) when unset. Empty keeps the recycle terminus on the pre-C2 open-a-PR path.")
 	flag.StringVar(&recycleDraftOwner, "recycle-draft-owner", os.Getenv("RECYCLE_DRAFT_OWNER"),
@@ -427,10 +431,25 @@ func main() {
 				setupLog.Info("persona conditioning enabled", "personaNamespace", nsForPersona)
 			}
 		}
+		// Scrub gate (subtask G). Built-in default policy, optionally overlaid by
+		// a live ContentPolicy CR (ISI-8051) so operators tune the allowlist /
+		// severities without editing Go. An unset namespace keeps the built-in
+		// defaults; a resolver read error fails open to them (the gate stays live).
+		scrubChecker := checker.New()
+		nsForPolicy := contentPolicyNamespace
+		if nsForPolicy == "" {
+			nsForPolicy = os.Getenv("POD_NAMESPACE")
+		}
+		if nsForPolicy != "" {
+			scrubChecker.WithResolver(&contentpolicy.Resolver{Reader: mgr.GetClient(), Namespace: nsForPolicy})
+			setupLog.Info("contentpolicy CR scrub resolution enabled", "namespace", nsForPolicy)
+		} else {
+			setupLog.Info("contentpolicy CR scrub resolution disabled: no namespace (set --contentpolicy-namespace or POD_NAMESPACE); checker stays on built-in defaults")
+		}
 		contentRunner := &pr.Runner{
 			Analyzer:  &analyzer.Analyzer{FS: sourceFS},
 			Writer:    runWriter,
-			Checker:   checker.New(),
+			Checker:   scrubChecker,
 			Assembler: &pr.Assembler{GitHub: &pr.GitHubClient{}},
 			Comments:  &githubapp.GitHubClient{},
 		}

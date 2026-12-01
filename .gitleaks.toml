@@ -12,7 +12,9 @@ The checker/Mastering scrubber (subtask G, ISI-7082) is the component that
 redacts leaked secrets from generated content; its unit tests MUST embed
 intentionally secret-shaped strings (fake ghp_* PATs, fake API keys, curl
 auth headers) to prove the scrubber catches and redacts them. These are
-test fixtures, not credentials.
+test fixtures, not credentials. The path glob covers every *_test.go in the
+checker package (checker_test.go + the ISI-8051 policy_test.go, which embeds
+a fake labelled api_key value to prove a real secret still blocks).
 
 The Booth AuthN tests (P3-2, ISI-7150) likewise embed a fixed 32-byte
 session-signing key so HMAC token round-trips are deterministic — a test
@@ -20,6 +22,6 @@ constant, not a credential. Scoped to the test files so a real leak in
 production code anywhere still fails the gate.
 """
 paths = [
-  '''app/internal/pipeline/checker/checker_test\.go$''',
+  '''app/internal/pipeline/checker/.*_test\.go$''',
   '''booth/.*_test\.go$''',
 ]

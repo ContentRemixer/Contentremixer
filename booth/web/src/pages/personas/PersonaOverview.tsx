@@ -314,7 +314,7 @@ function PersonaDetail({
                 variant="secondary"
                 onClick={() => navigate(`/personas/${name}/routes`)}
               >
-                Edit
+                Edit routes
               </Button>
             }
           />

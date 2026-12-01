@@ -33,8 +33,11 @@ rules:
   #   - ContentStyle: Booth owns the admin-portal CRUD + the one-time repo
   #     style-migration importer (ISI-7977 W3). Needs full CRUD; without it the
   #     Content styles tab and importer get forbidden (ISI-7993).
+  #   - ContentPolicy: Booth owns the admin-portal scrub-policy CRUD (ISI-8077).
+  #     The operator Role is read-only (checker resolver only lists); the Content
+  #     policy tab needs write, so Booth carries the full CRUD grant.
   - apiGroups: ["contentremixer.io"]
-    resources: ["modelprofiles", "referencerepos", "devrelpersonas", "agents", "agentteams", "contentstyles"]
+    resources: ["modelprofiles", "referencerepos", "devrelpersonas", "agents", "agentteams", "contentstyles", "contentpolicies"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
   # devrelpersonas/status: the persona-validate action (ISI-7359) writes the
   # `Validated` status condition — the cheap declarative mirror of the

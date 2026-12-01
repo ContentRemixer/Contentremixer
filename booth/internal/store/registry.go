@@ -178,3 +178,28 @@ var ContentStyleKind = ResourceKind{
 		return out
 	},
 }
+
+// ContentPolicyKind — admin-only, platform-owned global scrub policy (ISI-8077,
+// follow-up to ISI-8051 A1). A ContentPolicy carries the operator-editable
+// allowlist / placeholder patterns / per-rule severity overrides the checker's
+// contentpolicy.Resolver reads at Check time. Like ContentStyle it is global
+// platform config with NO owner subject (an empty owner can never match §6.3
+// clause 2), so the class is AdminOnly and ownerOf is a constant empty string: an
+// Admin lists/reads/edits the policy; a DevRel is filtered from List and
+// forbidden on Get/Create/Update/Delete. The validating webhook (this issue)
+// keeps it a singleton per namespace.
+var ContentPolicyKind = ResourceKind{
+	Kind:      "ContentPolicy",
+	AdminOnly: true,
+	newObject: func() client.Object { return &v1alpha1.ContentPolicy{} },
+	newList:   func() client.ObjectList { return &v1alpha1.ContentPolicyList{} },
+	ownerOf:   func(client.Object) string { return "" },
+	items: func(l client.ObjectList) []client.Object {
+		src := l.(*v1alpha1.ContentPolicyList).Items
+		out := make([]client.Object, len(src))
+		for i := range src {
+			out[i] = &src[i]
+		}
+		return out
+	},
+}

@@ -101,7 +101,10 @@ func (s *Store) ListRuns(ctx context.Context, ownerFilter string) ([]RunRecord, 
 		q += ` WHERE owner_subject = $1`
 		args = append(args, ownerFilter)
 	}
-	q += ` ORDER BY updated_at DESC`
+	// Secondary keys make the order total: two rows written in the same tick
+	// (now() resolves equal) still sort deterministically, so the Requests view
+	// renders a stable list across refreshes.
+	q += ` ORDER BY updated_at DESC, repo ASC, issue ASC`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("content: list runs: %w", err)

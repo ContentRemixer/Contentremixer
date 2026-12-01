@@ -409,6 +409,9 @@ type DepositRequest struct {
 	Origin     *appcontent.Origin
 	TargetRepo string
 	TargetPath string
+	// SourceMD is the source text a recycled draft was generated from, captured
+	// at ingest for the source↔generated compare view (ISI-8056/B2).
+	SourceMD string
 }
 
 // BackfillRequest is the back-fill seam's input: the system-side annotation
@@ -459,6 +462,7 @@ func (s *Store) ingestDraft(ctx context.Context, req DepositRequest) (appcontent
 		Origin:       req.Origin,
 		TargetRepo:   req.TargetRepo,
 		TargetPath:   req.TargetPath,
+		SourceMD:     req.SourceMD,
 	}
 	if err := s.db.InsertContent(ctx, c); err != nil {
 		return appcontent.Content{}, err

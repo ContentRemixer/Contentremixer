@@ -41,6 +41,7 @@ func (f *fakeDepositor) Deposit(_ context.Context, req appcontent.DepositRequest
 		Origin:       req.Origin,
 		TargetRepo:   req.TargetRepo,
 		TargetPath:   req.TargetPath,
+		SourceMD:     req.SourceMD,
 	}
 	f.store[id] = c
 	return c, nil
@@ -107,6 +108,11 @@ func TestRunnerDepositsDraftInsteadOfPR(t *testing.T) {
 	}
 	if !strings.Contains(got.BodyMD, "boring fix for leaking secrets") {
 		t.Errorf("deposited body is not the generated Mix: %q", got.BodyMD)
+	}
+	// ISI-8056/B2: the deposit captures the source text (Sample.Body) so the
+	// content detail can render source↔generated side-by-side.
+	if got.SourceMD != teleprompterSample().Body {
+		t.Errorf("deposited SourceMD = %q, want the sample body %q", got.SourceMD, teleprompterSample().Body)
 	}
 	// This fixture carries no secrets, so any findings the checker emits are
 	// advisory (seo-meta warnings) — they annotate the draft and never block it.

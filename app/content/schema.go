@@ -36,6 +36,10 @@ ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_repo    TEXT  NOT NUL
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_path    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS scrub_findings JSONB;
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS pr_url         TEXT  NOT NULL DEFAULT '';
+-- ISI-8056 (Part 2 B2): the captured source text a recycled draft was generated
+-- from (pipeline Sample.Body), so a reviewer can compare source↔generated. Empty
+-- for manual drafts and for recycle drafts deposited before capture.
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS source_md      TEXT  NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS contents_source_idx ON booth.contents (source);
 
 -- Anchored inline comments: text-range anchors over contents.body_md.

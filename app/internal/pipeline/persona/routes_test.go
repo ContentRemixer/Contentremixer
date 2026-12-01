@@ -45,9 +45,9 @@ func TestRouteResolver_DegradePaths(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(personaScheme(t)).WithObjects(cr).Build()
 
 	cases := []struct {
-		name                       string
-		resolver                   *RouteResolver
-		owner, persona, source     string
+		name                   string
+		resolver               *RouteResolver
+		owner, persona, source string
 	}{
 		{"unmatched source", &RouteResolver{Reader: cl, Namespace: "contentremixer"}, "henrik", "henrik-otel", "org/Z"},
 		{"cross-owner refused", &RouteResolver{Reader: cl, Namespace: "contentremixer"}, "someone-else", "henrik-otel", "org/A"},

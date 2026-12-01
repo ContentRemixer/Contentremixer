@@ -53,11 +53,11 @@ func TestResolveDeliveryRoute(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		source     string
-		wantOK     bool
-		wantDest   string
-		wantPath   string
+		name     string
+		source   string
+		wantOK   bool
+		wantDest string
+		wantPath string
 	}{
 		{"many-to-one E->B", "org/E", true, "org/B", ""},
 		{"many-to-one A->B with path", "org/A", true, "org/B", "blog/{slug}/index.md"},

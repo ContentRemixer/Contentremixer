@@ -123,6 +123,79 @@ var blockRules = []rule{
 		`(?i)\b[a-z0-9-]+\.[a-z0-9-]+\.svc(?:\.cluster\.local)?\b`)},
 }
 
+// RuleAutoRedact labels a warn-severity Violation recording that RedactBlocks
+// substituted a placeholder for a block-severity leak before the gate ran
+// (ISI-8052). It never blocks — it is an annotation so a reviewer sees that an
+// auto-redaction happened and can polish the surrounding prose.
+const RuleAutoRedact = "auto-redact"
+
+// placeholders maps each block rule id to the teleprompter placeholder token
+// (styles/*.md "Scrub rules": hosts and secrets as <PLACEHOLDER>) that stands
+// in for a concrete value of that kind. A block rule WITHOUT an entry here is
+// deliberately left untouched by RedactBlocks so it still trips the fail-closed
+// gate — placeholder substitution is opt-in per rule, never a silent swallow.
+var placeholders = map[string]string{
+	RuleTenantID:         "<TENANT_ID>",
+	RuleToken:            "<API_KEY>",
+	RuleIP:               "<IP_ADDRESS>",
+	RuleInternalHostname: "<CLUSTER-DNS>",
+}
+
+// RedactBlocks substitutes teleprompter placeholders for every block-severity
+// match in m.Markdown and returns the redacted Mix plus one warn-severity
+// Violation per distinct substitution (ISI-8052 A2, the root-cause fix).
+//
+// It reuses the SAME blockRules the gate enforces, so the body it returns is
+// clean under those rules: a subsequent Check sees placeholders, not secrets,
+// and so only genuinely un-mappable block hits (or leaks in Mix.Meta, which
+// this pass does not touch) survive to flip Passed. The writer is also told to
+// emit placeholders up front (writer.systemPrompt); this pass is the
+// deterministic fail-safe for when the model emits a concrete value anyway.
+//
+// Meta is intentionally not rewritten: meta leaks are rare, structurally harder
+// to rewrite safely, and the fail-closed gate already catches them — so leaving
+// them to the gate keeps this pass's blast radius to model-authored prose.
+//
+// ISI-8051 integration: this pass reuses the static blockRules, NOT a
+// ScrubPolicy allowlist. When the policy layer lands, RedactBlocks should skip
+// matches the live policy allowlists (so an allowlisted generic cluster-DNS
+// example is not needlessly placeholdered) — the single seam is the per-rule
+// loop below.
+//
+// ponytail: full-match replacement. For a LABELLED match ("password: hunter2…")
+// the whole "label: value" span becomes the placeholder, dropping the label
+// word; the secret is removed (the point) but the sentence may read tersely.
+// Upgrade path is capture-group-aware replacement that keeps the label.
+func RedactBlocks(m pipeline.Mix) (pipeline.Mix, []pipeline.Violation) {
+	md := m.Markdown
+	if strings.TrimSpace(md) == "" {
+		return m, nil
+	}
+	var vs []pipeline.Violation
+	seen := map[string]bool{} // dedupe identical (rule, evidence) across repeats
+	for _, r := range blockRules {
+		ph, ok := placeholders[r.id]
+		if !ok {
+			continue // no placeholder for this rule: leave it for the gate
+		}
+		md = r.re.ReplaceAllStringFunc(md, func(hit string) string {
+			key := r.id + "\x00" + hit
+			if !seen[key] {
+				seen[key] = true
+				vs = append(vs, pipeline.Violation{
+					Rule:     RuleAutoRedact,
+					Match:    fmt.Sprintf("%s → %s (%s)", redact(r.id, hit), ph, r.id),
+					Severity: pipeline.SeverityWarn,
+					Where:    "markdown",
+				})
+			}
+			return ph
+		})
+	}
+	m.Markdown = md
+	return m, vs
+}
+
 // warnRules are soft brand-voice matchers. ponytail: deterministic
 // marketing-phrase blocklist stands in for the design's "tone check against
 // styles/<format>.md"; a style-conditioned tone model is Phase 2. warn never

@@ -375,10 +375,13 @@ func hasSchemaWarn(vs []pipeline.Violation) bool {
 }
 
 // TestRedactBlocksReplacesLeaks reproduces the ISI-8052 leak — the generator
-// synthesized "ollama.svc.cluster.local" and an "api_…/sk-" token despite the
-// teleprompter header demanding placeholders — and proves RedactBlocks (A2)
-// substitutes placeholders so the body passes the fail-closed gate, while
-// recording each substitution as a warn annotation.
+// synthesized an internal host, an "api_…/sk-" token, an IP and a tenant UUID
+// despite the teleprompter header demanding placeholders — and proves
+// RedactBlocks (A2) substitutes placeholders so the body passes the fail-closed
+// gate, while recording each substitution as a warn annotation. The internal
+// host here (db.prod.internal) is NOT allowlisted by DefaultScrubPolicy, so it
+// is still redacted; the allowlisted-host case (ISI-8074) is in
+// TestRedactBlocksHonorsAllowlist below.
 func TestRedactBlocksReplacesLeaks(t *testing.T) {
 	m := pipeline.Mix{
 		OutputFormat: "teleprompter",
@@ -386,17 +389,17 @@ func TestRedactBlocksReplacesLeaks(t *testing.T) {
 		Markdown: strings.Join([]string{
 			"# Run the model locally",
 			"",
-			"Point the client at ollama.svc.cluster.local and set",
+			"Point the client at db.prod.internal and set",
 			"api_key: sk-live0123456789abcdef in the env.",
 			"The box answers on 10.0.0.226, tenant 615e9564-65df-4465-9b19-a5afb73446c6.",
 		}, "\n"),
 	}
 
-	red, reds := RedactBlocks(m)
+	red, reds := New().RedactBlocks(context.Background(), m)
 
 	// Every concrete leak is gone; a placeholder stands in its place.
 	for _, leak := range []string{
-		"ollama.svc.cluster.local", "sk-live0123456789abcdef",
+		"db.prod.internal", "sk-live0123456789abcdef",
 		"10.0.0.226", "615e9564-65df-4465-9b19-a5afb73446c6",
 	} {
 		if strings.Contains(red.Markdown, leak) {
@@ -433,11 +436,71 @@ func TestRedactBlocksReplacesLeaks(t *testing.T) {
 // a draft that never leaked (acceptance: clean drafts pass unchanged).
 func TestRedactBlocksLeavesCleanDraftUntouched(t *testing.T) {
 	in := cleanDraft()
-	red, reds := RedactBlocks(in)
+	red, reds := New().RedactBlocks(context.Background(), in)
 	if red.Markdown != in.Markdown {
 		t.Errorf("clean body was modified:\nbefore:\n%s\nafter:\n%s", in.Markdown, red.Markdown)
 	}
 	if len(reds) != 0 {
 		t.Errorf("expected no redactions on a clean draft, got %+v", reds)
+	}
+}
+
+// TestRedactBlocksHonorsAllowlist is the ISI-8074 acceptance: the redact pass
+// and the gate must agree on what is a leak. A host the live ScrubPolicy
+// allowlists (DefaultScrubPolicy clears "svc.cluster.local", so
+// "ollama.svc.cluster.local" is known-safe) is left INTACT by both
+// RedactBlocks (no <CLUSTER-DNS>, no auto-redact warn) and Check (passes),
+// while a non-allowlisted internal host in the same draft is still redacted and
+// then passes the gate. Before ISI-8074 the redact pass placeholdered the
+// allowlisted host that Check would have let through — the two disagreed.
+func TestRedactBlocksHonorsAllowlist(t *testing.T) {
+	m := pipeline.Mix{
+		OutputFormat: "teleprompter",
+		Title:        "Run the model locally",
+		Markdown: strings.Join([]string{
+			"# Run the model locally",
+			"",
+			"Point the client at ollama.svc.cluster.local (an allowlisted generic example).",
+			"Our own box is db.prod.internal, which is not allowlisted.",
+		}, "\n"),
+	}
+
+	c := New() // DefaultScrubPolicy: svc.cluster.local allowlisted
+	red, reds := c.RedactBlocks(context.Background(), m)
+
+	// The allowlisted host survives verbatim — not rewritten to the placeholder.
+	if !strings.Contains(red.Markdown, "ollama.svc.cluster.local") {
+		t.Errorf("allowlisted host was redacted (should be left intact):\n%s", red.Markdown)
+	}
+	// The non-allowlisted internal host IS redacted to the placeholder.
+	if strings.Contains(red.Markdown, "db.prod.internal") {
+		t.Errorf("non-allowlisted internal host survived redaction:\n%s", red.Markdown)
+	}
+	if !strings.Contains(red.Markdown, "<CLUSTER-DNS>") {
+		t.Errorf("expected <CLUSTER-DNS> for the non-allowlisted host:\n%s", red.Markdown)
+	}
+	// Exactly one substitution was annotated (the non-allowlisted host); the
+	// allowlisted host produced no auto-redact warn.
+	for _, v := range reds {
+		if strings.Contains(v.Match, "ollama.svc.cluster.local") {
+			t.Errorf("allowlisted host produced a redaction annotation: %+v", v)
+		}
+	}
+
+	// Both passes now agree: Check also leaves the allowlisted host alone and the
+	// redacted body passes the fail-closed gate.
+	res, err := c.Check(context.Background(), red)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Passed {
+		t.Fatalf("redacted body should pass the gate, got violations: %+v", res.Violations)
+	}
+	// The allowlisted host, left in the body, must not surface as a block
+	// violation from Check either (redact pass and gate agree).
+	for _, v := range res.Violations {
+		if v.Severity == pipeline.SeverityBlock {
+			t.Errorf("unexpected block violation after allowlist-honoring redact: %+v", v)
+		}
 	}
 }

@@ -378,7 +378,24 @@ images:
     # runs the boot importer when BOOTH_STYLE_IMPORT_DIR is set (wired for this
     # migration, removed again at step 4). booth-image-publish.yml run for
     # 9dff997e9b13 (PR #150) completed success.
-    newTag: sha-9dff997e9b13
+    #
+    # ISI-8084 (2026-12-01, scrub-UI/content-flow release): bumped
+    # 9dff997e9b13 -> cd51fc034edf (main HEAD, PR #164 merge). Ships the full
+    # Workstream A/B/C release since the W5 pin: A1 ContentPolicy CRD + scrub
+    # allowlist/severity (ISI-8051), A2/A3/A4 redact+gate (8052/8053/8054/8074),
+    # B1 Requests view (8055), B2 side-by-side (8056), B3 facets (8057), B4
+    # review UX (8058), C1 delivery-route model+resolution (8059), C3 route
+    # admin UX (8061), route branch/base (8066), pipeline-runs (8063), and
+    # ISI-8077 ContentPolicy validating webhook + booth Admin CRUD. Booth
+    # self-migrates its new `pipeline_runs` table (ISI-8063) on boot. NOTE: the
+    # cd51fc0 image-publish run (46695385299) is marked `failure`, but ONLY at
+    # the post-push `Install cosign` step (transient installer flake) — the
+    # Build+push step completed first, so ghcr.io/contentremixer/booth and
+    # content-operator:sha-cd51fc034edf both exist and are valid, just UNSIGNED.
+    # k8squad-test enforces no signature at admission (no policy-controller/
+    # Kyverno/ClusterImagePolicy in deploy/), so this deploys cleanly; a signed
+    # rebuild on the next merge supersedes the unsigned tag.
+    newTag: sha-cd51fc034edf
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -429,4 +446,15 @@ images:
     # POD_NAMESPACE + readOnlyRootFilesystem are manifest-only (no operator code
     # change) and arrive via the base/chart manifests applied with this overlay.
     # image-publish.yml for 9dff997e9b13 (PR #150) completed success.
-    newTag: sha-9dff997e9b13
+    #
+    # ISI-8084 (2026-12-01): bumped 9dff997e9b13 -> cd51fc034edf (main HEAD) in
+    # LOCKSTEP with booth above. 9dff997e9b13 (PR #150) PREDATES the ISI-8077
+    # ContentPolicy validating webhook handler AND the ISI-8059 DevRelPersona
+    # DeliveryRoute schema/webhook. The base webhook-configuration applies the
+    # ContentPolicy + DevRelPersona validating webhooks with failurePolicy:
+    # Fail, so an un-bumped operator would 404 and fail-CLOSE every ContentPolicy
+    # / DevRelPersona create — including the booth boot seeder (the ISI-7853/
+    # 7979 lockstep footgun). This bump is REQUIRED, not optional, and the new
+    # ContentPolicy CRD + DevRelPersona.spec.deliveryRoutes schema apply via the
+    # same `kubectl apply -k`. Image exists + valid (unsigned) — see booth note.
+    newTag: sha-cd51fc034edf

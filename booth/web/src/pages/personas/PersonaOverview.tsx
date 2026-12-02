@@ -311,10 +311,10 @@ function PersonaDetail({
             action={
               <Button
                 size="sm"
-                variant="secondary"
+                variant={(persona.spec.deliveryRoutes ?? []).length === 0 ? "primary" : "secondary"}
                 onClick={() => navigate(`/personas/${name}/routes`)}
               >
-                Edit routes
+                {(persona.spec.deliveryRoutes ?? []).length === 0 ? "Add routes" : "Edit routes"}
               </Button>
             }
           />

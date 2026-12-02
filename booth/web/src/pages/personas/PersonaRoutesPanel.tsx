@@ -5,7 +5,7 @@ import { ApiError, api } from "../../app/api";
 import { useAuth } from "../../app/auth";
 import type { CrObject } from "../admin/CrPanel";
 import { getPersona, updatePersona } from "./api";
-import { fromSpec, RoutesFields, toSpec, validateRoutes } from "./DeliveryRoutesEditor";
+import { emptyRoute, fromSpec, RoutesFields, toSpec, validateRoutes } from "./DeliveryRoutesEditor";
 import type { DeliveryRoute, DevRelPersona } from "./types";
 
 // C3 — Per-DevRel delivery-route table (ISI-8061). Add/edit/remove the routes
@@ -26,6 +26,16 @@ import type { DeliveryRoute, DevRelPersona } from "./types";
 // warnings are gated on the Admin role; a DevRel sees the "hidden" degrade path
 // (credKnown=false). End-to-end coverage across every src+dest repo is C2's job
 // (ISI-8060).
+
+// seedRows makes the editor obviously editable from a zero-route persona
+// (ISI-8089): when nothing is stored, show one blank editable row so the
+// fields are visible immediately rather than muted "no routes" text that reads
+// as a dead page. toSpec drops the blank row, so this never changes what saves
+// and `dirty` stays false until the user actually types — mirrors
+// ReferenceRepoForm's `repo ? toRoutes(repo) : [emptyRoute()]` idiom.
+function seedRows(stored: DeliveryRoute[]): DeliveryRoute[] {
+  return stored.length ? stored : [emptyRoute()];
+}
 
 // readyReferenceRepos returns the set of "owner/name" repos backed by a Ready
 // ReferenceRepo, and whether the inventory could be read at all.
@@ -71,7 +81,7 @@ export function PersonaRoutesPanel() {
     getPersona(name)
       .then((p) => {
         setPersona(p);
-        setRows(fromSpec(p.spec.deliveryRoutes));
+        setRows(seedRows(fromSpec(p.spec.deliveryRoutes)));
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Failed to load persona"));
     // Credential inventory is best-effort and independent of the persona load.
@@ -116,7 +126,7 @@ export function PersonaRoutesPanel() {
         },
       });
       setPersona(updated);
-      setRows(fromSpec(updated.spec.deliveryRoutes));
+      setRows(seedRows(fromSpec(updated.spec.deliveryRoutes)));
       toast({ title: "Delivery routes saved", tone: "success" });
     } catch (err) {
       toast({

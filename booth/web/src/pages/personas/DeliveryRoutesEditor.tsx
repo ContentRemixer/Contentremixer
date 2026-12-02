@@ -206,8 +206,8 @@ export function RoutesFields({
           ))}
         </div>
       )}
-      <Button variant="ghost" size="sm" onClick={addRoute}>
-        Add route
+      <Button variant="secondary" size="sm" onClick={addRoute}>
+        + Add {routes.length === 0 ? "route" : "another route"}
       </Button>
     </div>
   );

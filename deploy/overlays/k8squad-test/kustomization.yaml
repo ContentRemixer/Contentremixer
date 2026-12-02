@@ -395,7 +395,17 @@ images:
     # k8squad-test enforces no signature at admission (no policy-controller/
     # Kyverno/ClusterImagePolicy in deploy/), so this deploys cleanly; a signed
     # rebuild on the next merge supersedes the unsigned tag.
-    newTag: sha-cd51fc034edf
+    #
+    # ISI-8092 (2026-12-02): bumped cd51fc034edf -> 3110f76b8ca6 (main HEAD,
+    # PR #167 merge) — booth ONLY; operator stays at cd51fc034edf below. GitOps
+    # hygiene reconciling a live hotfix: to unblock the board (delivery routes
+    # couldn't be edited from the pre-fix build) the LIVE booth deployment was
+    # bumped directly to this sha. PR #167 (ISI-8089) is the FE-only
+    # delivery-routes empty-state fix — no CRD/operator/webhook change, so no
+    # operator rebuild exists or is needed for this sha and the lockstep rule
+    # above does not apply. This pin makes `kubectl apply -k` match live; without
+    # it a future apply would revert booth to the pre-fix cd51fc0 build.
+    newTag: sha-3110f76b8ca6
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

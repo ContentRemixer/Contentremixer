@@ -516,6 +516,9 @@ func main() {
 					PollInterval: fulfillPollInterval,
 					MaxRetries:   fulfillMaxRetries,
 					Log:          ctrl.Log.WithName("fulfill"),
+					// S5 (ISI-8137): the fulfillment observability layer. A no-op until
+					// setupOTLP wires an exporter; live telemetry once it does.
+					Metrics: fulfill.DefaultMetrics(),
 				}
 				if err := mgr.Add(consumer); err != nil {
 					setupLog.Error(err, "unable to add fulfillment consumer")

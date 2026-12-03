@@ -97,10 +97,20 @@ test.describe("B3 content", () => {
   test("a selection adjacent to an existing highlight still surfaces the toolbar", async ({ page }) => {
     const d = doc({ bodyMd: BODY });
     // Anchor a comment onto "bold" (raw offsets into bodyMd) so the reader renders
-    // a <CommentMark> the new selection spans across.
+    // a <CommentMark> the new selection spans across. The comment must be a
+    // complete Comment (author/createdAt/contentId) — CommentsRail renders an
+    // author avatar initial, so a partial shape crashes the whole page.
     const start = BODY.indexOf("bold");
     const highlighted = [
-      { id: "c1", body: "nit", anchor: { start, end: start + 4, quote: "bold" }, resolved: false },
+      {
+        id: "c1",
+        contentId: "doc-1",
+        author: "robin",
+        body: "nit",
+        anchor: { start, end: start + 4, quote: "bold" },
+        resolved: false,
+        createdAt: new Date(0).toISOString(),
+      },
     ];
     await installApi(
       page,
@@ -111,7 +121,9 @@ test.describe("B3 content", () => {
       }),
     );
     await openReader(page);
-    await expect(page.getByText(/bold/)).toBeVisible();
+    // Readiness probe: a unique, un-highlighted line (/bold/ is now ambiguous —
+    // it appears both in the reader CommentMark and the rail's quote).
+    await expect(page.getByText("Second line follows.")).toBeVisible();
     await selectParagraph(page, "This has");
     await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
   });

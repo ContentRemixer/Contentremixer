@@ -10,7 +10,9 @@
 #     can bake sibling skill tools — demo-recorder + video-designer).
 #   - the functional smoke + cold-start gate exercise the baked demo-recorder
 #     (`node demo-recorder/smoke.mjs`): Chromium + ffmpeg wired end-to-end; the
-#     PR smoke also runs `node video-designer/smoke.mjs` (ffmpeg assembly).
+#     PR smoke also runs `node video-designer/smoke.mjs` (ffmpeg assembly),
+#     `node graphic-designer/smoke.mjs` (SVG→PNG via Chromium), and an
+#     ACTOR_SKILL=graphic entrypoint-dispatch probe (ISI-8152).
 #
 #   PRs / design branches : build-only, both arches, GHA cache, NO push, NO creds
 #                           + a functional smoke (build amd64, load, run smoke).
@@ -26,6 +28,7 @@ on:
       - "tools/media-actor/**"
       - "tools/demo-recorder/**"
       - "tools/video-designer/**"
+      - "tools/graphic-designer/**"
       - "tools/.dockerignore"
       - ".github/workflows/media-actor-image-publish.yml"
   pull_request:
@@ -33,6 +36,7 @@ on:
       - "tools/media-actor/**"
       - "tools/demo-recorder/**"
       - "tools/video-designer/**"
+      - "tools/graphic-designer/**"
       - "tools/.dockerignore"
       - ".github/workflows/media-actor-image-publish.yml"
 
@@ -154,6 +158,27 @@ jobs:
           docker run --rm media-actor:pr node video-designer/smoke.mjs
           t1=$(date +%s)
           echo "video-designer smoke: $((t1 - t0))s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run graphic smoke
+        run: |
+          set -euo pipefail
+          # Renders the deterministic illustration card to a PNG with the baked
+          # Chromium (SVG -> PNG screenshot). No publish/report (offline).
+          t0=$(date +%s)
+          docker run --rm media-actor:pr node graphic-designer/smoke.mjs
+          t1=$(date +%s)
+          echo "graphic smoke: $((t1 - t0))s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify ACTOR_SKILL dispatch (entrypoint)
+        run: |
+          set -euo pipefail
+          # No command + ACTOR_SKILL=graphic must route to the graphic skill.
+          # It fails closed (no SUBSTRATE_RESULT_ENDPOINT) AFTER generating —
+          # proving the entrypoint dispatched. Assert the skill's own marker ran.
+          out=$(docker run --rm -e ACTOR_SKILL=graphic -e ACTOR_ID=act_smoke \
+                  -e WORKORDER_NOTES='entrypoint dispatch probe' media-actor:pr 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q '\[graphic\]' \
+            || { echo "entrypoint did NOT dispatch ACTOR_SKILL=graphic"; exit 1; }
+          echo "entrypoint dispatch: OK" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Cold-start gate: a FRESH runner with no warm layers cold-pulls the just-
   # published image and runs the baked demo-recorder smoke. Asserts the whole

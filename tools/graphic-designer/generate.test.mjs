@@ -1,0 +1,175 @@
+// Unit tests for the `graphic` skill — pure helpers + the orchestrator driven
+// with injected stages, so NO Chromium and NO network are needed. Run: node --test
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  CARD,
+  buildCardSvg,
+  deriveTitle,
+  escapeXml,
+  parseBrief,
+  wrapText,
+} from "./lib/card.mjs";
+import { MAX_DATA_URL_BYTES, pngToDataUrl, reportResult, publishAsset } from "./lib/publish.mjs";
+import { resolveConfig, run } from "./generate.mjs";
+
+test("escapeXml neutralizes all five XML metacharacters", () => {
+  assert.equal(escapeXml(`<a href="x">&'</a>`), "&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;");
+});
+
+test("parseBrief splits the MediaFulfiller notes format", () => {
+  assert.deepEqual(parseBrief("Draw a rocket\n\nAnchored span: the launch pad"), {
+    brief: "Draw a rocket",
+    anchor: "the launch pad",
+  });
+  assert.deepEqual(parseBrief("Just a brief"), { brief: "Just a brief", anchor: "" });
+  assert.deepEqual(parseBrief(""), { brief: "", anchor: "" });
+  assert.deepEqual(parseBrief(undefined), { brief: "", anchor: "" });
+});
+
+test("wrapText respects maxChars, hard-breaks long words, caps + ellipsizes", () => {
+  assert.deepEqual(wrapText("one two three", 7), ["one two", "three"]);
+  const long = wrapText("supercalifragilistic", 5);
+  assert.ok(long.every((l) => l.length <= 5));
+  const capped = wrapText("a b c d e f g h", 1, 2);
+  assert.equal(capped.length, 2);
+  assert.ok(capped[1].endsWith("…"));
+});
+
+test("deriveTitle takes the first sentence and defaults when empty", () => {
+  assert.equal(deriveTitle("A headline. More text."), "A headline");
+  assert.equal(deriveTitle(""), "Illustration");
+  assert.equal(deriveTitle("x".repeat(200)).endsWith("…"), true);
+});
+
+test("buildCardSvg is deterministic, well-formed, escaped, and sized", () => {
+  const a = buildCardSvg({ brief: "Draw a <rocket>", anchor: "the & pad" });
+  const b = buildCardSvg({ brief: "Draw a <rocket>", anchor: "the & pad" });
+  assert.equal(a, b, "same input → byte-identical output");
+  assert.ok(a.startsWith("<svg"));
+  assert.ok(a.includes(`width="${CARD.width}"`));
+  assert.ok(a.includes("ANCHORED SPAN"), "anchor present → quote block rendered");
+  assert.ok(!a.includes("<rocket>"), "raw brief markup must be escaped");
+  assert.ok(a.includes("&lt;rocket&gt;"));
+});
+
+test("buildCardSvg omits the anchor block when unanchored", () => {
+  const svg = buildCardSvg({ brief: "no anchor here", anchor: "" });
+  assert.ok(!svg.includes("ANCHORED SPAN"));
+});
+
+test("pngToDataUrl encodes bytes and fails closed on empty/oversized", () => {
+  const url = pngToDataUrl(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  assert.ok(url.startsWith("data:image/png;base64,"));
+  assert.throws(() => pngToDataUrl(Buffer.alloc(0)), /empty PNG/);
+  assert.throws(() => pngToDataUrl(Buffer.alloc(MAX_DATA_URL_BYTES)), /exceeds cap/);
+});
+
+test("reportResult posts {assetUrl} and throws on non-2xx", async () => {
+  let seen;
+  const ok = await reportResult(
+    { endpoint: "http://cp/v1/actors/act_1/result", token: "t", assetUrl: "data:image/png;base64,AAA" },
+    async (url, opts) => {
+      seen = { url, opts };
+      return { ok: true, status: 200, text: async () => "" };
+    },
+  );
+  assert.equal(ok, 200);
+  assert.equal(seen.url, "http://cp/v1/actors/act_1/result");
+  assert.equal(seen.opts.headers.Authorization, "Bearer t");
+  assert.deepEqual(JSON.parse(seen.opts.body), { assetUrl: "data:image/png;base64,AAA" });
+
+  await assert.rejects(
+    reportResult({ endpoint: "http://cp", token: "t", assetUrl: "u" }, async () => ({
+      ok: false,
+      status: 401,
+      text: async () => "nope",
+    })),
+    /report 401/,
+  );
+});
+
+test("reportResult fails closed on a missing endpoint or empty assetUrl", async () => {
+  await assert.rejects(reportResult({ endpoint: "", assetUrl: "u" }), /no SUBSTRATE_RESULT_ENDPOINT/);
+  await assert.rejects(reportResult({ endpoint: "http://cp", assetUrl: "" }), /empty assetUrl/);
+});
+
+test("publishAsset rejects an unknown sink", async () => {
+  await assert.rejects(publishAsset(Buffer.from([1]), { sink: "s3" }), /unknown ASSET_SINK/);
+});
+
+test("resolveConfig maps the actor env and falls back ASSET_REPO→WORKORDER_REPO", () => {
+  const cfg = resolveConfig({
+    ACTOR_ID: "act_9",
+    ACTOR_SKILL: "graphic",
+    WORKORDER_NOTES: "brief",
+    SUBSTRATE_RESULT_ENDPOINT: "http://cp/v1/actors/act_9/result",
+    SUBSTRATE_RESULT_TOKEN: "tok",
+    WORKORDER_REPO: "org/content",
+  });
+  assert.equal(cfg.actorId, "act_9");
+  assert.equal(cfg.endpoint, "http://cp/v1/actors/act_9/result");
+  assert.equal(cfg.token, "tok");
+  assert.equal(cfg.repo, "org/content");
+  assert.equal(cfg.sink, "data");
+});
+
+test("run: happy path generates → rasterizes → publishes → reports exactly once", async () => {
+  const calls = [];
+  const res = await run(
+    { actorId: "act_1", notes: "Draw a rocket\n\nAnchored span: the pad", sink: "data", endpoint: "http://cp", token: "t" },
+    {
+      rasterize: async (svg, size) => {
+        calls.push("rasterize");
+        assert.ok(svg.startsWith("<svg"));
+        assert.equal(size.width, CARD.width);
+        return Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      },
+      publish: async (png, cfg) => {
+        calls.push("publish");
+        assert.ok(png.length > 0);
+        assert.equal(cfg.assetPath, "assets/graphic/act_1.png");
+        return "data:image/png;base64,AAAA";
+      },
+      report: async ({ assetUrl, endpoint }) => {
+        calls.push("report");
+        assert.equal(assetUrl, "data:image/png;base64,AAAA");
+        assert.equal(endpoint, "http://cp");
+        return 200;
+      },
+      log: () => {},
+    },
+  );
+  assert.deepEqual(calls, ["rasterize", "publish", "report"]);
+  assert.equal(res.status, 200);
+});
+
+test("run: fails closed on empty brief and NEVER reports", async () => {
+  let reported = false;
+  await assert.rejects(
+    run(
+      { actorId: "a", notes: "", endpoint: "http://cp" },
+      { rasterize: async () => Buffer.from([1]), publish: async () => "u", report: async () => { reported = true; return 200; }, log: () => {} },
+    ),
+    /no brief/,
+  );
+  assert.equal(reported, false, "a failed generation must not report an asset");
+});
+
+test("run: a rasterize failure propagates and NEVER reports (fail closed)", async () => {
+  let reported = false;
+  await assert.rejects(
+    run(
+      { actorId: "a", notes: "brief", endpoint: "http://cp" },
+      {
+        rasterize: async () => { throw new Error("chromium boom"); },
+        publish: async () => "u",
+        report: async () => { reported = true; return 200; },
+        log: () => {},
+      },
+    ),
+    /chromium boom/,
+  );
+  assert.equal(reported, false);
+});

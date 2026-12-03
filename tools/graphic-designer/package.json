@@ -1,0 +1,21 @@
+{
+  "name": "@contentremixer/graphic-designer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "media-actor `graphic` skill: generate a deterministic illustration card from a review-request brief, publish it to a browser-fetchable URL, and report it to the substrate control plane.",
+  "type": "module",
+  "bin": {
+    "graphic-designer": "./generate.mjs"
+  },
+  "scripts": {
+    "generate": "node generate.mjs",
+    "test": "node --test",
+    "smoke": "node smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright": "1.64.0"
+  }
+}

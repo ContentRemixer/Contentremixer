@@ -72,9 +72,26 @@ COPY --chown=pwuser:pwuser demo-recorder/ demo-recorder/
 # <edit.mjs> --content-root /artifacts`. sample/ + tests are .dockerignore'd.
 COPY --chown=pwuser:pwuser video-designer/ video-designer/
 
+# --- graphic skill (ISI-8152) ----------------------------------------------
+# The Graphic Designer illustration skill. Deps layer FIRST (package*.json only)
+# so source edits keep the npm cache warm, same shape as demo-recorder above.
+# playwright is pinned to the base image tag (1.64.0 == v1.64.0-noble) — it
+# rasterizes the SVG card to PNG via the baked Chromium, so NO extra system dep.
+WORKDIR /opt/media/graphic-designer
+COPY graphic-designer/package.json graphic-designer/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+WORKDIR /opt/media
+# Source last (generate.mjs + lib/* + smoke.mjs). node_modules from the deps
+# layer persists (it is .dockerignore'd, so this COPY merges over it).
+COPY --chown=pwuser:pwuser graphic-designer/ graphic-designer/
+
+# Image entrypoint/dispatcher (ISI-8152). COPYd after the skill trees so it sits
+# at the image root; executable bit preserved from the repo.
+COPY --chown=pwuser:pwuser media-actor/entrypoint.sh /opt/media/entrypoint.sh
+
 # OpenContainers image metadata (org.opencontainers.image.*).
 LABEL org.opencontainers.image.title="media-actor" \
-      org.opencontainers.image.description="Fat media runtime template: headless Chromium (Playwright) + ffmpeg + git + Node, hosting the demo-recorder and video-designer skills" \
+      org.opencontainers.image.description="Fat media runtime template: headless Chromium (Playwright) + ffmpeg + git + Node, hosting the demo-recorder, video-designer, and graphic skills" \
       org.opencontainers.image.source="https://github.com/ContentRemixer/Contentremixer" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.base.name="mcr.microsoft.com/playwright:v1.64.0-noble"
@@ -86,8 +103,11 @@ LABEL org.opencontainers.image.title="media-actor" \
 # drop-ALL, readOnlyRootFilesystem) matches this uid.
 USER pwuser
 
-# No ENTRYPOINT that auto-runs: the mediajob launcher drives the container with
-# an explicit command per skill (e.g. `node demo-recorder/record.mjs <scenario>
-# --content-root /artifacts`). Default to a shell so `docker run <img> node
-# demo-recorder/smoke.mjs` and ad-hoc use both work.
-CMD ["bash"]
+# ENTRYPOINT dispatches on ACTOR_SKILL for the substrate Spawn path (ISI-8152),
+# which sets NO container command (runtime.go). The mediajob launcher and ad-hoc
+# `docker run <img> node demo-recorder/record.mjs …` both pass an explicit
+# command — in k8s a Pod `command:` OVERRIDES this ENTRYPOINT entirely, and for
+# `docker run` the args reach the entrypoint, which exec's them verbatim — so
+# both legacy paths keep working untouched. No CMD: with no args the entrypoint
+# routes on ACTOR_SKILL (graphic → the graphic skill) or drops to a shell.
+ENTRYPOINT ["/opt/media/entrypoint.sh"]

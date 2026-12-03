@@ -50,6 +50,17 @@ type Depositor interface {
 	Backfill(ctx context.Context, id string, req appcontent.BackfillRequest) (appcontent.Content, error)
 }
 
+// SourcePreparer clones/refreshes the per-repo content checkout the analyzer
+// reads before Analyze runs (ISI-8123 S2, ISI-8159). Satisfied structurally by
+// *gitsource.Cloner; the pr package does not import gitsource (layers point
+// inward, design §1). repo is the run's "owner/name"; token is the per-repo
+// credential the webhook resolved (installation token or PAT) threaded through
+// Run. Nil keeps the pre-S2 behaviour (the analyzer reads whatever a pre-boot
+// init-container clone left at the resolver's base).
+type SourcePreparer interface {
+	Prepare(ctx context.Context, repo, token string) error
+}
+
 // RouteResolver resolves the per-DevRel delivery route (ISI-8059) for a run:
 // given the run's owner/persona scope and the draft's source repo, it returns
 // the configured destination route and true, or false to fall back to same-repo
@@ -64,6 +75,12 @@ type RouteResolver interface {
 
 // Runner executes one recycle route end-to-end.
 type Runner struct {
+	// Source, when set, clones/refreshes the per-repo content checkout the
+	// analyzer reads BEFORE Analyze (ISI-8123 S2, ISI-8159). It is the
+	// request-time replacement for the single pre-boot checkout: each webhook
+	// repo is materialised on demand into its own per-repo dir. Nil keeps the
+	// pre-S2 behaviour (analyzer reads the resolver's base checkout).
+	Source SourcePreparer
 	// Analyzer is pipeline stage E. Required.
 	Analyzer pipeline.Analyzer
 	// Writer is pipeline stage F. Required.
@@ -136,6 +153,18 @@ func (r *Runner) Run(ctx context.Context, rc pipeline.RunContext, target content
 	// crashes before any stage reports) is visible in the Requests view. A
 	// failure overwrites this with `failed`; a successful deposit clears it.
 	r.recordRun(ctx, rc, appcontent.RunRunning, "", nil)
+
+	// ISI-8159 S2: materialise the per-repo content checkout before Analyze so
+	// the analyzer reads the webhook repo's own content, cloned/refreshed at
+	// request time with the per-repo credential (installation token or PAT).
+	// FAIL-CLOSED: a clone error aborts the run rather than analysing stale or
+	// wrong-repo content. Nil Source keeps the pre-S2 base-checkout path.
+	if r.Source != nil {
+		if err := r.Source.Prepare(ctx, rc.Repo, token); err != nil {
+			r.reportFailure(ctx, rc, token, "preparing the source checkout", err)
+			return RunOutcome{}, err
+		}
+	}
 
 	sample, err := r.Analyzer.Analyze(ctx, rc)
 	if err != nil {

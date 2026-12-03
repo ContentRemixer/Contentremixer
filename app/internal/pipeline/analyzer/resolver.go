@@ -38,19 +38,35 @@ func (r *LocalFSResolver) Resolve(repo string) SourceFS {
 // repoRoot maps "owner/name" to <Base>/<owner>/<name>, falling back to Base for
 // an empty/malformed identity or when the per-repo checkout does not exist yet.
 func (r *LocalFSResolver) repoRoot(repo string) string {
-	owner, name, ok := strings.Cut(strings.TrimSpace(repo), "/")
-	owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
-	if !ok || owner == "" || name == "" {
+	perRepo, ok := PerRepoDir(r.Base, repo)
+	if !ok {
 		return r.Base
 	}
-	// Defensive: keep the join inside Base even though repo comes from the
-	// trusted ReferenceRepo spec (a ".." segment would escape the base).
-	if strings.Contains(owner, "..") || strings.Contains(name, "..") {
-		return r.Base
-	}
-	perRepo := filepath.Join(r.Base, owner, name)
 	if info, err := os.Stat(perRepo); err == nil && info.IsDir() {
 		return perRepo
 	}
 	return r.Base
+}
+
+// PerRepoDir maps a GitHub "owner/name" identity to its per-repo checkout
+// directory <base>/<owner>/<name>, returning ok=false (and base) when repo is
+// empty, malformed, or would escape base — in which case the caller uses base
+// itself (the single-repo / back-compat path).
+//
+// It is the single source of truth for the per-repo layout, shared by the
+// resolver (which reads the dir) and the S2 go-git cloner (ISI-8159, which
+// populates it at request time), so the two never disagree on where a repo's
+// content lives.
+func PerRepoDir(base, repo string) (string, bool) {
+	owner, name, ok := strings.Cut(strings.TrimSpace(repo), "/")
+	owner, name = strings.TrimSpace(owner), strings.TrimSpace(name)
+	if !ok || owner == "" || name == "" {
+		return base, false
+	}
+	// Defensive: keep the join inside base even though repo comes from the
+	// trusted ReferenceRepo spec (a ".." segment would escape the base).
+	if strings.Contains(owner, "..") || strings.Contains(name, "..") {
+		return base, false
+	}
+	return filepath.Join(base, owner, name), true
 }

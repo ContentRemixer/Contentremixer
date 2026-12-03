@@ -33,7 +33,7 @@ import {
 import { FullScreenLoader } from "../../components/Loader";
 import { ApiError } from "../../app/api";
 import { contentApi } from "./api";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, offsetFromPoint } from "./markdown";
 import type { Highlight } from "./markdown";
 import { CommentsRail } from "./CommentsRail";
 import { ReviewThreadList } from "./ReviewThreadList";
@@ -250,21 +250,27 @@ export function ContentDetailPage() {
   );
 
   // Resolve the live reader selection to a bodyMd anchor plus its screen rect.
-  // Offsets index the raw markdown (the W4 Anchor contract); indexOf resolves
-  // the quote to its first occurrence — consistent with quote re-anchoring.
+  // Offsets index the raw markdown (the W4 Anchor contract). We resolve the
+  // Range's start/end directly to absolute offsets via the data-off markers the
+  // renderer emits (offsetFromPoint), then derive the quote from bodyMd.slice —
+  // immune to the rendering divergence that broke indexOf(sel.toString()) once a
+  // selection crossed inline formatting, a link, or a line break (ISI-8128).
   const anchorFromSelection = useCallback((): { anchor: Anchor; rect: DOMRect } | null => {
     if (!content || !readerRef.current) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-    const text = sel.toString();
-    if (!text.trim()) return null;
-    if (sel.anchorNode && !readerRef.current.contains(sel.anchorNode)) return null;
-    const start = content.bodyMd.indexOf(text);
-    if (start < 0) return null;
-    return {
-      anchor: { start, end: start + text.length, quote: text },
-      rect: sel.getRangeAt(0).getBoundingClientRect(),
-    };
+    const range = sel.getRangeAt(0);
+    const root = readerRef.current;
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+    const a = offsetFromPoint(root, range.startContainer, range.startOffset);
+    const b = offsetFromPoint(root, range.endContainer, range.endOffset);
+    if (a === null || b === null) return null;
+    const start = Math.min(a, b);
+    const end = Math.max(a, b);
+    if (end <= start) return null;
+    const quote = content.bodyMd.slice(start, end);
+    if (!quote.trim()) return null;
+    return { anchor: { start, end, quote }, rect: range.getBoundingClientRect() };
   }, [content]);
 
   // Hover/keyboard affordance: show the floating toolbar over the selection.

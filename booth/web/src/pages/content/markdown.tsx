@@ -39,7 +39,13 @@ const INLINE = [
   { re: /(?:\*([^*]+)\*|_([^_]+)_)/, kind: "italic" as const },
 ];
 
-function formatInline(text: string, keyBase: string): ReactNode[] {
+// `abs` is the absolute bodyMd offset of `text[0]`. Every rendered leaf text run
+// is wrapped in an element carrying `data-off` = its own absolute offset, so a
+// DOM selection can be resolved back to true bodyMd offsets (offsetFromPoint)
+// regardless of stripped markdown syntax. Markers (**, `, [](), *, _) are never
+// rendered, so each leaf run is a verbatim slice of bodyMd — char i of the run
+// maps 1:1 onto bodyMd from `data-off`.
+function formatInline(text: string, abs: number, keyBase: string): ReactNode[] {
   if (!text) return [];
   // Find the earliest-matching inline marker; recurse on the surrounding text.
   let best: { index: number; len: number; node: ReactNode } | null = null;
@@ -48,20 +54,28 @@ function formatInline(text: string, keyBase: string): ReactNode[] {
     if (!m) continue;
     if (best && m.index >= best.index) continue;
     const key = `${keyBase}-${kind}-${m.index}`;
+    const at = abs + m.index; // absolute offset of the matched token's first char
     let node: ReactNode;
     switch (kind) {
       case "code":
+        // `code` — contents start one backtick in, rendered verbatim.
         node = (
-          <code key={key} className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[0.85em] text-text">
+          <code
+            key={key}
+            data-off={at + 1}
+            className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[0.85em] text-text"
+          >
             {m[1]}
           </code>
         );
         break;
       case "link":
+        // [label](url) — label starts one "[" in, rendered verbatim.
         node = (
           <a
             key={key}
             href={m[2]}
+            data-off={at + 1}
             target="_blank"
             rel="noreferrer"
             className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
@@ -71,28 +85,65 @@ function formatInline(text: string, keyBase: string): ReactNode[] {
         );
         break;
       case "bold":
+        // **x** — inner content starts two chars in; recurse so nested spans
+        // carry their own data-off.
         node = (
           <strong key={key} className="font-semibold text-text">
-            {formatInline(m[1], key)}
+            {formatInline(m[1], at + 2, key)}
           </strong>
         );
         break;
       default:
+        // *x* or _x_ — inner content starts one char in.
         node = (
           <em key={key} className="italic">
-            {formatInline(m[1] ?? m[2] ?? "", key)}
+            {formatInline(m[1] ?? m[2] ?? "", at + 1, key)}
           </em>
         );
     }
     best = { index: m.index, len: m[0].length, node };
   }
 
-  if (!best) return [text];
+  if (!best) return [<span key={`${keyBase}t`} data-off={abs}>{text}</span>];
   return [
-    ...formatInline(text.slice(0, best.index), `${keyBase}<`),
+    ...formatInline(text.slice(0, best.index), abs, `${keyBase}<`),
     best.node,
-    ...formatInline(text.slice(best.index + best.len), `${keyBase}>`),
+    ...formatInline(text.slice(best.index + best.len), abs + best.index + best.len, `${keyBase}>`),
   ];
+}
+
+// Resolve a DOM point (a Range boundary: node + offset) to an absolute bodyMd
+// offset, using the `data-off` markers formatInline/renderMarkdown emit on every
+// verbatim text run. Returns null when the point sits outside any anchored run
+// (a structural label, a gap between blocks) so the caller can reject it. This
+// replaces indexOf(selection text), which failed whenever a selection crossed
+// inline formatting, a link, or a line break (rendered DOM text ≠ raw bodyMd).
+export function offsetFromPoint(root: HTMLElement, node: Node, offset: number): number | null {
+  // Element container: a Range boundary expressed as (element, childIndex).
+  // Descend to the concrete text position it denotes.
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const children = node.childNodes;
+    if (offset < children.length) return offsetFromPoint(root, children[offset], 0);
+    if (children.length > 0) {
+      const last = children[children.length - 1];
+      const end =
+        last.nodeType === Node.TEXT_NODE ? last.textContent?.length ?? 0 : last.childNodes.length;
+      return offsetFromPoint(root, last, end);
+    }
+    // Empty element: fall through to the ancestor lookup with offset 0.
+  }
+  // Find the nearest ancestor run carrying data-off.
+  let seg: HTMLElement | null =
+    node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
+  while (seg && seg !== root && seg.dataset.off === undefined) seg = seg.parentElement;
+  if (!seg || seg.dataset.off === undefined) return null;
+  const base = Number(seg.dataset.off);
+  if (Number.isNaN(base)) return null;
+  // Each data-off element wraps exactly one verbatim text run, so a text-node
+  // offset maps 1:1 onto bodyMd from the base. If the point is nested deeper
+  // than expected, snap to the run start rather than mis-add the offset.
+  if (node.nodeType === Node.TEXT_NODE && node.parentElement === seg) return base + offset;
+  return base;
 }
 
 // --- highlight-aware line rendering -----------------------------------------
@@ -126,7 +177,7 @@ function renderLine(
     const abs = lineStart + a;
     const hl = highlights.find((h) => h.start <= abs && abs < h.end);
     const segKey = `${keyBase}:${a}`;
-    const formatted = formatInline(lineText.slice(a, b), segKey);
+    const formatted = formatInline(lineText.slice(a, b), abs, segKey);
     if (hl) {
       out.push(
         <CommentMark
@@ -181,6 +232,9 @@ export function renderMarkdown(body: string, opts: RenderOpts): ReactNode {
     if (fence) {
       const codeLines: string[] = [];
       i++;
+      // First code line's absolute offset — the rendered text (lines joined by
+      // "\n") is a verbatim slice of bodyMd from here, so one data-off anchors it.
+      const codeStart = i < lines.length ? lines[i].start : start;
       while (i < lines.length && !/^```/.test(lines[i].text.trim())) {
         codeLines.push(lines[i].text);
         i++;
@@ -191,7 +245,9 @@ export function renderMarkdown(body: string, opts: RenderOpts): ReactNode {
           key={nextKey()}
           className="my-4 overflow-x-auto rounded-lg border border-border bg-surface-2 p-4 text-sm"
         >
-          <code className="font-mono text-text">{codeLines.join("\n")}</code>
+          <code data-off={codeStart} className="font-mono text-text">
+            {codeLines.join("\n")}
+          </code>
         </pre>,
       );
       continue;
@@ -282,7 +338,10 @@ export function renderMarkdown(body: string, opts: RenderOpts): ReactNode {
       ) {
         break;
       }
-      if (!first) runs.push(<Fragment key={nextKey()}> </Fragment>);
+      // The joining space stands in for the "\n" between source lines (at the
+      // previous line's end = ln.start - 1); anchor it so a selection boundary
+      // landing here resolves rather than rejecting the whole selection.
+      if (!first) runs.push(<span key={nextKey()} data-off={ln.start - 1}> </span>);
       runs.push(<Fragment key={nextKey()}>{renderLine(ln.start, ln.text, opts, nextKey())}</Fragment>);
       first = false;
       i++;

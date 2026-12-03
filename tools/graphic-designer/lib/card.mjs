@@ -90,13 +90,22 @@ export function buildCardSvg({ brief, anchor } = {}) {
   const { width: W, height: H } = CARD;
   const title = deriveTitle(brief);
   const titleLines = wrapText(title, 34, 3);
-  const bodyLines = wrapText(brief, 68, 5);
   const anchorLines = anchor ? wrapText(anchor, 72, 2) : [];
 
   const titleStartY = 196;
   const titleLineH = 64;
   const bodyStartY = titleStartY + titleLines.length * titleLineH + 40;
   const bodyLineH = 40;
+
+  // Self-balancing body: fit the body to the vertical space above whatever sits
+  // below it — the anchored-span box (top H-190) when a span is present, else the
+  // footer (kept clear above H-72) — minus a 16px breathing gap. A tall (3-line)
+  // title shrinks the budget; this guarantees the last body baseline always lands
+  // above the anchor box / footer for ANY brief length, so body text can never be
+  // painted over by the later-drawn anchor block. See ISI-8166.
+  const bodyFloorY = anchorLines.length ? H - 190 : H - 72;
+  const bodyMax = Math.max(1, Math.floor((bodyFloorY - bodyStartY - 16) / bodyLineH));
+  const bodyLines = wrapText(brief, 68, bodyMax);
 
   const tspans = (lines, x, startY, lineH) =>
     lines
@@ -137,6 +146,6 @@ export function buildCardSvg({ brief, anchor } = {}) {
     bodyStartY,
     bodyLineH,
   )}</text>${anchorBlock}
-  <text x="80" y="${H - 44}" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" fill="#5a638a">ContentRemixer · Graphic Designer</text>
+  <text x="80" y="${H - 44}" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" fill="#7c86a8">ContentRemixer · Graphic Designer</text>
 </svg>`;
 }

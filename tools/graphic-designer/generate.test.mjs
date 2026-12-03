@@ -59,6 +59,31 @@ test("buildCardSvg omits the anchor block when unanchored", () => {
   assert.ok(!svg.includes("ANCHORED SPAN"));
 });
 
+test("buildCardSvg keeps body text clear of the anchor box (ISI-8166)", () => {
+  // The collision path: a 3-line title + long brief + an anchor. The anchor box
+  // (top H-190) is painted AFTER the body text, so any body baseline at or below
+  // H-190 gets obscured. The self-balancing body fit must prevent that for any
+  // brief length. This brief has no early period, so deriveTitle yields a long
+  // (→3-line) title that shrinks the body budget hardest.
+  const brief =
+    "Design an ambitious wide-format launch illustration for the platform " +
+    "that explains the entire ingestion pipeline end to end with many " +
+    "descriptive clauses so the body wraps to several lines well beyond the " +
+    "vertical budget that remains above the anchored quote box at the bottom.";
+  const svg = buildCardSvg({ brief, anchor: "the launch pad and the ingestion funnel downstream" });
+
+  // Isolate the body <text> node (fill #aeb6d4) and read its tspan baselines.
+  const body = svg.match(/<text[^>]*fill="#aeb6d4"[^>]*>([\s\S]*?)<\/text>/);
+  assert.ok(body, "body text node present");
+  const baselines = [...body[1].matchAll(/y="(\d+)"/g)].map((m) => Number(m[1]));
+  assert.ok(baselines.length > 0, "body must render at least one line");
+  const anchorTop = CARD.height - 190;
+  assert.ok(
+    Math.max(...baselines) < anchorTop,
+    `last body baseline ${Math.max(...baselines)} must sit above anchor box top ${anchorTop}`,
+  );
+});
+
 test("pngToDataUrl encodes bytes and fails closed on empty/oversized", () => {
   const url = pngToDataUrl(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   assert.ok(url.startsWith("data:image/png;base64,"));

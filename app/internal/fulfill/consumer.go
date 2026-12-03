@@ -82,6 +82,13 @@ type Consumer struct {
 	MaxRetries int
 	// Log is the structured logger. Zero value (logr.Logger{}) is a safe no-op.
 	Log logr.Logger
+	// Metrics is the S5 observability layer (ISI-8137). A nil *Metrics is a valid
+	// no-op; nil → DefaultMetrics() (itself a no-op until an OTLP exporter is
+	// wired), so an unset field still instruments in production.
+	Metrics *Metrics
+	// Now returns the current time for the claim→deliver latency measurement;
+	// zero → time.Now. Injected so tests can assert a deterministic duration.
+	Now func() time.Time
 }
 
 // Start runs the loop until ctx is cancelled (AC7). It ticks on PollInterval,
@@ -117,6 +124,24 @@ func (c *Consumer) maxRetries() int {
 	return c.MaxRetries
 }
 
+// metrics resolves the configured *Metrics or the process-wide default. The
+// default is a no-op until main.go wires an OTLP exporter, so an unset Metrics
+// field is still safe and still instrumented in production.
+func (c *Consumer) metrics() *Metrics {
+	if c.Metrics != nil {
+		return c.Metrics
+	}
+	return DefaultMetrics()
+}
+
+// now resolves the injected clock or time.Now.
+func (c *Consumer) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
 // pollOnce lists the `requested` queue and handles each row (AC1). It is the
 // unit-test entry point (consumer_test.go calls it directly, avoiding ticker
 // timing). A list error is logged and the tick is skipped — a later tick
@@ -127,6 +152,20 @@ func (c *Consumer) pollOnce(ctx context.Context) {
 		c.Log.Error(err, "fulfillment poll: list requested failed")
 		return
 	}
+	// S5 (ISI-8137): publish the instantaneous queue snapshot — depth by kind and
+	// the design-kind parked count (the P2 gate signal) — once per poll, before
+	// any row is claimed, so the gauges read true queue state. design rows are
+	// listed-then-skipped (never excluded in the query) precisely so this hook can
+	// see them (see handleRow / consumer.go park comment).
+	depthByKind := make(map[appcontent.AgentRequestKind]int, len(reqs))
+	parked := 0
+	for _, r := range reqs {
+		depthByKind[r.Kind]++
+		if r.Kind == appcontent.KindDesign {
+			parked++
+		}
+	}
+	c.metrics().ObserveQueue(ctx, depthByKind, parked)
 	for _, r := range reqs {
 		if ctx.Err() != nil { // honor shutdown mid-drain (AC7)
 			return
@@ -168,6 +207,9 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	if !claimed {
 		return // lost the race, or the row moved on — neither is ours to run
 	}
+	// S5 (ISI-8137): the claim→dispatch→deliver latency clock starts the instant
+	// THIS tick wins the claim (a lost claim above is not ours to time).
+	claimedAt := c.now()
 	c.Log.Info("fulfillment: claimed request",
 		"requestID", req.ID, "kind", req.Kind, "assignedAgent", req.AssignedAgent, "threadID", req.ThreadID)
 
@@ -182,13 +224,16 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	}
 	deliverable, err := c.Fulfiller.Fulfill(ctx, order)
 	if err != nil {
-		c.requeue(ctx, req, fmt.Errorf("fulfill: %w", err))
+		c.requeue(ctx, req, claimedAt, fmt.Errorf("fulfill: %w", err))
 		return
 	}
 	if err := c.deliver(ctx, req, deliverable); err != nil {
-		c.requeue(ctx, req, err)
+		c.requeue(ctx, req, claimedAt, err)
 		return
 	}
+	// S5: a delivered row closes its claim→deliver latency with the delivered
+	// outcome.
+	c.metrics().RecordOutcome(ctx, req.Kind, OutcomeDelivered, c.now().Sub(claimedAt).Seconds())
 }
 
 // deliver posts the deliverable into the request's thread (with the tenancy
@@ -245,7 +290,7 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 // transient failure re-appears at `requested` for a later tick; after the cap
 // the row is `failed` with last_error set (visible in the queue read / review
 // UI). A failure is logged at error (exhausted) or warn (will retry).
-func (c *Consumer) requeue(ctx context.Context, req appcontent.IllustrationRequest, cause error) {
+func (c *Consumer) requeue(ctx context.Context, req appcontent.IllustrationRequest, claimedAt time.Time, cause error) {
 	status, err := c.Store.RequeueWithRetry(ctx, req.ID, cause.Error(), c.maxRetries())
 	if err != nil {
 		// The row left in_progress out from under us (cancelled / re-claimed), or
@@ -253,13 +298,19 @@ func (c *Consumer) requeue(ctx context.Context, req appcontent.IllustrationReque
 		c.Log.Error(err, "fulfillment: requeue failed", "requestID", req.ID, "cause", cause.Error())
 		return
 	}
+	// S5 (ISI-8137): close the claim→deliver latency with the resolved outcome and
+	// — on the terminal branch — bump the by-kind retry-exhaustion count.
+	elapsed := c.now().Sub(claimedAt).Seconds()
 	// Both branches log at error (AC7: failure at warn/error — logr has no warn
 	// level), distinguished by message: a terminal `failed` vs a will-retry.
 	switch status {
 	case appcontent.IllustrationFailed:
+		c.metrics().RecordOutcome(ctx, req.Kind, OutcomeFailed, elapsed)
+		c.metrics().RecordRetryExhausted(ctx, req.Kind)
 		c.Log.Error(cause, "fulfillment: request failed after exhausting retries",
 			"requestID", req.ID, "maxRetries", c.maxRetries())
 	default:
+		c.metrics().RecordOutcome(ctx, req.Kind, OutcomeRequeued, elapsed)
 		c.Log.Error(cause, "fulfillment: request requeued after transient failure (will retry)",
 			"requestID", req.ID, "status", string(status))
 	}

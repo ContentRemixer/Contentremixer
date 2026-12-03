@@ -510,4 +510,23 @@ images:
     # operator bump alone makes the fix live; no booth rebuild / manual DB step.
     # image-publish.yml run 47170383853 for 6735ee4d — image pushed (build+push
     # precedes cosign), tag verified present in GHCR before this PR.
-    newTag: sha-6735ee4d2ac9
+    #
+    # ISI-8160 (2026-12-04, S3 of ISI-8123 per-webhook-repo recycle): bumped
+    # 6735ee4d2ac9 -> c19a0a9af090 (main HEAD, PR #183 merge) — operator ONLY;
+    # booth stays at 3110f76b8ca6 above. This is the FIRST image carrying the
+    # per-webhook-repo recycle source checkout: S1 ISI-8158 (PR #181,
+    # SourceFSResolver — per-repo analyzer FS keyed on RunContext.Repo, writer
+    # FS decoupled) and S2 ISI-8159 (PR #183, request-time go-git shallow
+    # clone-or-refresh of the incoming webhook repo into
+    # <base>/<owner>/<name> with a per-repo installation token, pure-Go so it
+    # runs in the distroless manager). Together they retire the single fixed
+    # RECYCLE_REPO checkout. This bump is REQUIRED for the writable-volume
+    # change in THIS PR to do anything: applying the writable /workspace/
+    # checkouts emptyDir on the OLD 6735ee4d image gives a writable dir but
+    # nothing clones into it (no go-git), so recycle for any repo other than
+    # the init-seeded one would fail the analyzer. NO new CRD/webhook/CRD-
+    # schema in S1/S2, so the booth-lockstep rule does NOT apply — the change
+    # is operator-side. image-publish.yml run 47222118080 for c19a0a9 publishes
+    # the sha-c19a0a9af090 tag (build+push precedes cosign); verified present
+    # in GHCR before apply.
+    newTag: sha-c19a0a9af090

@@ -75,8 +75,14 @@ type URLFetcher func(ctx context.Context, rawURL string) (string, error)
 var _ pipeline.Analyzer = (*Analyzer)(nil)
 
 type Analyzer struct {
-	// FS provides read access to the reference repo checkout. Required.
+	// FS provides read access to the reference repo checkout. Required unless
+	// Resolver is set (which supplies a per-repo FS at Analyze time).
 	FS SourceFS
+	// Resolver selects the content-source FS per the run's reference repo
+	// (ISI-8123 S1). When set it takes precedence over FS: each Analyze resolves
+	// its FS from rc.Repo, so one analyzer serves many webhook repos. Nil keeps
+	// the fixed FS (the single-repo / test path).
+	Resolver SourceFSResolver
 	// Transcripts resolves YouTube transcripts when no files.transcript is
 	// present. When nil, livestream sources without files.transcript fail
 	// closed with a Phase-1 guidance error.
@@ -88,7 +94,20 @@ type Analyzer struct {
 
 // Analyze implements pipeline.Analyzer.
 func (a *Analyzer) Analyze(ctx context.Context, rc pipeline.RunContext) (pipeline.Sample, error) {
-	if a == nil || a.FS == nil {
+	if a == nil {
+		return pipeline.Sample{}, fmt.Errorf("analyzer: no source filesystem configured")
+	}
+	// ISI-8123 S1: resolve the content-source FS per the run's reference repo so
+	// each webhook repo reads from its own checkout. Shallow-copy the analyzer
+	// with the resolved FS so every helper (all on *Analyzer, reading a.FS) sees
+	// the per-run FS without threading it through each call. Nil Resolver keeps
+	// the fixed a.FS (single-repo / test path), byte-for-byte unchanged.
+	if a.Resolver != nil {
+		cp := *a
+		cp.FS = a.Resolver.Resolve(rc.Repo)
+		a = &cp
+	}
+	if a.FS == nil {
 		return pipeline.Sample{}, fmt.Errorf("analyzer: no source filesystem configured")
 	}
 	input := rc.InputFormat

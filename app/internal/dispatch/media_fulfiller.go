@@ -1,0 +1,140 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
+	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+)
+
+// ErrNotDesignKind is returned (wrapped with the offending kind) when a
+// non-design order is routed to the media fulfiller. It is the symmetric peer
+// of ErrNotContentKind: a content/review/generic order is prose, not an
+// illustration, so the consumer routes it to the ContentFulfiller instead of
+// requeuing. Callers can test for it with errors.Is.
+var ErrNotDesignKind = errors.New("dispatch: not a design kind")
+
+// ErrNoAsset is returned when the substrate media actor reaches `succeeded` but
+// reports no asset URL. It is a fail-closed guard (AC1 captures the asset URL):
+// a blank deliverable must never be posted into the review thread, so the
+// consumer requeues the request (transient) exactly as it would an actor error.
+var ErrNoAsset = errors.New("dispatch: media actor succeeded but returned no asset URL")
+
+// defaultMediaSkill is the Graphic Designer SkillKind the media actor runs when
+// an order carries no explicit skill (design §"What the assignees actually are":
+// Graphic Designer → SkillKind graphic → ActorTemplate media).
+const defaultMediaSkill = "graphic"
+
+// MediaFulfiller fulfills design-kind (illustration) orders by running the
+// substrate media actor (ISI-7395/7396) on our OWN substrate control plane and
+// returning its asset URL as the Deliverable (ISI-8131 / story S4 of ISI-8130).
+// It is the design-kind peer of ContentFulfiller behind the same S2 Fulfiller
+// seam — but the deliverable is an image asset, not prose, and it opens NO PR:
+// the consumer (S3) posts the asset into the request's review thread via the
+// tenancy-checked thread callback.
+//
+// It carries the same substrate config as SubstrateStrategy (the recycle media
+// path) and shares its spawn/await core (awaitActor); the two differ only in
+// that MediaFulfiller builds its spawn body from a review-shaped FulfillmentOrder
+// (brief + anchor + contentID — no repo/issue/PR) and READS the terminal asset
+// URL rather than discarding the result.
+//
+// A nil/zero MediaFulfiller is never wired by the consumer: when the substrate
+// endpoint + media-actor image are unset, main.go leaves the consumer's media
+// fulfiller nil and design rows stay parked (S4 AC3, safe fail-closed).
+type MediaFulfiller struct {
+	// Client is the substrate control-plane client (agentgateway front door).
+	// Required.
+	Client *SubstrateClient
+	// Image is the pinned media-actor workload image the actor runs
+	// (ghcr.io/contentremixer/media-actor@sha256:…). Required.
+	Image string
+	// Skill is the media skill pack the actor runs; empty => defaultMediaSkill
+	// ("graphic", the Graphic Designer SkillKind). Optional.
+	Skill string
+	// WorkerSelector optionally pins actors to media-class workers, passed
+	// through verbatim on spawn.
+	WorkerSelector map[string]string
+	// TokenSecretRef projects a Secret into the actor pod as a reference, never a
+	// literal (contract §3.1). Optional (nil => no token projected).
+	TokenSecretRef *SecretRef
+	// PollInterval is the status-probe cadence; zero => 5s (awaitActor default).
+	PollInterval time.Duration
+}
+
+// Fulfill runs the media actor for a design order and returns its asset URL as a
+// Deliverable (AC1). It rejects a non-design kind with ErrNotDesignKind so the
+// consumer routes rather than requeues; it returns any spawn/actor error
+// verbatim (AC4) and fails closed with ErrNoAsset when the actor succeeds but
+// reports no asset — both are transient to the consumer (requeue then capped →
+// failed). It opens no PR and touches neither the DB nor the thread: posting the
+// asset is the consumer's tenancy-checked job (AC2).
+func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (Deliverable, error) {
+	if order.Kind != appcontent.KindDesign {
+		return Deliverable{}, fmt.Errorf("%w: %q", ErrNotDesignKind, order.Kind)
+	}
+	if f.Client == nil || strings.TrimSpace(f.Client.BaseURL) == "" {
+		return Deliverable{}, fmt.Errorf("media fulfiller: no substrate client configured (request %s)", order.RequestID)
+	}
+	if strings.TrimSpace(f.Image) == "" {
+		return Deliverable{}, fmt.Errorf("media fulfiller: no media-actor image configured (request %s)", order.RequestID)
+	}
+
+	skill := strings.TrimSpace(f.Skill)
+	if skill == "" {
+		skill = defaultMediaSkill
+	}
+
+	// A review request is NOT git-shaped: no repo, no issue, no PR target. The
+	// brief is the actor's instruction, the anchor quote is the inline content
+	// context, and the contentID is provenance (mirrors fulfillSample/content).
+	req := spawnRequest{
+		ActorTemplate: contentremixerv1alpha1.ActorTemplateMedia,
+		Image:         f.Image,
+		Skill:         skill,
+		WorkOrder: workOrder{
+			Inputs: inputs{
+				SourcePath: order.ContentID,
+				Notes:      mediaBrief(order),
+			},
+		},
+		WorkerSelector: f.WorkerSelector,
+		TokenSecretRef: f.TokenSecretRef,
+	}
+
+	ref := fmt.Sprintf("(request %s, content %s)", order.RequestID, order.ContentID)
+	res, err := awaitActor(ctx, f.Client, req, f.PollInterval, ref)
+	if err != nil {
+		// Verbatim (AC4): no wrapping, no swallowing — S3 inspects/requeues it.
+		return Deliverable{}, err
+	}
+
+	var url string
+	if res != nil {
+		url = strings.TrimSpace(res.AssetURL)
+	}
+	if url == "" {
+		// Fail-closed: a succeeded actor with no asset is an actor/wiring bug.
+		// Returning an error requeues (transient → capped → failed) rather than
+		// posting a blank deliverable into the thread.
+		return Deliverable{}, fmt.Errorf("%w %s", ErrNoAsset, ref)
+	}
+	return Deliverable{AssetURL: url}, nil
+}
+
+// mediaBrief folds the anchor quote into the brief so the media actor receives
+// both the free-text instruction AND the inline span the mention was anchored to
+// (design §"Feed the P1 fulfillment work-order (brief + anchor) into the
+// actor"). An unanchored request carries the brief alone.
+func mediaBrief(order FulfillmentOrder) string {
+	if order.Anchor != nil {
+		if quote := strings.TrimSpace(order.Anchor.Quote); quote != "" {
+			return order.Brief + "\n\nAnchored span: " + quote
+		}
+	}
+	return order.Brief
+}

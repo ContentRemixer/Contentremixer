@@ -10,8 +10,9 @@
 // correct WITHOUT leader election), runs the matching actor (S2 Fulfiller), and
 // posts the deliverable back into the request's thread after a tenancy check.
 // Failure routes through S1 RequeueWithRetry (transient → re-queued; cap →
-// failed). Design-kind requests are PARKED (never claimed) until the substrate
-// media path lands (S4 / ISI-8131).
+// failed). Design-kind requests run the substrate media actor via the
+// MediaFulfiller when it is wired (S4 / ISI-8131), and are PARKED (never
+// claimed, left `requested`) when it is not — the safe fail-closed default.
 //
 // The TENANCY check — a deliverable MUST NOT cross a ThreadID/content boundary —
 // lives in exactly one place: deliver() below. S2 never enforces it (a Fulfiller
@@ -74,8 +75,15 @@ type Store interface {
 type Consumer struct {
 	// Store is the S1 data layer. Required.
 	Store Store
-	// Fulfiller runs a claimed order and returns prose (S2). Required.
+	// Fulfiller runs a claimed content/review/generic order and returns prose
+	// (S2). Required.
 	Fulfiller dispatch.Fulfiller
+	// MediaFulfiller runs a claimed design-kind (illustration) order on the
+	// substrate media actor and returns its asset URL (S4 / ISI-8131). A nil
+	// MediaFulfiller is the fail-closed default: design rows are PARKED (left
+	// `requested`, never claimed, no retry consumed) until main.go wires the
+	// substrate endpoint + media-actor image. Optional.
+	MediaFulfiller dispatch.Fulfiller
 	// PollInterval is the tick period; zero → DefaultPollInterval.
 	PollInterval time.Duration
 	// MaxRetries is the capped-retry budget; zero → DefaultMaxRetries.
@@ -124,6 +132,24 @@ func (c *Consumer) maxRetries() int {
 	return c.MaxRetries
 }
 
+// fulfillerFor resolves the fulfiller for a request kind, or nil when the row
+// must be PARKED. design-kind runs on the MediaFulfiller (S4 / ISI-8131) iff it
+// is wired — nil there means park (fail-closed). content/review/generic always
+// run the prose Fulfiller.
+func (c *Consumer) fulfillerFor(kind appcontent.AgentRequestKind) dispatch.Fulfiller {
+	if kind == appcontent.KindDesign {
+		return c.MediaFulfiller // nil => park until the media path is wired
+	}
+	return c.Fulfiller
+}
+
+// mediaWired reports whether the substrate media path is configured. When false,
+// design rows are parked (not dispatched), which the S5 parked-count gauge
+// reflects (see pollOnce).
+func (c *Consumer) mediaWired() bool {
+	return c.MediaFulfiller != nil
+}
+
 // metrics resolves the configured *Metrics or the process-wide default. The
 // default is a no-op until main.go wires an OTLP exporter, so an unset Metrics
 // field is still safe and still instrumented in production.
@@ -156,12 +182,16 @@ func (c *Consumer) pollOnce(ctx context.Context) {
 	// the design-kind parked count (the P2 gate signal) — once per poll, before
 	// any row is claimed, so the gauges read true queue state. design rows are
 	// listed-then-skipped (never excluded in the query) precisely so this hook can
-	// see them (see handleRow / consumer.go park comment).
+	// see them (see handleRow / consumer.go park comment). The parked count is
+	// design rows ONLY while the media actor is unwired: once wired (S4 /
+	// ISI-8131) design rows are actively fulfilled, not parked, so the gauge drops
+	// to zero and stops signalling a gate that no longer exists.
 	depthByKind := make(map[appcontent.AgentRequestKind]int, len(reqs))
 	parked := 0
+	mediaWired := c.mediaWired()
 	for _, r := range reqs {
 		depthByKind[r.Kind]++
-		if r.Kind == appcontent.KindDesign {
+		if r.Kind == appcontent.KindDesign && !mediaWired {
 			parked++
 		}
 	}
@@ -185,12 +215,14 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		}
 	}()
 
-	// AC2: design-kind is PARKED — never claimed — so the row stays `requested`
-	// (untouched, no retry consumed) until the substrate media path lands (S4 /
-	// ISI-8131). Listing-then-skipping (rather than excluding in the claim query)
-	// is deliberate: it keeps the S1 store surface frozen AND gives S5 a
-	// parked-count observability hook a query-level exclusion would hide.
-	if req.Kind == appcontent.KindDesign {
+	// Resolve the fulfiller for this kind. A nil fulfiller means PARK: the row
+	// stays `requested` (untouched, no retry consumed) — the design-kind
+	// fail-closed path when the substrate media actor is not wired (S4 AC3 /
+	// ISI-8131; was P1's AC2). Listing-then-skipping (rather than excluding in the
+	// claim query) is deliberate: it keeps the S1 store surface frozen AND gives
+	// S5 a parked-count observability hook a query-level exclusion would hide.
+	fulfiller := c.fulfillerFor(req.Kind)
+	if fulfiller == nil {
 		c.Log.Info("fulfillment: design request parked pending media actor (S4)",
 			"requestID", req.ID, "contentID", req.ContentID)
 		return
@@ -222,7 +254,7 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		Brief:         req.Brief,
 		Anchor:        req.Anchor,
 	}
-	deliverable, err := c.Fulfiller.Fulfill(ctx, order)
+	deliverable, err := fulfiller.Fulfill(ctx, order)
 	if err != nil {
 		c.requeue(ctx, req, claimedAt, fmt.Errorf("fulfill: %w", err))
 		return
@@ -259,7 +291,7 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 			ID:            "fulfill-" + req.ID,
 			ThreadID:      req.ThreadID,
 			AuthorSubject: req.AssignedAgent,
-			Body:          d.Prose,
+			Body:          deliverableBody(d),
 			IsAgent:       true,
 		}
 		if err := c.Store.InsertMessage(ctx, msg); err != nil {
@@ -284,6 +316,24 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 		c.Log.Info("fulfillment: row no longer in_progress at delivery; leaving as-is", "requestID", req.ID)
 	}
 	return nil
+}
+
+// deliverableBody renders a Deliverable into the review-thread message body. A
+// prose deliverable posts its text as-is; a design deliverable (ISI-8131 AC2)
+// posts the asset URL as a markdown image so the review UI renders the
+// illustration inline. When both are set (not expected today) the image follows
+// the prose.
+func deliverableBody(d dispatch.Deliverable) string {
+	body := d.Prose
+	if d.AssetURL != "" {
+		img := "![illustration](" + d.AssetURL + ")"
+		if body == "" {
+			body = img
+		} else {
+			body = body + "\n\n" + img
+		}
+	}
+	return body
 }
 
 // requeue records a failed fulfillment via S1 RequeueWithRetry (AC5): a

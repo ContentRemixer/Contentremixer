@@ -61,13 +61,12 @@ func (SubstrateStrategy) Runtime() Runtime { return RuntimeSubstrate }
 // actor's error is surfaced verbatim; a succeeded actor returns nil. Context
 // cancellation abandons the wait (the substrate reaps the actor on its own TTL).
 func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
+	ref := fmt.Sprintf("(skill %q, %s#%d)", wo.Skill, wo.Repo, wo.IssueNumber)
 	if s.Client == nil || strings.TrimSpace(s.Client.BaseURL) == "" {
-		return fmt.Errorf("substrate: no control-plane client configured (skill %q, %s#%d)",
-			wo.Skill, wo.Repo, wo.IssueNumber)
+		return fmt.Errorf("substrate: no control-plane client configured %s", ref)
 	}
 	if strings.TrimSpace(s.Image) == "" {
-		return fmt.Errorf("substrate: no media-actor image configured (skill %q, %s#%d)",
-			wo.Skill, wo.Repo, wo.IssueNumber)
+		return fmt.Errorf("substrate: no media-actor image configured %s", ref)
 	}
 
 	req := spawnRequest{
@@ -89,13 +88,27 @@ func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 		TokenSecretRef: s.TokenSecretRef,
 	}
 
-	spawned, err := s.Client.Spawn(ctx, req)
+	// The recycle media path discards the terminal result (its deliverable is a
+	// PR the actor opened itself); only terminal status matters here.
+	_, err := awaitActor(ctx, s.Client, req, s.PollInterval, ref)
+	return err
+}
+
+// awaitActor spawns req on client and polls its status at interval until the
+// actor reaches a terminal state, returning the terminal Result on success
+// (nil-safe for the caller). A failed actor's detail is surfaced verbatim; ctx
+// cancellation abandons the wait (the substrate reaps the actor on its own TTL).
+// ref is a short "(skill …)" / "(request …)" correlation string woven into
+// errors. It is the shared spawn/await core behind both SubstrateStrategy (the
+// recycle media path) and MediaFulfiller (the review-request illustration path,
+// ISI-8131), which differ only in how they build the spawn body and whether
+// they read the Result.
+func awaitActor(ctx context.Context, client *SubstrateClient, req spawnRequest, interval time.Duration, ref string) (*result, error) {
+	spawned, err := client.Spawn(ctx, req)
 	if err != nil {
-		return fmt.Errorf("substrate: spawn media actor (skill %q, %s#%d): %w",
-			wo.Skill, wo.Repo, wo.IssueNumber, err)
+		return nil, fmt.Errorf("substrate: spawn media actor %s: %w", ref, err)
 	}
 
-	interval := s.PollInterval
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
@@ -103,27 +116,25 @@ func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 	defer ticker.Stop()
 
 	for {
-		st, err := s.Client.Status(ctx, spawned.ActorID)
+		st, err := client.Status(ctx, spawned.ActorID)
 		if err != nil {
-			return fmt.Errorf("substrate: status actor %s (skill %q, %s#%d): %w",
-				spawned.ActorID, wo.Skill, wo.Repo, wo.IssueNumber, err)
+			return nil, fmt.Errorf("substrate: status actor %s %s: %w", spawned.ActorID, ref, err)
 		}
 		switch st.State {
 		case stateSucceeded:
-			return nil
+			return st.Result, nil
 		case stateFailed:
 			msg := st.Error
 			if msg == "" {
 				msg = "actor reported failed with no detail"
 			}
-			return fmt.Errorf("substrate: media actor %s failed (skill %q, %s#%d): %s",
-				spawned.ActorID, wo.Skill, wo.Repo, wo.IssueNumber, msg)
+			return nil, fmt.Errorf("substrate: media actor %s failed %s: %s", spawned.ActorID, ref, msg)
 		}
 		// running | suspended | unknown => keep probing. The substrate drives
-		// suspend/resume itself; the Strategy only awaits a terminal state.
+		// suspend/resume itself; the caller only awaits a terminal state.
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-ticker.C:
 		}
 	}
@@ -290,8 +301,13 @@ type spawnResponse struct {
 	State   actorState `json:"state"`
 }
 
+// result mirrors substrate.Result (contract §3.2). PRURL is the recycle media
+// actor's opened PR; AssetURL is the review-request media actor's generated
+// illustration (ISI-8131), the deliverable the fulfillment consumer posts into
+// the review thread. Exactly one is set per actor.
 type result struct {
-	PRURL string `json:"prUrl,omitempty"`
+	PRURL    string `json:"prUrl,omitempty"`
+	AssetURL string `json:"assetUrl,omitempty"`
 }
 
 type statusResponse struct {

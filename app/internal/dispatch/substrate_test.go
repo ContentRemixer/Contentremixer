@@ -23,6 +23,7 @@ type subServer struct {
 	spawnDecode spawnRequest
 	states      []actorState
 	failErr     string
+	assetURL    string // when set, the succeeded Result carries this assetUrl
 	resumeRaw   []byte
 	statusHits  int
 	suspendHits int
@@ -52,7 +53,7 @@ func (s *subServer) handler() http.Handler {
 			st.Error = s.failErr
 		}
 		if s.states[i] == stateSucceeded {
-			st.Result = &result{PRURL: "https://x/pull/1"}
+			st.Result = &result{PRURL: "https://x/pull/1", AssetURL: s.assetURL}
 		}
 		_ = json.NewEncoder(w).Encode(st)
 	})

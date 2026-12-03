@@ -504,18 +504,35 @@ func main() {
 				// reusing this already-open content store. Gated on the SAME content
 				// DSN as recycle-deposit (fail-safe: no DSN ⇒ no consumer). It runs the
 				// publish-free ContentFulfiller (S2) over the recycle writer; design
-				// rows stay parked until the media path lands (S4 / ISI-8131).
+				// rows run the substrate media actor when it is wired (S4 /
+				// ISI-8131, below) and stay parked otherwise.
 				//
 				// Correctness rests on the ATOMIC claim (S1 ClaimRequest), not a lock:
 				// the loop is safe without leader election. Added as a manager Runnable
 				// so it inherits the manager context (shutdown) and, because the
 				// operator is leader-elected, runs on the leader — a bonus, not a need.
+				// Design-kind (illustration) fulfillment (S4 / ISI-8131): wired to
+				// the substrate media actor on the SAME --substrate-endpoint +
+				// --media-actor-image as the recycle media flip below. nil when
+				// unset — the fail-closed default that leaves design rows parked
+				// (S4 AC3). Same token-projection ref as the recycle media path.
+				var mediaFulfiller dispatch.Fulfiller
+				if substrateEndpoint != "" && mediaActorImage != "" {
+					mediaFulfiller = dispatch.MediaFulfiller{
+						Client:         dispatch.NewSubstrateClient(substrateEndpoint),
+						Image:          mediaActorImage,
+						TokenSecretRef: mediaTokenSecretRef(),
+					}
+					setupLog.Info("fulfillment media path enabled (design-kind via substrate actor)",
+						"endpoint", substrateEndpoint, "image", mediaActorImage)
+				}
 				consumer := &fulfill.Consumer{
-					Store:        contentStore,
-					Fulfiller:    dispatch.ContentFulfiller{Writer: runWriter},
-					PollInterval: fulfillPollInterval,
-					MaxRetries:   fulfillMaxRetries,
-					Log:          ctrl.Log.WithName("fulfill"),
+					Store:          contentStore,
+					Fulfiller:      dispatch.ContentFulfiller{Writer: runWriter},
+					MediaFulfiller: mediaFulfiller,
+					PollInterval:   fulfillPollInterval,
+					MaxRetries:     fulfillMaxRetries,
+					Log:            ctrl.Log.WithName("fulfill"),
 					// S5 (ISI-8137): the fulfillment observability layer. A no-op until
 					// setupOTLP wires an exporter; live telemetry once it does.
 					Metrics: fulfill.DefaultMetrics(),

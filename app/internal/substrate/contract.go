@@ -86,9 +86,13 @@ type SpawnRequest struct {
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`
 }
 
-// Result is the terminal payload an actor reports (contract §3.2).
+// Result is the terminal payload an actor reports (contract §3.2). A recycle
+// media actor reports PRURL (it opened a PR); a review-request media actor
+// (ISI-8131) reports AssetURL — the generated illustration the fulfillment
+// consumer posts back into the review thread. Exactly one is set per actor.
 type Result struct {
-	PRURL string `json:"prUrl,omitempty"`
+	PRURL    string `json:"prUrl,omitempty"`
+	AssetURL string `json:"assetUrl,omitempty"`
 }
 
 // Actor is the persisted record (durable store) for one actor across its

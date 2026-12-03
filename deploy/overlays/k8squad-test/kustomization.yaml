@@ -68,10 +68,14 @@ patches:
   # BOTH are non-empty (otherwise it logs "recycle pipeline ack-only"). The
   # dry-run (ISI-7185) proved the operator deploys but never processed recycle
   # issues precisely because these were unset.
-  #   - RECYCLE_CHECKOUT_PATH: local reference-repo checkout (content/, styles/,
-  #     meta.yaml) the analyzer reads. It still needs POPULATING and a `git`
-  #     binary in the image for analyzer.Commit() — tracked as the ISI-7237
-  #     follow-up under ISI-7185; this var is the config seam, not the clone.
+  #   - RECYCLE_CHECKOUT_PATH: the checkout BASE dir (ISI-8160). The recycle
+  #     pipeline clones each webhook repo's content on demand into a per-repo
+  #     subtree <base>/<owner>/<name> (go-git, pure Go, request time — S2
+  #     ISI-8159), and the writer reads skills/ from the base root (pre-seeded,
+  #     best-effort, by the init container below). No `git` binary is needed in
+  #     the manager image: go-git clones and analyzer.Commit() reads .git
+  #     plumbing directly. The mounted volume at this path is WRITABLE so
+  #     go-git can clone at runtime (the container root FS stays read-only).
   #   - LITELLM_ENDPOINT: the in-cluster LiteLLM gateway Service (base litellm,
   #     port 4000) the writer generates through.
   #   - LITELLM_API_KEY: gateway master key IF the gateway is configured with
@@ -102,7 +106,7 @@ patches:
           - name: OTEL_RESOURCE_ATTRIBUTES
             value: "service.namespace=contentremixer,deployment.environment=k8squad-test"
           - name: RECYCLE_CHECKOUT_PATH
-            value: "/workspace/checkout"
+            value: "/workspace/checkouts"
           - name: LITELLM_ENDPOINT
             value: "http://litellm.contentremixer.svc.cluster.local:4000"
           # ISI-7244 (ISI-7185 first live recycle): the writer sends
@@ -133,72 +137,82 @@ patches:
           # EMBED_DIM in its base manifest; the operator gets it here.
           - name: EMBED_DIM
             value: "1024"
-      # ISI-7239 (ISI-7185 follow-up): POPULATE the checkout the env above only
-      # NAMED. An init container shallow-clones the reference repo into a shared
-      # emptyDir the manager mounts read-only at RECYCLE_CHECKOUT_PATH, so
-      # analyzer.LocalFS finds content/, styles/, meta.yaml AND a real .git for
-      # Commit() (Sample.SourceCommit). Without this the receiver leaves
-      # ack-only mode but every run errors at the analyzer stage on an empty
-      # checkout. The clone uses the same github-pat Secret the receiver acks
-      # with (contents:read is sufficient for the clone).
+      # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
+      # recycle pipeline now clones each webhook repo's content ON DEMAND into a
+      # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
+      # go-git at request time (S2, ISI-8159), authenticated with THAT repo's
+      # own credential (App installation token minted from GITHUB_APP_* — see
+      # base/operator/deployment.yaml — or the ReferenceRepo spec.tokenRef PAT).
+      # So the manager no longer depends on a pre-seeded single checkout for
+      # recycle SOURCES, and the mount below is WRITABLE (go-git writes the
+      # per-repo subtrees) rather than read-only. This is what retires the drift
+      # left by the closed PR #171 — NOT a re-pin to one data repo.
       #
-      # Commit() reads .git plumbing directly (no git binary in the distroless
-      # manager image), so the manager mount is read-only; only this init
-      # container needs git, and it is a throwaway image that never serves
-      # traffic.
+      # The init container is KEPT but REPURPOSED to an OPTIONAL, best-effort
+      # pre-seed of the checkout BASE ROOT with the operator's own repo — the one
+      # source the writer still reads from local FS: skills/<pack>/SKILL.md
+      # (writer.resolveSkillPacks). skills/ is NOT baked into the operator image
+      # (app/Dockerfile copies only the manager binary), so without this seed the
+      # writer silently drops skill-pack guidance on every run. It DEGRADES, it
+      # never fails — so the seed is best-effort (a clone error logs a warning
+      # and exits 0; the pod still starts) and is NO LONGER a crash-loop gate on
+      # the admission webhook. The per-repo runtime clones live in subtrees under
+      # this same base and never collide with the seeded root. Bake skills/ into
+      # the image to retire this container entirely (follow-up).
       - op: add
         path: /spec/template/spec/initContainers
         value:
-          - name: recycle-checkout-sync
+          - name: checkout-skill-seed
             # alpine/git v2.47.2, digest-pinned (matches the overlay's
             # pin-by-digest convention for third-party images). Bump the tag AND
             # digest together.
             image: alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
-            # ISI-7497: clone-or-refresh, NOT a bare `git clone`. The checkout
-            # lives in an emptyDir that PERSISTS across in-pod container
-            # restarts (restartPolicy: Always never clears it), so after the
-            # first clone a plain re-run dies with "destination path already
-            # exists and is not an empty directory" — the init container then
-            # CrashLoopBackOffs forever, which keeps the pod stuck in Init and
-            # takes the admission webhook down with it (zero endpoints ->
-            # DevRelPersona creates get connection-refused). This script is
-            # idempotent: refresh an existing checkout in place, otherwise clean
-            # any partial contents and clone fresh.
+            # Idempotent clone-or-refresh of the skill/asset repo into the
+            # checkout BASE ROOT. Uses init+fetch+checkout (not `git clone`) so
+            # it writes the repo tree (skills/, content/) IN PLACE without
+            # wedging on any per-repo <owner>/<name> subtree a prior run left in
+            # the persisted emptyDir. Best-effort: any failure logs a warning and
+            # exits 0 (the writer degrades to no skill packs; the per-repo
+            # recycle clone path is independent of this seed).
             command:
               - /bin/sh
-              - -ec
+              - -c
               - |
-                CHECKOUT=/workspace/checkout
-                REF="${RECYCLE_REF:-main}"
-                REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${RECYCLE_REPO}.git"
-                # The emptyDir mount root is root-owned but git runs as uid
-                # 65532, so git refuses repo ops with "detected dubious
-                # ownership". Harmless on the clone path (clone creates the
-                # repo), but the refresh path's fetch/reset would then fail
-                # under `set -e` and re-wedge the init container — the very
-                # CrashLoop this fixes. Mark the checkout safe (writes to the
-                # writable HOME=/tmp/.gitconfig) so every git op below works.
-                git config --global --add safe.directory "${CHECKOUT}"
-                if [ -d "${CHECKOUT}/.git" ]; then
-                  # Restart path: freshen the existing checkout. Re-point the
-                  # remote so a rotated token takes effect, then hard-reset to
-                  # the branch tip.
-                  echo "recycle-checkout-sync: refreshing existing ${RECYCLE_REPO}@${REF}"
-                  git -C "${CHECKOUT}" remote set-url origin "${REMOTE}"
-                  git -C "${CHECKOUT}" fetch --depth 1 origin "${REF}"
-                  git -C "${CHECKOUT}" reset --hard FETCH_HEAD
+                set -u
+                BASE=/workspace/checkouts
+                REF="${SEED_REF:-main}"
+                REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${SEED_REPO}.git"
+                seed() {
+                  # The emptyDir mount root is root-owned but git runs as uid
+                  # 65532; mark it safe so git ops do not refuse with "detected
+                  # dubious ownership".
+                  git config --global --add safe.directory "${BASE}" || return 1
+                  if [ -d "${BASE}/.git" ]; then
+                    echo "checkout-skill-seed: refreshing ${SEED_REPO}@${REF}"
+                    git -C "${BASE}" remote set-url origin "${REMOTE}" || return 1
+                  else
+                    echo "checkout-skill-seed: seeding ${SEED_REPO}@${REF}"
+                    git -C "${BASE}" init -q || return 1
+                    git -C "${BASE}" remote add origin "${REMOTE}" || return 1
+                  fi
+                  git -C "${BASE}" fetch --depth 1 origin "${REF}" || return 1
+                  # -f overwrites tracked files but leaves untracked per-repo
+                  # <owner>/<name> subtrees in place.
+                  git -C "${BASE}" checkout -f FETCH_HEAD || return 1
+                }
+                if seed; then
+                  echo "checkout-skill-seed: ready ${SEED_REPO}@$(git -C "${BASE}" rev-parse HEAD 2>/dev/null || echo unknown)"
                 else
-                  # First run, or a prior clone left partial non-.git contents:
-                  # clear whatever is there so clone can't wedge on a non-empty dir.
-                  rm -rf "${CHECKOUT}"/* "${CHECKOUT}"/.[!.]* 2>/dev/null || true
-                  echo "recycle-checkout-sync: cloning ${RECYCLE_REPO}@${REF}"
-                  git clone --depth 1 --branch "${REF}" "${REMOTE}" "${CHECKOUT}"
+                  echo "checkout-skill-seed: WARN seed failed; writer runs without skill packs (non-fatal)" >&2
                 fi
-                echo "recycle-checkout-sync: ready ${RECYCLE_REPO}@$(git -C "${CHECKOUT}" rev-parse HEAD)"
+                exit 0
             env:
-              - name: RECYCLE_REPO
+              # SEED_REPO (was RECYCLE_REPO, now retired): the repo whose skills/
+              # the writer reads locally — the operator's OWN repo, NOT a recycle
+              # source. Recycle sources are cloned per-repo at request time (S2).
+              - name: SEED_REPO
                 value: "ContentRemixer/Contentremixer"
-              - name: RECYCLE_REF
+              - name: SEED_REF
                 value: "main"
               - name: GITHUB_TOKEN
                 valueFrom:
@@ -218,7 +232,7 @@ patches:
                 value: "0"
             volumeMounts:
               - name: recycle-checkout
-                mountPath: /workspace/checkout
+                mountPath: /workspace/checkouts
               - name: recycle-checkout-tmp
                 mountPath: /tmp
             securityContext:
@@ -248,12 +262,17 @@ patches:
         value:
           name: recycle-checkout-tmp
           emptyDir: {}
+      # ISI-8160: the manager mounts the checkout base WRITABLE (no readOnly) so
+      # go-git clones each webhook repo into its per-repo subtree at request time
+      # (S2). readOnlyRootFilesystem stays true on the container — ONLY this
+      # mounted emptyDir is writable. emptyDir, not a PVC: the per-repo clones are
+      # re-derivable (depth-1 clone-or-refresh on demand), so no cache needs to
+      # survive a restart; a cold pod simply re-clones on the next webhook.
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts/-
         value:
           name: recycle-checkout
-          mountPath: /workspace/checkout
-          readOnly: true
+          mountPath: /workspace/checkouts
 
   # ISI-7340 (ISI-7334 Phase 2): the Booth web UI is served over PLAIN HTTP on
   # the internal LAN test URL (board decision: LAN-direct exposure, no TLS edge

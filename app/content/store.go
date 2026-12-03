@@ -55,7 +55,7 @@ func (s *Store) Close() { s.pool.Close() }
 // contentCols is the column list shared by every contents SELECT, kept in one
 // place so Insert/Get/List/Update stay in lockstep with scanContent.
 const contentCols = `id, owner_subject, title, body_md, status,
-	source, origin_repo, origin_issue, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
+	source, origin_repo, origin_issue, origin_format, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
 	source_md, created_at, updated_at`
 
 // scanContent materializes one booth.contents row. Legacy rows read back with
@@ -67,7 +67,7 @@ func scanContent(row scanner) (Content, error) {
 	var origin Origin
 	var findings []byte
 	if err := row.Scan(&c.ID, &c.OwnerSubject, &c.Title, &c.BodyMD, &status,
-		&source, &origin.Repo, &origin.Issue, &c.TargetRepo, &c.TargetPath, &c.BranchPrefix, &c.BaseBranch, &findings, &c.PRURL,
+		&source, &origin.Repo, &origin.Issue, &origin.Format, &c.TargetRepo, &c.TargetPath, &c.BranchPrefix, &c.BaseBranch, &findings, &c.PRURL,
 		&c.SourceMD, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Content{}, ErrNotFound
@@ -79,7 +79,7 @@ func scanContent(row scanner) (Content, error) {
 	if c.Source == "" {
 		c.Source = SourceManual
 	}
-	if origin.Repo != "" || origin.Issue != 0 {
+	if origin.Repo != "" || origin.Issue != 0 || origin.Format != "" {
 		c.Origin = &origin
 	}
 	if len(findings) > 0 {
@@ -98,10 +98,10 @@ func (s *Store) InsertContent(ctx context.Context, c Content) error {
 	if err != nil {
 		return err
 	}
-	var originRepo string
+	var originRepo, originFormat string
 	var originIssue int
 	if c.Origin != nil {
-		originRepo, originIssue = c.Origin.Repo, c.Origin.Issue
+		originRepo, originIssue, originFormat = c.Origin.Repo, c.Origin.Issue, c.Origin.Format
 	}
 	source := c.Source
 	if source == "" {
@@ -110,11 +110,11 @@ func (s *Store) InsertContent(ctx context.Context, c Content) error {
 	if _, err := s.pool.Exec(ctx, `
 INSERT INTO booth.contents
 	(id, owner_subject, title, body_md, status,
-	 source, origin_repo, origin_issue, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
+	 source, origin_repo, origin_issue, origin_format, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
 	 source_md, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), now())`,
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), now())`,
 		c.ID, c.OwnerSubject, c.Title, c.BodyMD, string(c.Status),
-		string(source), originRepo, originIssue, c.TargetRepo, c.TargetPath, c.BranchPrefix, c.BaseBranch, findings, c.PRURL, c.SourceMD); err != nil {
+		string(source), originRepo, originIssue, originFormat, c.TargetRepo, c.TargetPath, c.BranchPrefix, c.BaseBranch, findings, c.PRURL, c.SourceMD); err != nil {
 		return fmt.Errorf("content: insert content: %w", err)
 	}
 	return nil

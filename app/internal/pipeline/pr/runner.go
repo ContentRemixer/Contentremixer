@@ -237,11 +237,15 @@ func (r *Runner) deposit(ctx context.Context, rc pipeline.RunContext, token stri
 		}
 	}
 	draft, err := r.Deposit.Deposit(ctx, appcontent.DepositRequest{
-		Owner:        r.DraftOwner,
-		Source:       appcontent.SourceRecycle,
-		Title:        title,
-		BodyMD:       mix.Markdown,
-		Origin:       &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber},
+		Owner:  r.DraftOwner,
+		Source: appcontent.SourceRecycle,
+		Title:  title,
+		BodyMD: mix.Markdown,
+		// Format is part of the dedup key (ISI-8124): an issue labelled for both
+		// recycle:blog and recycle:short dispatches two runs with the same
+		// repo#issue but different OutputFormat, each of which must land its own
+		// draft rather than overwriting the other.
+		Origin:       &appcontent.Origin{Repo: rc.Repo, Issue: rc.IssueNumber, Format: mix.OutputFormat},
 		TargetRepo:   targetRepo,
 		TargetPath:   targetPath,
 		BranchPrefix: branchPrefix,

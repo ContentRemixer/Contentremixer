@@ -78,6 +78,54 @@ func TestDepositIdempotentPerOrigin(t *testing.T) {
 	}
 }
 
+// TestDepositDistinctFormatsOneIssue proves ISI-8124: one issue labelled for two
+// formats (recycle:blog + recycle:short) deposits twice with the same repo#issue
+// but different format and yields TWO coexisting drafts, while a redelivery of
+// the SAME format still dedups onto its own draft.
+func TestDepositDistinctFormatsOneIssue(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	blog, err := st.Deposit(ctx, DepositRequest{Owner: "system:recycle", Source: SourceRecycle, Title: "the blog", BodyMD: "blog body", Origin: &Origin{Repo: "Org/Data", Issue: 9, Format: "blog"}})
+	if err != nil {
+		t.Fatalf("blog deposit: %v", err)
+	}
+	short, err := st.Deposit(ctx, DepositRequest{Owner: "system:recycle", Source: SourceRecycle, Title: "the short", BodyMD: "short body", Origin: &Origin{Repo: "Org/Data", Issue: 9, Format: "short"}})
+	if err != nil {
+		t.Fatalf("short deposit: %v", err)
+	}
+	if blog.ID == short.ID {
+		t.Fatalf("blog and short collapsed to one draft: %s", blog.ID)
+	}
+	all, err := st.ListContents(ctx, "system:recycle")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("one issue, two formats: expected 2 drafts, got %d", len(all))
+	}
+
+	// A redelivery of the SAME format (GitHub's opened+labeled double-fire) must
+	// still dedup onto that format's draft, not spawn a third.
+	blogAgain, err := st.Deposit(ctx, DepositRequest{Owner: "system:recycle", Source: SourceRecycle, Title: "the blog v2", BodyMD: "blog body v2", Origin: &Origin{Repo: "Org/Data", Issue: 9, Format: "blog"}})
+	if err != nil {
+		t.Fatalf("blog redelivery: %v", err)
+	}
+	if blogAgain.ID != blog.ID {
+		t.Fatalf("same-format redelivery spawned a duplicate: %s != %s", blogAgain.ID, blog.ID)
+	}
+	if blogAgain.BodyMD != "blog body v2" {
+		t.Errorf("same-format redelivery did not refresh the blog draft: %+v", blogAgain)
+	}
+	if again, _ := st.ListContents(ctx, "system:recycle"); len(again) != 2 {
+		t.Fatalf("same-format redelivery changed the draft count to %d, want 2", len(again))
+	}
+	// The format round-trips so the dedup key survives a read.
+	if blogAgain.Origin == nil || blogAgain.Origin.Format != "blog" {
+		t.Errorf("origin format did not round-trip: %+v", blogAgain.Origin)
+	}
+}
+
 func TestStore_ContentLifecycle(t *testing.T) {
 	st := testStore(t)
 	ctx := context.Background()

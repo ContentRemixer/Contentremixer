@@ -207,6 +207,12 @@ type Content struct {
 type Origin struct {
 	Repo  string `json:"repo"`            // "owner/name"
 	Issue int    `json:"issue,omitempty"` // issue number, 0 if not issue-scoped
+	// Format is the resolved output format (writer style) this draft was
+	// generated for — part of the dedup key so one issue labelled for several
+	// formats (recycle:blog + recycle:short) yields one draft PER format rather
+	// than collapsing to one (ISI-8124). Empty for manual drafts and for recycle
+	// drafts deposited before formats were part of the key.
+	Format string `json:"format,omitempty"`
 }
 
 // Severity values a ScrubFinding carries. These mirror the generation-side

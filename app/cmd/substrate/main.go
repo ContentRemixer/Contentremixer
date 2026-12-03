@@ -11,6 +11,13 @@
 //	SUBSTRATE_STORE_DSN       Postgres DSN for the durable actor store (required)
 //	SUBSTRATE_NAMESPACE       namespace to create actor Jobs in (default "contentremixer")
 //	SUBSTRATE_ACTOR_SA        ServiceAccount the actor Jobs run as (optional)
+//	SUBSTRATE_RESULT_TOKEN    shared bearer the actor /result callback must present
+//	                          (ISI-8151); empty disables the endpoint (fail-closed)
+//	SUBSTRATE_RESULT_ENDPOINT base URL injected into actors for the /result
+//	                          callback (default the in-cluster Service)
+//	SUBSTRATE_RESULT_TOKEN_SECRET_NAME  Secret projected into actor Jobs as the
+//	                          SUBSTRATE_RESULT_TOKEN env (the shared bearer)
+//	SUBSTRATE_RESULT_TOKEN_SECRET_KEY   key within that Secret (default "token")
 package main
 
 import (
@@ -43,6 +50,11 @@ func run(log *slog.Logger) error {
 	}
 	namespace := envOr("SUBSTRATE_NAMESPACE", "contentremixer")
 	actorSA := os.Getenv("SUBSTRATE_ACTOR_SA")
+	resultToken := os.Getenv("SUBSTRATE_RESULT_TOKEN")
+	resultEndpoint := envOr("SUBSTRATE_RESULT_ENDPOINT",
+		"http://substrate-control-plane."+namespace+".svc:8080")
+	resultTokenSecret := os.Getenv("SUBSTRATE_RESULT_TOKEN_SECRET_NAME")
+	resultTokenKey := envOr("SUBSTRATE_RESULT_TOKEN_SECRET_KEY", "token")
 
 	ctx := context.Background()
 	store, err := substrate.OpenPG(ctx, dsn)
@@ -60,9 +72,21 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kube client: %w", err)
 	}
-	rt := &substrate.K8sRuntime{Client: kc, Namespace: namespace, ServiceAccount: actorSA}
+	rt := &substrate.K8sRuntime{
+		Client:         kc,
+		Namespace:      namespace,
+		ServiceAccount: actorSA,
+		ResultEndpoint: resultEndpoint,
+	}
+	if resultTokenSecret != "" {
+		rt.ResultTokenSecretRef = &substrate.SecretRef{Name: resultTokenSecret, Key: resultTokenKey}
+	}
 
 	srv := substrate.NewServer(store, rt, log)
+	srv.SetResultToken(resultToken)
+	if resultToken == "" {
+		log.Warn("SUBSTRATE_RESULT_TOKEN unset: actor /result callback disabled (fail-closed)")
+	}
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),

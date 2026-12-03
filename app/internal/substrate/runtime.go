@@ -42,6 +42,15 @@ type K8sRuntime struct {
 	BackoffLimit            int32
 	TTLSecondsAfterFinished int32
 	ActiveDeadlineSeconds   int64
+	// ResultEndpoint is the base control-plane URL an actor calls back to report
+	// its terminal Result (ISI-8151), e.g.
+	// "http://substrate-control-plane.contentremixer.svc:8080". Empty omits the
+	// callback env — the actor runs without result capture (walking skeleton).
+	ResultEndpoint string
+	// ResultTokenSecretRef projects the shared control-plane bearer into the
+	// actor Job as SUBSTRATE_RESULT_TOKEN so its /result POST is accepted. Nil
+	// omits it (the endpoint then rejects the callback — fail-closed).
+	ResultTokenSecretRef *SecretRef
 }
 
 var _ Runtime = (*K8sRuntime)(nil)
@@ -77,6 +86,23 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 		// MemoryRef is a reference only (ADR-4) — the actor re-grounds itself.
 		{Name: "MEMORY_OWNER", Value: a.MemoryRef.Owner},
 		{Name: "MEMORY_PERSONA", Value: a.MemoryRef.Persona},
+	}
+	// Result-report callback (ISI-8151): tell the actor where to POST its
+	// terminal Result and give it the shared bearer to authenticate the call.
+	// ACTOR_ID is already injected above; the endpoint is per-actor.
+	if r.ResultEndpoint != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "SUBSTRATE_RESULT_ENDPOINT",
+			Value: strings.TrimRight(r.ResultEndpoint, "/") + "/v1/actors/" + a.ID + "/result",
+		})
+	}
+	if r.ResultTokenSecretRef != nil {
+		env = append(env, corev1.EnvVar{Name: "SUBSTRATE_RESULT_TOKEN", ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: r.ResultTokenSecretRef.Name},
+				Key:                  r.ResultTokenSecretRef.Key,
+			},
+		}})
 	}
 	// The per-repo PAT is projected from a Secret, never a literal (contract §3.1).
 	if a.TokenSecretRef != nil {
@@ -147,6 +173,9 @@ func (r *K8sRuntime) Observe(ctx context.Context, a *Actor) (ActorState, Phase, 
 	}
 	switch {
 	case job.Status.Succeeded > 0:
+		// Preserve any Result the actor reported via /result (ISI-8151): return
+		// the stored a.Result, never nil. For a real Job that never called back
+		// a.Result is nil → status stays empty → fail-closed (ErrNoAsset).
 		return StateSucceeded, PhaseDone, a.Result, "", nil
 	case job.Status.Failed > 0:
 		return StateFailed, PhaseDone, nil, "actor job failed", nil

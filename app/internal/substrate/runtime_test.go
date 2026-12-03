@@ -73,6 +73,65 @@ func TestK8sRuntimeSpawnCreatesHardenedJob(t *testing.T) {
 	}
 }
 
+func TestK8sRuntimeSpawnInjectsResultCallback(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	rt := &K8sRuntime{
+		Client:               cl,
+		Namespace:            "contentremixer",
+		ResultEndpoint:       "http://substrate-control-plane.contentremixer.svc:8080/",
+		ResultTokenSecretRef: &SecretRef{Name: "substrate-result", Key: "token"},
+	}
+	a := testActor()
+	name, err := rt.Spawn(context.Background(), a)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var job batchv1.Job
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "contentremixer", Name: name}, &job); err != nil {
+		t.Fatalf("job not created: %v", err)
+	}
+	env := map[string]string{}
+	var tokenRef bool
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+		if e.Name == "SUBSTRATE_RESULT_TOKEN" {
+			if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+				t.Fatalf("SUBSTRATE_RESULT_TOKEN must ride as a SecretRef, got %+v", e)
+			}
+			tokenRef = true
+		}
+	}
+	// The endpoint is per-actor and the trailing slash on the base is collapsed.
+	want := "http://substrate-control-plane.contentremixer.svc:8080/v1/actors/" + a.ID + "/result"
+	if env["SUBSTRATE_RESULT_ENDPOINT"] != want {
+		t.Fatalf("SUBSTRATE_RESULT_ENDPOINT = %q, want %q", env["SUBSTRATE_RESULT_ENDPOINT"], want)
+	}
+	if !tokenRef {
+		t.Fatalf("SUBSTRATE_RESULT_TOKEN env not projected")
+	}
+}
+
+// Observe must return the stored Result on Succeeded (reported via /result),
+// never nil — that is what carries a real Job's AssetURL back to status.
+func TestK8sRuntimeObservePreservesReportedResult(t *testing.T) {
+	a := testActor()
+	a.JobName = jobNameFor(a.ID)
+	a.Result = &Result{AssetURL: "https://cdn/x.png"}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: a.JobName, Namespace: "contentremixer"},
+		Status:     batchv1.JobStatus{Succeeded: 1},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(job).Build()
+	rt := &K8sRuntime{Client: cl, Namespace: "contentremixer"}
+	st, _, res, _, err := rt.Observe(context.Background(), a)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if st != StateSucceeded || res == nil || res.AssetURL != "https://cdn/x.png" {
+		t.Fatalf("reported result not preserved on success: state=%q res=%+v", st, res)
+	}
+}
+
 func TestK8sRuntimeSpawnIdempotent(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
 	rt := &K8sRuntime{Client: cl, Namespace: "contentremixer"}

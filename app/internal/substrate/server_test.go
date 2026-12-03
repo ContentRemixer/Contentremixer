@@ -151,6 +151,141 @@ func TestStatusNotFound(t *testing.T) {
 	}
 }
 
+// postResult issues the actor→control-plane /result callback with a bearer.
+func postResult(h http.Handler, id, token, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/actors/"+id+"/result", bytes.NewBufferString(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// Criterion 1 + 6: report → status round-trip. A reported Result is persisted
+// and surfaced by a subsequent GET.
+func TestResultReportThenStatusRoundTrip(t *testing.T) {
+	srv, st := newTestServer(&fakeRuntime{})
+	srv.SetResultToken("s3cr3t")
+	h := srv.Handler()
+	id := spawnOne(t, h)
+
+	rec := postResult(h, id, "s3cr3t", `{"assetUrl":"https://cdn/x.png"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("result: want 200, got %d (%s)", rec.Code, rec.Body)
+	}
+	a, _ := st.Get(context.Background(), id)
+	if a.Result == nil || a.Result.AssetURL != "https://cdn/x.png" {
+		t.Fatalf("result not persisted: %+v", a.Result)
+	}
+
+	// A subsequent status (running actor, runtime reports nil Result) must still
+	// surface the stored Result — it is never overwritten with nil.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/actors/"+id, nil))
+	var resp StatusResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.Result == nil || resp.Result.AssetURL != "https://cdn/x.png" {
+		t.Fatalf("status dropped reported result: %+v", resp)
+	}
+}
+
+// Criterion 2: a reported Result survives the Succeeded transition (runtime
+// returns a nil Result for a real Job, but the stored one must win).
+func TestResultPreservedOnSuccess(t *testing.T) {
+	rt := &fakeRuntime{obsState: StateSucceeded, obsPhase: PhaseDone} // obsResult nil
+	srv, _ := newTestServer(rt)
+	srv.SetResultToken("tok")
+	h := srv.Handler()
+	id := spawnOne(t, h)
+
+	if rec := postResult(h, id, "tok", `{"assetUrl":"https://cdn/final.png"}`); rec.Code != http.StatusOK {
+		t.Fatalf("result: want 200, got %d", rec.Code)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/actors/"+id, nil))
+	var resp StatusResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.State != StateSucceeded || resp.Result == nil || resp.Result.AssetURL != "https://cdn/final.png" {
+		t.Fatalf("result not preserved on success: %+v", resp)
+	}
+}
+
+// Criterion 3: no result ever reported → status returns an empty Result on
+// success (fail-closed → MediaFulfiller → ErrNoAsset; no regression).
+func TestNoResultStaysEmptyOnSuccess(t *testing.T) {
+	rt := &fakeRuntime{obsState: StateSucceeded, obsPhase: PhaseDone} // obsResult nil
+	srv, _ := newTestServer(rt)
+	h := srv.Handler()
+	id := spawnOne(t, h)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/actors/"+id, nil))
+	var resp StatusResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.State != StateSucceeded || resp.Result != nil {
+		t.Fatalf("expected empty result on success, got %+v", resp)
+	}
+}
+
+// Criterion 5: a duplicate report (actor retry) is idempotent — last-writer
+// wins, never a 5xx.
+func TestResultReReportIsIdempotent(t *testing.T) {
+	srv, st := newTestServer(&fakeRuntime{})
+	srv.SetResultToken("tok")
+	h := srv.Handler()
+	id := spawnOne(t, h)
+
+	if rec := postResult(h, id, "tok", `{"assetUrl":"https://cdn/v1.png"}`); rec.Code != http.StatusOK {
+		t.Fatalf("report 1: %d", rec.Code)
+	}
+	if rec := postResult(h, id, "tok", `{"assetUrl":"https://cdn/v2.png"}`); rec.Code != http.StatusOK {
+		t.Fatalf("report 2: %d", rec.Code)
+	}
+	a, _ := st.Get(context.Background(), id)
+	if a.Result == nil || a.Result.AssetURL != "https://cdn/v2.png" {
+		t.Fatalf("last-writer-wins violated: %+v", a.Result)
+	}
+}
+
+// Criterion 4: the callback is rejected without the shared credential, and the
+// endpoint is fail-closed (403) when no token is configured.
+func TestResultRejectsUnauthorized(t *testing.T) {
+	// token configured → wrong/missing bearer is 401.
+	srv, _ := newTestServer(&fakeRuntime{})
+	srv.SetResultToken("right")
+	h := srv.Handler()
+	id := spawnOne(t, h)
+	for _, tok := range []string{"", "wrong"} {
+		if rec := postResult(h, id, tok, `{"assetUrl":"x"}`); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("token %q: want 401, got %d", tok, rec.Code)
+		}
+	}
+
+	// no token configured → endpoint disabled (403), even with a bearer.
+	srv2, _ := newTestServer(&fakeRuntime{})
+	h2 := srv2.Handler()
+	id2 := spawnOne(t, h2)
+	if rec := postResult(h2, id2, "anything", `{"assetUrl":"x"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("unconfigured: want 403, got %d", rec.Code)
+	}
+}
+
+// Validation: an empty Result body (neither assetUrl nor prUrl) is a 400, and
+// an unknown actor id is a 404 (authz passes first).
+func TestResultValidation(t *testing.T) {
+	srv, _ := newTestServer(&fakeRuntime{})
+	srv.SetResultToken("tok")
+	h := srv.Handler()
+	id := spawnOne(t, h)
+	if rec := postResult(h, id, "tok", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty result: want 400, got %d", rec.Code)
+	}
+	if rec := postResult(h, "act_nope", "tok", `{"assetUrl":"x"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown actor: want 404, got %d", rec.Code)
+	}
+}
+
 func TestSuspendThenResumeLifecycle(t *testing.T) {
 	rt := &fakeRuntime{}
 	srv, st := newTestServer(rt)

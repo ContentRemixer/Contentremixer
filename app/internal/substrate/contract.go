@@ -95,6 +95,13 @@ type Result struct {
 	AssetURL string `json:"assetUrl,omitempty"`
 }
 
+// ResultReport is the POST /v1/actors/{id}/result request body (ISI-8151): the
+// actor→control-plane callback that durably captures a real Job's terminal
+// Result. The inbound shape is identical to Result, so it is an alias — a
+// future divergence (e.g. an actor-reported phase or progress) gets its own
+// fields here without churning Result.
+type ResultReport = Result
+
 // Actor is the persisted record (durable store) for one actor across its
 // lifecycle. The *Spec fields are set at spawn and are immutable; the status
 // fields are updated as the Job progresses and across suspend/resume.

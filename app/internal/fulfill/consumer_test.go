@@ -1,0 +1,372 @@
+package fulfill
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
+)
+
+// fakeStore is an in-memory S1 Store (AC8): it models the atomic claim /
+// requeue / mark-delivered status machine on a map of rows, and records the
+// messages the loop posts, so a test asserts the full requested→delivered (or
+// →failed) transition and the is_agent thread post without Postgres.
+type fakeStore struct {
+	mu       sync.Mutex
+	rows     map[string]*appcontent.IllustrationRequest
+	threads  map[string]appcontent.ReviewThread
+	messages []appcontent.ReviewMessage
+	// getThreadErr, when set for an id, is returned by GetThread.
+	getThreadErr map[string]error
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{
+		rows:         map[string]*appcontent.IllustrationRequest{},
+		threads:      map[string]appcontent.ReviewThread{},
+		getThreadErr: map[string]error{},
+	}
+}
+
+func (s *fakeStore) put(r appcontent.IllustrationRequest) {
+	cp := r
+	s.rows[r.ID] = &cp
+}
+
+func (s *fakeStore) ListIllustrationRequests(_ context.Context, f appcontent.RequestFilter) ([]appcontent.IllustrationRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []appcontent.IllustrationRequest
+	for _, r := range s.rows {
+		if f.Status != "" && r.Status != f.Status {
+			continue
+		}
+		out = append(out, *r)
+	}
+	return out, nil
+}
+
+func (s *fakeStore) ClaimRequest(_ context.Context, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[id]
+	if !ok || r.Status != appcontent.IllustrationRequested {
+		return false, nil
+	}
+	r.Status = appcontent.IllustrationInProgress
+	return true, nil
+}
+
+func (s *fakeStore) RequeueWithRetry(_ context.Context, id, errMsg string, maxRetries int) (appcontent.IllustrationStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[id]
+	if !ok || r.Status != appcontent.IllustrationInProgress {
+		return "", appcontent.ErrNotFound
+	}
+	r.LastError = errMsg
+	if r.RetryCount < maxRetries {
+		r.RetryCount++
+		r.Status = appcontent.IllustrationRequested
+	} else {
+		r.Status = appcontent.IllustrationFailed
+	}
+	return r.Status, nil
+}
+
+func (s *fakeStore) MarkDelivered(_ context.Context, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[id]
+	if !ok || r.Status != appcontent.IllustrationInProgress {
+		return false, nil
+	}
+	r.Status = appcontent.IllustrationDelivered
+	return true, nil
+}
+
+func (s *fakeStore) GetThread(_ context.Context, id string) (appcontent.ReviewThread, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.getThreadErr[id]; err != nil {
+		return appcontent.ReviewThread{}, err
+	}
+	t, ok := s.threads[id]
+	if !ok {
+		return appcontent.ReviewThread{}, appcontent.ErrNotFound
+	}
+	return t, nil
+}
+
+func (s *fakeStore) InsertMessage(_ context.Context, m appcontent.ReviewMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Mirror the store's ON CONFLICT (id) DO NOTHING idempotency.
+	for _, existing := range s.messages {
+		if existing.ID == m.ID {
+			return nil
+		}
+	}
+	s.messages = append(s.messages, m)
+	return nil
+}
+
+func (s *fakeStore) status(id string) appcontent.IllustrationStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows[id].Status
+}
+
+// fakeFulfiller is the injected S2 Fulfiller. errsThenOK returns the queued
+// errors on successive calls, then the canned deliverable — modeling transient
+// failure then success.
+type fakeFulfiller struct {
+	mu          sync.Mutex
+	deliverable dispatch.Deliverable
+	errs        []error
+	calls       int
+}
+
+func (f *fakeFulfiller) Fulfill(_ context.Context, _ dispatch.FulfillmentOrder) (dispatch.Deliverable, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		if err != nil {
+			return dispatch.Deliverable{}, err
+		}
+	}
+	return f.deliverable, nil
+}
+
+func newConsumer(s Store, f dispatch.Fulfiller, maxRetries int) *Consumer {
+	return &Consumer{Store: s, Fulfiller: f, MaxRetries: maxRetries, Log: logr.Discard()}
+}
+
+// TestPollOnce_HappyPath proves AC3: a content request with a tenancy-matching
+// thread goes requested → delivered, and an is_agent deliverable is posted into
+// the thread with AuthorSubject = the assigned agent.
+func TestPollOnce_HappyPath(t *testing.T) {
+	s := newFakeStore()
+	s.threads["thread-7"] = appcontent.ReviewThread{ID: "thread-7", ContentID: "content-42"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-1", ContentID: "content-42", ThreadID: "thread-7",
+		Kind: appcontent.KindContent, AssignedAgent: "agent://writer",
+		Brief: "Tighten the intro.", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "Here is the tighter intro.", Model: "claude-sonnet"}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	if got := s.status("req-1"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+	if len(s.messages) != 1 {
+		t.Fatalf("want exactly one posted message, got %d", len(s.messages))
+	}
+	m := s.messages[0]
+	if !m.IsAgent {
+		t.Error("deliverable message must be is_agent")
+	}
+	if m.ThreadID != "thread-7" || m.AuthorSubject != "agent://writer" || m.Body != "Here is the tighter intro." {
+		t.Errorf("posted message mismatch: %+v", m)
+	}
+}
+
+// TestPollOnce_NoThread proves AC4: a request with an empty ThreadID still
+// advances to delivered, and nothing is posted (no nil-thread crash).
+func TestPollOnce_NoThread(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-2", ContentID: "content-9", Kind: appcontent.KindGeneric,
+		AssignedAgent: "agent://writer", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "done"}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	if got := s.status("req-2"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+	if len(s.messages) != 0 {
+		t.Fatalf("no-thread request must not post a message, got %d", len(s.messages))
+	}
+}
+
+// TestPollOnce_TenancyMismatchRefused proves AC3's refusal: when the thread's
+// content differs from the request's content, the loop MUST NOT post, and the
+// row must not reach delivered (it is requeued/failed instead).
+func TestPollOnce_TenancyMismatchRefused(t *testing.T) {
+	s := newFakeStore()
+	// Thread belongs to a DIFFERENT content than the request targets.
+	s.threads["thread-x"] = appcontent.ReviewThread{ID: "thread-x", ContentID: "content-OTHER"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-3", ContentID: "content-mine", ThreadID: "thread-x",
+		Kind: appcontent.KindReview, AssignedAgent: "agent://reviewer",
+		Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "leaked deliverable"}}
+
+	// Refusal is a (non-posting) error that requeues; with cap=1 the second tick
+	// drives the row to failed. The point is: it never posts, never delivers.
+	c := newConsumer(s, f, 1)
+	c.pollOnce(context.Background()) // refuse → requeued
+	c.pollOnce(context.Background()) // refuse → failed (cap reached)
+
+	if len(s.messages) != 0 {
+		t.Fatalf("tenancy mismatch must refuse to post; got %d messages", len(s.messages))
+	}
+	if got := s.status("req-3"); got == appcontent.IllustrationDelivered {
+		t.Fatalf("tenancy-mismatched request must never reach delivered (got %q)", got)
+	}
+	if got := s.status("req-3"); got != appcontent.IllustrationFailed {
+		t.Fatalf("status = %q, want failed after refusal", got)
+	}
+	if s.rows["req-3"].LastError == "" {
+		t.Error("last_error must record the tenancy refusal")
+	}
+}
+
+// TestPollOnce_RetryThenSucceed proves AC5 (transient): a fulfiller error
+// requeues the row to requested; a later tick re-claims it and succeeds.
+func TestPollOnce_RetryThenSucceed(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-4", ContentID: "content-1", Kind: appcontent.KindContent,
+		AssignedAgent: "agent://writer", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{
+		deliverable: dispatch.Deliverable{Prose: "eventually"},
+		errs:        []error{errors.New("gateway 503")}, // fail once, then succeed
+	}
+	c := newConsumer(s, f, 3)
+
+	c.pollOnce(context.Background()) // tick 1: fails → requeued
+	if got := s.status("req-4"); got != appcontent.IllustrationRequested {
+		t.Fatalf("after transient failure status = %q, want requested", got)
+	}
+	if s.rows["req-4"].RetryCount != 1 {
+		t.Fatalf("retry_count = %d, want 1", s.rows["req-4"].RetryCount)
+	}
+
+	c.pollOnce(context.Background()) // tick 2: re-claims → succeeds
+	if got := s.status("req-4"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("after retry status = %q, want delivered", got)
+	}
+	if f.calls != 2 {
+		t.Fatalf("fulfiller calls = %d, want 2 (fail then succeed)", f.calls)
+	}
+}
+
+// TestPollOnce_RetryExhaustion proves AC5 (cap): a persistently failing
+// fulfiller drives the row to `failed` after maxRetries, with last_error set.
+func TestPollOnce_RetryExhaustion(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-5", ContentID: "content-1", Kind: appcontent.KindContent,
+		AssignedAgent: "agent://writer", Status: appcontent.IllustrationRequested,
+	})
+	boom := errors.New("gateway permanently down")
+	f := &fakeFulfiller{errs: []error{boom, boom, boom, boom}} // always fails
+	c := newConsumer(s, f, 2)                                  // cap = 2 retries
+
+	// tick 1: fail → requeued (retry 1); tick 2: fail → requeued (retry 2);
+	// tick 3: fail → cap reached → failed.
+	for i := 0; i < 3; i++ {
+		c.pollOnce(context.Background())
+	}
+
+	if got := s.status("req-5"); got != appcontent.IllustrationFailed {
+		t.Fatalf("status = %q, want failed after exhausting retries", got)
+	}
+	if s.rows["req-5"].RetryCount != 2 {
+		t.Fatalf("retry_count = %d, want 2 (the cap)", s.rows["req-5"].RetryCount)
+	}
+	if s.rows["req-5"].LastError == "" {
+		t.Error("last_error must be set on the failed row")
+	}
+	// AC5: a failed row is still visible in the queue read.
+	all, _ := s.ListIllustrationRequests(context.Background(), appcontent.RequestFilter{Status: appcontent.IllustrationFailed})
+	if len(all) != 1 {
+		t.Fatalf("failed row must be visible in the queue read, got %d", len(all))
+	}
+}
+
+// TestPollOnce_DesignParked proves AC2: a design-kind row is never claimed (it
+// stays requested, no retry consumed) and the fulfiller is never invoked.
+func TestPollOnce_DesignParked(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-6", ContentID: "content-1", Kind: appcontent.KindDesign,
+		AssignedAgent: "Graphic Designer", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "should not run"}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	if got := s.status("req-6"); got != appcontent.IllustrationRequested {
+		t.Fatalf("design row must stay requested (parked), got %q", got)
+	}
+	if f.calls != 0 {
+		t.Fatalf("design row must not invoke the fulfiller, calls = %d", f.calls)
+	}
+	if s.rows["req-6"].RetryCount != 0 {
+		t.Fatalf("parked design row must not consume a retry, retry_count = %d", s.rows["req-6"].RetryCount)
+	}
+}
+
+// TestPollOnce_DoubleClaimGuard proves AC1: a row already in_progress (claimed
+// by a prior tick / another replica) is not re-dispatched — ClaimRequest's
+// status predicate is the whole guard, no lock.
+func TestPollOnce_DoubleClaimGuard(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-7", ContentID: "content-1", Kind: appcontent.KindContent,
+		AssignedAgent: "agent://writer", Status: appcontent.IllustrationInProgress,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "x"}}
+
+	// pollOnce filters to requested, so an in_progress row is never listed; even
+	// if it were, ClaimRequest would return claimed=false. Assert the fulfiller
+	// never runs.
+	newConsumer(s, f, 3).pollOnce(context.Background())
+	if f.calls != 0 {
+		t.Fatalf("an in_progress row must not be dispatched, calls = %d", f.calls)
+	}
+}
+
+// TestStart_RespectsContextCancel proves AC7: Start returns (cleanly) when its
+// context is cancelled, rather than blocking forever.
+func TestStart_RespectsContextCancel(t *testing.T) {
+	s := newFakeStore()
+	f := &fakeFulfiller{}
+	c := newConsumer(s, f, 3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already cancelled
+
+	done := make(chan error, 1)
+	go func() { done <- c.Start(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start returned %v, want nil on ctx cancel", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not return after context cancellation")
+	}
+}
+
+// TestConsumer_StartSignature is a compile-time guard that Consumer satisfies
+// the controller-runtime Runnable shape (Start(ctx) error) main.go adds it as.
+var _ interface {
+	Start(context.Context) error
+} = (*Consumer)(nil)

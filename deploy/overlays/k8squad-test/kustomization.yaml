@@ -467,4 +467,14 @@ images:
     # 7979 lockstep footgun). This bump is REQUIRED, not optional, and the new
     # ContentPolicy CRD + DevRelPersona.spec.deliveryRoutes schema apply via the
     # same `kubectl apply -k`. Image exists + valid (unsigned) — see booth note.
-    newTag: sha-cd51fc034edf
+    #
+    # ISI-8114 (2026-12-03): bumped cd51fc034edf -> 8a4796b80e58 (main HEAD,
+    # PR #169 merge) — operator ONLY; booth stays at 3110f76b8ca6 above. Ships
+    # the webhook-receiver rejection logging (app/internal/githubapp/webhook.go):
+    # every rejected/non-2xx delivery now logs event/delivery-GUID/hmac-state/
+    # reason/source so the next webhook outage is diagnosable from logs in
+    # seconds (ISI-8111 triage follow-up). NO new CRD/webhook/CRD-schema, so the
+    # booth-lockstep rule does NOT apply here — the receiver change is internal
+    # to the operator. Only operator code changed since cd51fc0 (PRs #165/#167
+    # were FE-only), so this bump brings solely the ISI-8114 logging.
+    newTag: sha-8a4796b80e58

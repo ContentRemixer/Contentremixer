@@ -3,11 +3,13 @@ package substrate
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -19,6 +21,10 @@ type Server struct {
 	log     *slog.Logger
 	now     func() time.Time
 	newID   func() string
+	// resultToken is the shared control-plane bearer the /result callback
+	// requires (ISI-8151). Empty → the endpoint is disabled (fail-closed, all
+	// POSTs rejected 403) until the shared token is wired via the deploy Secret.
+	resultToken string
 }
 
 // NewServer wires a Server. log may be nil (a discard logger is used).
@@ -29,11 +35,16 @@ func NewServer(store Store, runtime Runtime, log *slog.Logger) *Server {
 	return &Server{store: store, runtime: runtime, log: log, now: time.Now, newID: newActorID}
 }
 
+// SetResultToken configures the shared bearer the actor→control-plane /result
+// callback must present (ISI-8151). See handleResult for the auth semantics.
+func (s *Server) SetResultToken(tok string) { s.resultToken = tok }
+
 // Handler returns the mux for all contract routes plus health probes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/actors", s.handleSpawn)
 	mux.HandleFunc("GET /v1/actors/{id}", s.handleStatus)
+	mux.HandleFunc("POST /v1/actors/{id}/result", s.handleResult)
 	mux.HandleFunc("POST /v1/actors/{id}/suspend", s.handleSuspend)
 	mux.HandleFunc("POST /v1/actors/{id}/resume", s.handleResume)
 	mux.HandleFunc("DELETE /v1/actors/{id}", s.handleTerminate)
@@ -113,6 +124,63 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, StatusResponse{
 		ActorID: a.ID, State: a.State, Phase: a.Phase, Result: a.Result, Error: a.Error,
 	})
+}
+
+// handleResult ingests an actor's terminal Result (ISI-8151). A real media Job
+// has no Result until it calls back here; without this path status always
+// reports an empty Result → MediaFulfiller → ErrNoAsset. Last-writer-wins so a
+// retried report is idempotent (never 5xx).
+//
+// AUTH (walking-skeleton v1): a single shared control-plane bearer, wired as a
+// Secret into both the control plane (expected value) and every actor Job
+// (presented via SUBSTRATE_RESULT_TOKEN, injected at Spawn). A valid bearer is
+// trusted to report for any actor id — per-actor-scoped tokens are a v2
+// hardening. An unconfigured token disables the endpoint entirely (fail-closed).
+func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
+	if !s.authzResult(w, r) {
+		return
+	}
+	a, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	var rep ResultReport
+	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if rep.AssetURL == "" && rep.PRURL == "" {
+		writeErr(w, http.StatusBadRequest, "result requires assetUrl or prUrl")
+		return
+	}
+	// Capture the reported Result; execution state is left to Observe (the Job
+	// transitions to Succeeded on its own). Overwriting is intentional:
+	// last-writer-wins makes a duplicate report (actor retry) idempotent.
+	a.Result = &Result{PRURL: rep.PRURL, AssetURL: rep.AssetURL}
+	a.UpdatedAt = s.now()
+	if err := s.store.Update(r.Context(), a); err != nil {
+		s.log.Error("result: store update", slog.String("actor", a.ID), slog.Any("err", err))
+		writeErr(w, http.StatusInternalServerError, "could not persist result")
+		return
+	}
+	writeJSON(w, http.StatusOK, StatusResponse{
+		ActorID: a.ID, State: a.State, Phase: a.Phase, Result: a.Result, Error: a.Error,
+	})
+}
+
+// authzResult enforces the shared-bearer gate for the /result callback. It
+// returns false (and has already written the response) on any rejection.
+func (s *Server) authzResult(w http.ResponseWriter, r *http.Request) bool {
+	if s.resultToken == "" {
+		writeErr(w, http.StatusForbidden, "result endpoint not configured")
+		return false
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(got), []byte(s.resultToken)) != 1 {
+		writeErr(w, http.StatusUnauthorized, "invalid or missing credential")
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {

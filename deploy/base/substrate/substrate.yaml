@@ -62,6 +62,17 @@ spec:
                 secretKeyRef:
                   name: substrate-store
                   key: dsn
+            # Shared bearer the actor /result callback must present (ISI-8151).
+            # The same Secret is projected into actor Jobs as SUBSTRATE_RESULT_TOKEN
+            # (SUBSTRATE_RESULT_TOKEN_SECRET_NAME below). Wired out of band like
+            # the store DSN; empty/unset disables the endpoint (fail-closed).
+            - name: SUBSTRATE_RESULT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: substrate-result
+                  key: token
+            - name: SUBSTRATE_RESULT_TOKEN_SECRET_NAME
+              value: substrate-result
           readinessProbe:
             httpGet:
               path: /readyz
@@ -124,3 +135,34 @@ metadata:
 # SubstrateStrategy on ISI-7397. Flip to `true` (or a projected token) when
 # that RBAC is bound. Keeping it false satisfies the least-privilege scanner.
 automountServiceAccountToken: false
+---
+# Actor→control-plane reachability (ISI-8151 task 5): an actor Job POSTs its
+# terminal Result to substrate-control-plane.contentremixer.svc:8080/v1/actors/
+# {id}/result. This NetworkPolicy admits ingress to :8080 from any pod in the
+# contentremixer namespace — the actor Jobs (labelled part-of contentremixer)
+# and the agentgateway data plane that already fronts the contract both live
+# here. Scoped to this opt-in substrate base (not applied by default), so it
+# does not narrow traffic to unrelated workloads. Per-actor authorization is
+# enforced at the HTTP layer by the shared bearer (SUBSTRATE_RESULT_TOKEN).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: substrate-control-plane
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-control-plane
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: substrate-control-plane
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: contentremixer
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -110,6 +110,38 @@ ref the same way the Job launcher does today.
 Idempotent; the Strategy polls this as the wakeup probe (parity with the Job
 path's completion watch).
 
+### 3.2a Result report (actor→control-plane) — `POST /v1/actors/{actorId}/result`
+
+ISI-8151. A **real** actor Job has no `result` until it reports one here — the
+control plane does not synthesise `prUrl`/`assetUrl`. Without this callback,
+status always returns an empty `result` and the `MediaFulfiller` fails closed
+(`ErrNoAsset`). The actor POSTs its terminal payload just before exiting; the
+server persists it so a subsequent §3.2 status surfaces it, and the stored
+`result` is never overwritten with nil on the `succeeded` transition.
+
+```jsonc
+// request (shape identical to Result; exactly one of the two is set)
+{ "assetUrl": "https://…/illustration.png" }   // or { "prUrl": "https://…/pull/42" }
+// response 200 — the stored actor status (echoes the captured result)
+{ "actorId": "act_01J…", "state": "running", "phase": "working",
+  "result": { "assetUrl": "https://…/illustration.png" } }
+```
+
+- **Idempotent**: last-writer-wins. A retried report overwrites; never a 5xx.
+- **Validation**: a body with neither `assetUrl` nor `prUrl` is `400`; an
+  unknown `{actorId}` is `404`.
+- **Auth (walking-skeleton v1)**: a single **shared control-plane bearer**,
+  wired as the `substrate-result` Secret into both the control plane (expected
+  value, `SUBSTRATE_RESULT_TOKEN`) and every actor Job (presented via the same
+  env, injected at spawn as `Authorization: Bearer …`). A valid bearer is
+  trusted to report for **any** actor id. A missing/wrong bearer is `401`; an
+  **unconfigured** token disables the endpoint entirely (`403`, fail-closed).
+  *v2 hardening*: per-actor-scoped tokens (minted at spawn, bound to `{actorId}`)
+  so a leaked token cannot spoof a sibling actor's result.
+- **Reachability**: an actor Job reaches the control plane at
+  `substrate-control-plane.<ns>.svc:8080`; a `NetworkPolicy` in
+  `deploy/base/substrate` admits in-namespace ingress to `:8080`.
+
 ### 3.3 Suspend — `POST /v1/actors/{actorId}/suspend`
 
 Snapshots **execution state only**. Precondition (caller-enforced, §2):

@@ -32,6 +32,11 @@ CREATE INDEX IF NOT EXISTS contents_owner_idx ON booth.contents (owner_subject);
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS source         TEXT  NOT NULL DEFAULT 'manual';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS origin_repo    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS origin_issue   INT   NOT NULL DEFAULT 0;
+-- ISI-8124: the resolved output format is part of the recycle dedup key so one
+-- issue labelled for several formats yields one draft per format, while a
+-- webhook re-delivery of the SAME format still dedups. Empty default keeps
+-- pre-redesign/manual rows unchanged.
+ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS origin_format  TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_repo    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS target_path    TEXT  NOT NULL DEFAULT '';
 ALTER TABLE booth.contents ADD COLUMN IF NOT EXISTS scrub_findings JSONB;

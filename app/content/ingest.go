@@ -59,13 +59,19 @@ type BackfillRequest struct {
 //
 // Deposit is IDEMPOTENT per origin for recycled drafts (C2): GitHub redelivers
 // a recycle issue's webhook and fires both `opened` and `labeled`, so the same
-// origin (repo + issue) can drive the pipeline more than once. Rather than
-// spawn a duplicate draft each time — the pre-C2 PR path converged on one
+// origin (repo + issue + format) can drive the pipeline more than once. Rather
+// than spawn a duplicate draft each time — the pre-C2 PR path converged on one
 // branch/PR per issue — a repeat deposit for an origin that already has a draft
 // REFRESHES that draft's title/body/target in place and returns it. The stored
 // Status is deliberately preserved so a re-delivery can never regress a draft a
 // human already moved to in_review/approved. Manual drafts (nil Origin) are
 // never deduplicated.
+//
+// The dedup key includes the resolved output format (ISI-8124): one issue
+// labelled for several formats (recycle:blog + recycle:short) resolves two
+// routes and deposits twice with the same (repo, issue) but different format,
+// and must produce two coexisting drafts — a blog AND a short — not one that
+// clobbers the other. A redelivery of the SAME format still dedups.
 func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error) {
 	if req.Owner == "" {
 		return Content{}, fmt.Errorf("%w: owner is required", ErrBadRequest)
@@ -81,7 +87,7 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 		return Content{}, fmt.Errorf("%w: unknown content source %q", ErrBadRequest, source)
 	}
 	if source == SourceRecycle && req.Origin != nil {
-		if existing, err := s.findByOrigin(ctx, req.Origin.Repo, req.Origin.Issue); err == nil {
+		if existing, err := s.findByOrigin(ctx, req.Origin.Repo, req.Origin.Issue, req.Origin.Format); err == nil {
 			// Refresh the existing draft; Status is left nil so the human's
 			// lifecycle position is never clobbered by a re-delivery.
 			return s.UpdateContent(ctx, existing.ID, ContentPatch{
@@ -116,15 +122,21 @@ func (s *Store) Deposit(ctx context.Context, req DepositRequest) (Content, error
 	return s.GetContent(ctx, c.ID)
 }
 
-// findByOrigin returns the most recent recycled draft for a given GitHub origin
-// (repo + issue), or ErrNotFound. It scopes to source=recycle so it can never
-// collide with a manual draft (manual drafts carry no origin).
-func (s *Store) findByOrigin(ctx context.Context, repo string, issue int) (Content, error) {
+// findByOrigin returns the oldest recycled draft for a given GitHub origin
+// (repo + issue + format), or ErrNotFound. It scopes to source=recycle so it
+// can never collide with a manual draft (manual drafts carry no origin).
+//
+// Format is part of the key (ISI-8124): one issue labelled for several formats
+// (recycle:blog + recycle:short) resolves two routes and deposits twice with
+// the SAME (repo, issue) but DIFFERENT format, and must yield two coexisting
+// drafts. A webhook re-delivery of the same format still carries the same
+// format, so it dedups onto the existing draft exactly as before.
+func (s *Store) findByOrigin(ctx context.Context, repo string, issue int, format string) (Content, error) {
 	return scanContent(s.pool.QueryRow(ctx,
 		`SELECT `+contentCols+` FROM booth.contents
-		 WHERE source = $1 AND origin_repo = $2 AND origin_issue = $3
+		 WHERE source = $1 AND origin_repo = $2 AND origin_issue = $3 AND origin_format = $4
 		 ORDER BY created_at ASC LIMIT 1`,
-		string(SourceRecycle), repo, issue))
+		string(SourceRecycle), repo, issue, format))
 }
 
 // Backfill applies a system-side annotation to an existing draft (C2 scrub

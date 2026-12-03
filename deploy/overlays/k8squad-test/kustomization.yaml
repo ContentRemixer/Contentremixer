@@ -477,4 +477,18 @@ images:
     # booth-lockstep rule does NOT apply here — the receiver change is internal
     # to the operator. Only operator code changed since cd51fc0 (PRs #165/#167
     # were FE-only), so this bump brings solely the ISI-8114 logging.
-    newTag: sha-8a4796b80e58
+    #
+    # ISI-8129 (2026-12-03): bumped 8a4796b80e58 -> 6735ee4d2ac9 (main HEAD,
+    # PR #172 merge) — operator ONLY; booth stays at 3110f76b8ca6 above. Ships
+    # the ISI-8124 recycle multi-format dedup fix (app/content + app/internal/
+    # pipeline/pr): one recycle issue labelled for several formats
+    # (recycle:blog + recycle:short) now yields one draft PER format instead of
+    # collapsing to a single survivor, because the ingest dedup key gains the
+    # resolved output format. NO new CRD/webhook/CRD-schema, so the booth-
+    # lockstep rule does NOT apply — the change is operator-side. The additive
+    # booth.contents.origin_format migration (ADD COLUMN IF NOT EXISTS) is
+    # applied by the operator's own content.Open (store.go) on deposit, so the
+    # operator bump alone makes the fix live; no booth rebuild / manual DB step.
+    # image-publish.yml run 47170383853 for 6735ee4d — image pushed (build+push
+    # precedes cosign), tag verified present in GHCR before this PR.
+    newTag: sha-6735ee4d2ac9

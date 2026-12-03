@@ -38,6 +38,7 @@ import (
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/controller"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
+	"github.com/ContentRemixer/Contentremixer/app/internal/fulfill"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/internal/litellm"
@@ -191,6 +192,8 @@ func main() {
 	var recycleDraftOwner string
 	var substrateEndpoint string
 	var mediaActorImage string
+	var fulfillPollInterval time.Duration
+	var fulfillMaxRetries int
 	var enableLeaderElection bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -216,6 +219,10 @@ func main() {
 		"Substrate control-plane base URL (agentgateway front door, e.g. http://substrate.contentremixer.svc:8080). Set with --media-actor-image to flip the media template from a k8s-Job to a substrate actor (ISI-7397). Empty keeps the k8s-Job path.")
 	flag.StringVar(&mediaActorImage, "media-actor-image", os.Getenv("MEDIA_ACTOR_IMAGE"),
 		"Pinned media-actor workload image the substrate actor runs (ghcr.io/contentremixer/media-actor@sha256:…). Required alongside --substrate-endpoint to enable the substrate media path.")
+	flag.DurationVar(&fulfillPollInterval, "fulfill-poll-interval", envDuration("FULFILL_POLL_INTERVAL", fulfill.DefaultPollInterval),
+		"How often the fulfillment consumer (ISI-8135 S3) lists `requested` agent-requests to dispatch. Only active when the content DSN is set.")
+	flag.IntVar(&fulfillMaxRetries, "fulfill-max-retries", envInt("FULFILL_MAX_RETRIES", fulfill.DefaultMaxRetries),
+		"Capped-retry budget for the fulfillment consumer: a transient fulfiller failure is retried this many times before the request moves to `failed`.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -491,6 +498,31 @@ func main() {
 					contentRunner.Routes = &persona.RouteResolver{Reader: mgr.GetClient(), Namespace: nsForRoutes}
 					setupLog.Info("per-DevRel delivery routes enabled", "personaNamespace", nsForRoutes)
 				}
+				// Fulfillment consumer (ISI-8135 S3): the operator control loop that
+				// turns queued @mention/content agent-requests (ISI-7820) into prose
+				// posted back into the request's review thread — on our own substrate,
+				// reusing this already-open content store. Gated on the SAME content
+				// DSN as recycle-deposit (fail-safe: no DSN ⇒ no consumer). It runs the
+				// publish-free ContentFulfiller (S2) over the recycle writer; design
+				// rows stay parked until the media path lands (S4 / ISI-8131).
+				//
+				// Correctness rests on the ATOMIC claim (S1 ClaimRequest), not a lock:
+				// the loop is safe without leader election. Added as a manager Runnable
+				// so it inherits the manager context (shutdown) and, because the
+				// operator is leader-elected, runs on the leader — a bonus, not a need.
+				consumer := &fulfill.Consumer{
+					Store:        contentStore,
+					Fulfiller:    dispatch.ContentFulfiller{Writer: runWriter},
+					PollInterval: fulfillPollInterval,
+					MaxRetries:   fulfillMaxRetries,
+					Log:          ctrl.Log.WithName("fulfill"),
+				}
+				if err := mgr.Add(consumer); err != nil {
+					setupLog.Error(err, "unable to add fulfillment consumer")
+					os.Exit(1)
+				}
+				setupLog.Info("fulfillment consumer enabled",
+					"pollInterval", fulfillPollInterval, "maxRetries", fulfillMaxRetries)
 			}
 		}
 		// SEO enrichment (ISI-7806): a bounded post-write LLM pass that fills
@@ -589,6 +621,17 @@ func envFloat(key string, def float64) float64 {
 	if v := os.Getenv(key); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			return f
+		}
+	}
+	return def
+}
+
+// envDuration returns the duration value of env var key (e.g. "30s"), or def
+// when unset/unparseable.
+func envDuration(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
 		}
 	}
 	return def

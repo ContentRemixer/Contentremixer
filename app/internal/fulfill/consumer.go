@@ -1,0 +1,266 @@
+// Package fulfill is the operator-side control loop that turns queued agent
+// requests into delivered prose on our own substrate (ISI-8135, story S3 of
+// ISI-8130). It is the third runtime path behind the operator: where the
+// recycle WorkOrder ends in a GitHub PR, a fulfillment request — an @mention of
+// an agent on a /content draft (ISI-7820) — ends in PROSE posted back into the
+// request's review thread, with capped retries on failure.
+//
+// The loop ticks, lists `requested` rows (S1 ListIllustrationRequests), claims
+// each ATOMICALLY (S1 ClaimRequest — the double-dispatch guard, so the loop is
+// correct WITHOUT leader election), runs the matching actor (S2 Fulfiller), and
+// posts the deliverable back into the request's thread after a tenancy check.
+// Failure routes through S1 RequeueWithRetry (transient → re-queued; cap →
+// failed). Design-kind requests are PARKED (never claimed) until the substrate
+// media path lands (S4 / ISI-8131).
+//
+// The TENANCY check — a deliverable MUST NOT cross a ThreadID/content boundary —
+// lives in exactly one place: deliver() below. S2 never enforces it (a Fulfiller
+// returns prose as a value and never touches the DB), so this callback is the
+// sole gate.
+package fulfill
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
+)
+
+const (
+	// DefaultPollInterval is how often the loop lists `requested` rows when no
+	// interval is configured. Fulfillment is not latency-critical (a human asked
+	// and is waiting on the order of seconds-to-minutes), so a modest interval
+	// keeps the queue read cheap.
+	DefaultPollInterval = 30 * time.Second
+	// DefaultMaxRetries is the capped-retry budget handed to S1 RequeueWithRetry:
+	// a transient fulfiller failure is retried this many times before the row
+	// moves to the terminal `failed` status.
+	DefaultMaxRetries = 3
+)
+
+// Store is the S1 data-layer surface the consumer needs — a narrow subset of
+// *app/content.Store so the loop is unit-testable behind a fake (AC8). The
+// atomic ClaimRequest / RequeueWithRetry / MarkDelivered trio (ISI-8133) is the
+// whole concurrency contract: the loop holds no locks.
+type Store interface {
+	// ListIllustrationRequests lists rows matching the filter (the loop filters
+	// to Status=requested).
+	ListIllustrationRequests(ctx context.Context, f appcontent.RequestFilter) ([]appcontent.IllustrationRequest, error)
+	// ClaimRequest atomically moves a row requested → in_progress and reports
+	// whether THIS call won the claim. Only a claimed row is dispatched.
+	ClaimRequest(ctx context.Context, id string) (bool, error)
+	// RequeueWithRetry records a failed fulfillment and either re-queues the row
+	// (retry_count < max) or moves it to `failed`, returning the resulting status.
+	RequeueWithRetry(ctx context.Context, id, errMsg string, maxRetries int) (appcontent.IllustrationStatus, error)
+	// MarkDelivered moves a claimed row in_progress → delivered.
+	MarkDelivered(ctx context.Context, id string) (bool, error)
+	// GetThread loads one thread (for the tenancy re-assertion before posting).
+	GetThread(ctx context.Context, id string) (appcontent.ReviewThread, error)
+	// InsertMessage appends the deliverable into the request's thread. It is
+	// idempotent by message id (ON CONFLICT DO NOTHING), which the loop relies on
+	// for a crash-safe post-then-mark delivery.
+	InsertMessage(ctx context.Context, m appcontent.ReviewMessage) error
+}
+
+// Consumer is the fulfillment control loop. It is a controller-runtime
+// Runnable (Start(ctx) error) so main.go adds it under the manager's context,
+// which drives shutdown (AC7) and — because the operator runs leader-elected —
+// scopes it to the leader. Leadership is a BONUS, not a requirement: the atomic
+// claim (S1) makes the loop safe even if two replicas run it.
+type Consumer struct {
+	// Store is the S1 data layer. Required.
+	Store Store
+	// Fulfiller runs a claimed order and returns prose (S2). Required.
+	Fulfiller dispatch.Fulfiller
+	// PollInterval is the tick period; zero → DefaultPollInterval.
+	PollInterval time.Duration
+	// MaxRetries is the capped-retry budget; zero → DefaultMaxRetries.
+	MaxRetries int
+	// Log is the structured logger. Zero value (logr.Logger{}) is a safe no-op.
+	Log logr.Logger
+}
+
+// Start runs the loop until ctx is cancelled (AC7). It ticks on PollInterval,
+// draining the `requested` queue each tick. A nil error on return means a clean
+// ctx-driven shutdown; the manager treats that as success.
+func (c *Consumer) Start(ctx context.Context) error {
+	interval := c.PollInterval
+	if interval <= 0 {
+		interval = DefaultPollInterval
+	}
+	c.Log.Info("fulfillment consumer started", "pollInterval", interval, "maxRetries", c.maxRetries())
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	// Drain once at boot so a request queued before start is not delayed a full
+	// interval, then on every tick.
+	c.pollOnce(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			c.Log.Info("fulfillment consumer stopping", "reason", ctx.Err())
+			return nil
+		case <-t.C:
+			c.pollOnce(ctx)
+		}
+	}
+}
+
+// maxRetries resolves the configured cap or the default.
+func (c *Consumer) maxRetries() int {
+	if c.MaxRetries <= 0 {
+		return DefaultMaxRetries
+	}
+	return c.MaxRetries
+}
+
+// pollOnce lists the `requested` queue and handles each row (AC1). It is the
+// unit-test entry point (consumer_test.go calls it directly, avoiding ticker
+// timing). A list error is logged and the tick is skipped — a later tick
+// retries; one bad poll never kills the loop.
+func (c *Consumer) pollOnce(ctx context.Context) {
+	reqs, err := c.Store.ListIllustrationRequests(ctx, appcontent.RequestFilter{Status: appcontent.IllustrationRequested})
+	if err != nil {
+		c.Log.Error(err, "fulfillment poll: list requested failed")
+		return
+	}
+	for _, r := range reqs {
+		if ctx.Err() != nil { // honor shutdown mid-drain (AC7)
+			return
+		}
+		c.handleRow(ctx, r)
+	}
+}
+
+// handleRow processes one `requested` row: park-or-claim → fulfill → deliver /
+// requeue, under a per-row recover so a single panicking row cannot kill the
+// loop (AC7). It is deliberately total: every path either delivers, requeues,
+// or logs-and-returns, so a claimed row never gets stuck in_progress silently.
+func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationRequest) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.Log.Error(fmt.Errorf("panic: %v", p), "fulfillment: recovered from panic handling row", "requestID", req.ID)
+		}
+	}()
+
+	// AC2: design-kind is PARKED — never claimed — so the row stays `requested`
+	// (untouched, no retry consumed) until the substrate media path lands (S4 /
+	// ISI-8131). Listing-then-skipping (rather than excluding in the claim query)
+	// is deliberate: it keeps the S1 store surface frozen AND gives S5 a
+	// parked-count observability hook a query-level exclusion would hide.
+	if req.Kind == appcontent.KindDesign {
+		c.Log.Info("fulfillment: design request parked pending media actor (S4)",
+			"requestID", req.ID, "contentID", req.ContentID)
+		return
+	}
+
+	// AC1: only a successfully-claimed row dispatches. The status predicate in
+	// ClaimRequest is the double-dispatch guard — a row already claimed by a
+	// concurrent tick/replica returns claimed=false and is skipped.
+	claimed, err := c.Store.ClaimRequest(ctx, req.ID)
+	if err != nil {
+		c.Log.Error(err, "fulfillment: claim failed", "requestID", req.ID)
+		return
+	}
+	if !claimed {
+		return // lost the race, or the row moved on — neither is ours to run
+	}
+	c.Log.Info("fulfillment: claimed request",
+		"requestID", req.ID, "kind", req.Kind, "assignedAgent", req.AssignedAgent, "threadID", req.ThreadID)
+
+	order := dispatch.FulfillmentOrder{
+		RequestID:     req.ID,
+		ContentID:     req.ContentID,
+		ThreadID:      req.ThreadID,
+		Kind:          req.Kind,
+		AssignedAgent: req.AssignedAgent,
+		Brief:         req.Brief,
+		Anchor:        req.Anchor,
+	}
+	deliverable, err := c.Fulfiller.Fulfill(ctx, order)
+	if err != nil {
+		c.requeue(ctx, req, fmt.Errorf("fulfill: %w", err))
+		return
+	}
+	if err := c.deliver(ctx, req, deliverable); err != nil {
+		c.requeue(ctx, req, err)
+		return
+	}
+}
+
+// deliver posts the deliverable into the request's thread (with the tenancy
+// re-assertion, AC3) and advances the row to `delivered` (AC3/AC4). It is the
+// SOLE tenancy gate: a deliverable must never cross a ThreadID/content boundary.
+func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationRequest, d dispatch.Deliverable) error {
+	if req.ThreadID != "" {
+		// AC3 tenancy: re-assert the thread still belongs to this request's
+		// content immediately before posting, and REFUSE on mismatch. This is the
+		// review-critical invariant — enforced here and nowhere else.
+		thread, err := c.Store.GetThread(ctx, req.ThreadID)
+		if err != nil {
+			return fmt.Errorf("get thread %q: %w", req.ThreadID, err)
+		}
+		if thread.ContentID != req.ContentID {
+			return fmt.Errorf("tenancy refusal: thread %q belongs to content %q but request %q targets content %q",
+				req.ThreadID, thread.ContentID, req.ID, req.ContentID)
+		}
+		// Deterministic id keyed on the request makes the post idempotent: if
+		// InsertMessage succeeds but MarkDelivered then fails and the row is
+		// re-fulfilled, the ON CONFLICT (id) DO NOTHING insert never double-posts.
+		msg := appcontent.ReviewMessage{
+			ID:            "fulfill-" + req.ID,
+			ThreadID:      req.ThreadID,
+			AuthorSubject: req.AssignedAgent,
+			Body:          d.Prose,
+			IsAgent:       true,
+		}
+		if err := c.Store.InsertMessage(ctx, msg); err != nil {
+			return fmt.Errorf("insert deliverable message: %w", err)
+		}
+		c.Log.Info("fulfillment: posted deliverable to thread",
+			"requestID", req.ID, "threadID", req.ThreadID, "model", d.Model)
+	} else {
+		// AC4: a request with no thread still advances to `delivered` (it surfaces
+		// in the queue read / review UI); no thread post, no nil-thread crash.
+		c.Log.Info("fulfillment: request has no thread; advancing to delivered without a post",
+			"requestID", req.ID, "contentID", req.ContentID)
+	}
+
+	ok, err := c.Store.MarkDelivered(ctx, req.ID)
+	if err != nil {
+		return fmt.Errorf("mark delivered: %w", err)
+	}
+	if !ok {
+		// The row left in_progress since we claimed it (cancelled / re-claimed).
+		// Not a retryable failure — the deliverable is already posted idempotently.
+		c.Log.Info("fulfillment: row no longer in_progress at delivery; leaving as-is", "requestID", req.ID)
+	}
+	return nil
+}
+
+// requeue records a failed fulfillment via S1 RequeueWithRetry (AC5): a
+// transient failure re-appears at `requested` for a later tick; after the cap
+// the row is `failed` with last_error set (visible in the queue read / review
+// UI). A failure is logged at error (exhausted) or warn (will retry).
+func (c *Consumer) requeue(ctx context.Context, req appcontent.IllustrationRequest, cause error) {
+	status, err := c.Store.RequeueWithRetry(ctx, req.ID, cause.Error(), c.maxRetries())
+	if err != nil {
+		// The row left in_progress out from under us (cancelled / re-claimed), or
+		// the store errored. Nothing safe to do but log.
+		c.Log.Error(err, "fulfillment: requeue failed", "requestID", req.ID, "cause", cause.Error())
+		return
+	}
+	// Both branches log at error (AC7: failure at warn/error — logr has no warn
+	// level), distinguished by message: a terminal `failed` vs a will-retry.
+	switch status {
+	case appcontent.IllustrationFailed:
+		c.Log.Error(cause, "fulfillment: request failed after exhausting retries",
+			"requestID", req.ID, "maxRetries", c.maxRetries())
+	default:
+		c.Log.Error(cause, "fulfillment: request requeued after transient failure (will retry)",
+			"requestID", req.ID, "status", string(status))
+	}
+}

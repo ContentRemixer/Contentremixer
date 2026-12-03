@@ -110,13 +110,18 @@ const (
 	IllustrationAccepted IllustrationStatus = "accepted"
 	// IllustrationCancelled — the owner cancelled the request.
 	IllustrationCancelled IllustrationStatus = "cancelled"
+	// IllustrationFailed — terminal: the fulfillment consumer exhausted its
+	// capped retries without delivering (ISI-8133 S1). last_error records the
+	// final failure so an exhausted request is visible in the queue/UI rather
+	// than sitting forever at requested.
+	IllustrationFailed IllustrationStatus = "failed"
 )
 
 // ValidIllustrationStatus reports whether s is a known illustration status.
 func ValidIllustrationStatus(s IllustrationStatus) bool {
 	switch s {
 	case IllustrationRequested, IllustrationInProgress, IllustrationDelivered,
-		IllustrationAccepted, IllustrationCancelled:
+		IllustrationAccepted, IllustrationCancelled, IllustrationFailed:
 		return true
 	}
 	return false
@@ -434,8 +439,14 @@ type AgentRequest struct {
 	Brief         string             `json:"brief"`
 	Anchor        *Anchor            `json:"anchor,omitempty"`
 	ThreadID      string             `json:"threadId,omitempty"`
-	CreatedAt     time.Time          `json:"createdAt"`
-	UpdatedAt     time.Time          `json:"updatedAt"`
+	// RetryCount / LastError are the fulfillment consumer's retry bookkeeping
+	// (ISI-8133 S1): each failed fulfillment increments RetryCount and records
+	// LastError, until a caller-supplied cap moves the row to IllustrationFailed.
+	// Zero/empty for requests that have never been through a failed fulfillment.
+	RetryCount int       `json:"retryCount,omitempty"`
+	LastError  string    `json:"lastError,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // IllustrationRequest is the back-compat name for AgentRequest: the original

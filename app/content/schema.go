@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS booth.illustration_requests (
 -- no-op once applied).
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'design';
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS thread_id TEXT REFERENCES booth.review_threads(id) ON DELETE SET NULL;
+-- ISI-8133 (S1): retry/failure bookkeeping for the fulfillment consumer. On a
+-- failed fulfillment the consumer requeues the row (retry_count++) until a
+-- caller-supplied cap, then parks it in the terminal 'failed' status recording
+-- last_error. Additive + idempotent; pre-S1 rows read back retry_count=0 and a
+-- NULL last_error (an empty string in the model).
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS retry_count INT NOT NULL DEFAULT 0;
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS last_error TEXT;
 CREATE INDEX IF NOT EXISTS illustration_requests_assignee_idx
     ON booth.illustration_requests (assigned_agent, status);
 CREATE INDEX IF NOT EXISTS illustration_requests_owner_idx

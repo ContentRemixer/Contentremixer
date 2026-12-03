@@ -15,6 +15,7 @@ const statusMeta: Record<IllustrationStatus, { label: string; tone: BadgeTone }>
   delivered: { label: "Delivered", tone: "primary" },
   accepted: { label: "Accepted", tone: "success" },
   cancelled: { label: "Cancelled", tone: "neutral" },
+  failed: { label: "Failed", tone: "warning" },
 };
 
 export interface IllustrationListProps {

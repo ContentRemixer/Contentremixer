@@ -389,14 +389,24 @@ func main() {
 		setupLog.Info("GitHub App auth enabled", "appID", appID)
 	}
 	if recycleCheckout != "" && litellmEndpoint != "" {
-		sourceFS := &analyzer.LocalFS{Root: recycleCheckout}
+		// ISI-8123 S1: the analyzer resolves its content-source FS per
+		// reference repo (owner/name → <base>/<owner>/<name>, falling back to the
+		// base checkout), while the writer keeps a stable FS PINNED to the base
+		// checkout for its skill-pack / asset reads (operator/code-repo assets;
+		// the style guide is the ContentStyle CR, not a repo file — ISI-7979).
+		// The two FS handles are deliberately separate so a per-webhook content
+		// clone (S2, ISI-8159) never repoints the writer's skills. In the
+		// single-repo deployment both root at RECYCLE_CHECKOUT_PATH, so behavior
+		// is byte-for-byte unchanged.
+		sourceResolver := &analyzer.LocalFSResolver{Base: recycleCheckout}
+		writerFS := &analyzer.LocalFS{Root: recycleCheckout}
 		gatewayClient := &litellm.Client{
 			BaseURL:      litellmEndpoint,
 			APIKey:       os.Getenv("LITELLM_API_KEY"),
 			DefaultModel: os.Getenv("LITELLM_DEFAULT_MODEL"),
 		}
 		runWriter := &writer.Writer{
-			FS:       sourceFS,
+			FS:       writerFS,
 			Generate: writer.LiteLLMGenerator(gatewayClient),
 		}
 		// ISI-7965 W2: the writer resolves the output-format style guide from
@@ -459,7 +469,7 @@ func main() {
 			setupLog.Info("contentpolicy CR scrub resolution disabled: no namespace (set --contentpolicy-namespace or POD_NAMESPACE); checker stays on built-in defaults")
 		}
 		contentRunner := &pr.Runner{
-			Analyzer:  &analyzer.Analyzer{FS: sourceFS},
+			Analyzer:  &analyzer.Analyzer{Resolver: sourceResolver},
 			Writer:    runWriter,
 			Checker:   scrubChecker,
 			Assembler: &pr.Assembler{GitHub: &pr.GitHubClient{}},

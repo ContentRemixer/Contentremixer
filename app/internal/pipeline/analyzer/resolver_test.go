@@ -38,6 +38,31 @@ func TestLocalFSResolverRepoRoot(t *testing.T) {
 	}
 }
 
+// TestPerRepoDir covers the shared owner/name → <base>/<owner>/<name> mapping
+// the resolver and the S2 cloner both key on (ISI-8159): a valid identity maps
+// and reports ok, everything malformed/escaping reports ok=false and base.
+func TestPerRepoDir(t *testing.T) {
+	base := "/checkout"
+	cases := []struct {
+		name, repo, want string
+		wantOK           bool
+	}{
+		{"valid", "octo/demo", filepath.Join(base, "octo", "demo"), true},
+		{"empty", "", base, false},
+		{"no slash", "octo", base, false},
+		{"escape owner", "../etc/passwd", base, false},
+		{"escape name", "octo/..", base, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := PerRepoDir(base, tc.repo)
+			if got != tc.want || ok != tc.wantOK {
+				t.Fatalf("PerRepoDir(%q) = (%q, %v), want (%q, %v)", tc.repo, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
 // TestAnalyzerResolvesPerRepo proves the analyzer reads through the resolved
 // per-repo FS (not a fixed FS) when a Resolver is set.
 func TestAnalyzerResolvesPerRepo(t *testing.T) {

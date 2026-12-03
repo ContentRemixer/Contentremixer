@@ -45,6 +45,7 @@ import (
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/analyzer"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/checker/contentpolicy"
+	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/gitsource"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/persona"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/pr"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/seo"
@@ -469,6 +470,13 @@ func main() {
 			setupLog.Info("contentpolicy CR scrub resolution disabled: no namespace (set --contentpolicy-namespace or POD_NAMESPACE); checker stays on built-in defaults")
 		}
 		contentRunner := &pr.Runner{
+			// ISI-8123 S2 (ISI-8159): clone/refresh the webhook repo's content
+			// into its per-repo dir (<base>/<owner>/<name>) at request time, with
+			// the per-repo credential threaded through Run, so the analyzer reads
+			// that repo's own content instead of the single pre-boot checkout.
+			// go-git (pure Go) — the distroless image has no git binary. Metrics
+			// are a no-op until an OTLP exporter is wired (ISI-8137 pattern).
+			Source:    &gitsource.Cloner{Base: recycleCheckout, Metrics: gitsource.DefaultMetrics()},
 			Analyzer:  &analyzer.Analyzer{Resolver: sourceResolver},
 			Writer:    runWriter,
 			Checker:   scrubChecker,

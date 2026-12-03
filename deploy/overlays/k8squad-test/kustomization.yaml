@@ -197,7 +197,13 @@ patches:
                 echo "recycle-checkout-sync: ready ${RECYCLE_REPO}@$(git -C "${CHECKOUT}" rev-parse HEAD)"
             env:
               - name: RECYCLE_REPO
-                value: "ContentRemixer/Contentremixer"
+                # ISI-8123: content lives in ContentMixer-Data, not the code
+                # repo. The analyzer resolves recycle sources against this
+                # checkout, so it must point at the data repo or it fails with
+                # "no meta.yaml found". Reconciles the live hotfix (operator env
+                # already patched to ContentMixer-Data). github-pat has read
+                # access to ContentMixer-Data, so the token needs no change.
+                value: "ContentRemixer/ContentMixer-Data"
               - name: RECYCLE_REF
                 value: "main"
               - name: GITHUB_TOKEN

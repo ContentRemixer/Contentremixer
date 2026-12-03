@@ -274,8 +274,8 @@ GitHub receiver stays **ack-only** (the state the ISI-7185 dry-run observed).
 
 > ✅ **Both prior runtime gaps are now closed (ISI-7239, under ISI-7185):**
 > 1. **Checkout population.** The overlay adds a `recycle-checkout-sync` init
->    container that shallow-clones the reference repo (`RECYCLE_REPO`, default
->    `ContentRemixer/Contentremixer`) into a shared `emptyDir` the manager
+>    container that shallow-clones the content source repo (`RECYCLE_REPO`,
+>    `ContentRemixer/ContentMixer-Data`) into a shared `emptyDir` the manager
 >    mounts **read-only** at `RECYCLE_CHECKOUT_PATH` (`/workspace/checkout`). It
 >    authenticates with the same `github-pat` Secret the receiver acks with
 >    (`contents:read` suffices). Re-clone happens on every pod start — the

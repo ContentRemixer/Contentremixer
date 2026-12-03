@@ -323,6 +323,45 @@ func TestPollOnce_DesignParked(t *testing.T) {
 	}
 }
 
+// TestPollOnce_DesignFulfilledViaMedia proves S4/ISI-8131 AC1+AC2: when the
+// MediaFulfiller is wired, a design row IS claimed, runs the media fulfiller,
+// and the asset URL it returns is posted into the thread as an is_agent markdown
+// image, flowing requested → delivered.
+func TestPollOnce_DesignFulfilledViaMedia(t *testing.T) {
+	s := newFakeStore()
+	s.threads["thread-9"] = appcontent.ReviewThread{ID: "thread-9", ContentID: "content-99"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-d", ContentID: "content-99", ThreadID: "thread-9",
+		Kind: appcontent.KindDesign, AssignedAgent: "Graphic Designer",
+		Brief: "A hero banner.", Status: appcontent.IllustrationRequested,
+	})
+	prose := &fakeFulfiller{} // must NOT run for a design row
+	media := &fakeFulfiller{deliverable: dispatch.Deliverable{AssetURL: "https://cdn/x/banner.png"}}
+	c := &Consumer{Store: s, Fulfiller: prose, MediaFulfiller: media, MaxRetries: 3, Log: logr.Discard()}
+
+	c.pollOnce(context.Background())
+
+	if got := s.status("req-d"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+	if prose.calls != 0 {
+		t.Errorf("prose fulfiller must not run for a design row, calls = %d", prose.calls)
+	}
+	if media.calls != 1 {
+		t.Errorf("media fulfiller calls = %d, want 1", media.calls)
+	}
+	if len(s.messages) != 1 {
+		t.Fatalf("want exactly one posted message, got %d", len(s.messages))
+	}
+	m := s.messages[0]
+	if !m.IsAgent || m.ThreadID != "thread-9" || m.AuthorSubject != "Graphic Designer" {
+		t.Errorf("posted message mismatch: %+v", m)
+	}
+	if m.Body != "![illustration](https://cdn/x/banner.png)" {
+		t.Errorf("design deliverable body = %q, want a markdown image referencing the asset", m.Body)
+	}
+}
+
 // TestPollOnce_DoubleClaimGuard proves AC1: a row already in_progress (claimed
 // by a prior tick / another replica) is not re-dispatched — ClaimRequest's
 // status predicate is the whole guard, no lock.

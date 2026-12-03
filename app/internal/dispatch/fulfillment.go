@@ -57,13 +57,20 @@ type FulfillmentOrder struct {
 	Anchor *appcontent.Anchor
 }
 
-// Deliverable is the prose a Fulfiller produced for one order — the value S3's
-// consumer posts back into the review thread. Prose is the generated content;
-// Title and Model are optional metadata (the writer's draft title and the
-// concrete model the gateway served, for provenance in the thread callback).
+// Deliverable is what a Fulfiller produced for one order — the value S3's
+// consumer posts back into the review thread. A content/review fulfiller fills
+// Prose (generated text); a media fulfiller (design-kind, ISI-8131) fills
+// AssetURL (the generated illustration). The consumer renders whichever is set
+// into the IsAgent ReviewMessage. Title and Model are optional provenance
+// metadata (the writer's draft title and the concrete model the gateway served).
 type Deliverable struct {
-	// Prose is the generated deliverable body, ready for S3 to post. Required.
+	// Prose is the generated text body (content/review kinds). Ready for S3 to
+	// post as-is; empty for a design deliverable.
 	Prose string
+	// AssetURL is the generated illustration's URL (design kind, ISI-8131). The
+	// consumer posts it into the thread as a markdown image; empty for a prose
+	// deliverable.
+	AssetURL string
 	// Title is the draft title the writer extracted, when any. Optional.
 	Title string
 	// Model is the concrete model/alias the gateway served (Mix.ModelUsed), for

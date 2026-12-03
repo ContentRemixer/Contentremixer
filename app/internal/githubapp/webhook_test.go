@@ -10,12 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 )
@@ -266,6 +268,93 @@ func TestHandleInstallationUnknownRepoIgnored(t *testing.T) {
 	if installed, _ := installStatus(t, s); installed {
 		t.Error("recorded install for a repo with no ReferenceRepo")
 	}
+}
+
+// postWithLog drives one delivery with X-GitHub-Delivery set and a captured
+// logger wired into the request context, returning the recorder plus every log
+// line funcr emitted. Used to assert the ISI-8114 rejection triage fields.
+func postWithLog(t *testing.T, s *Server, event, delivery, sig string, body []byte) (*httptest.ResponseRecorder, []string) {
+	t.Helper()
+	var lines []string
+	logger := funcr.New(func(prefix, args string) { lines = append(lines, prefix+" "+args) }, funcr.Options{})
+
+	req := httptest.NewRequest(http.MethodPost, webhookPath, strings.NewReader(string(body)))
+	if event != "" {
+		req.Header.Set("X-GitHub-Event", event)
+	}
+	if delivery != "" {
+		req.Header.Set("X-GitHub-Delivery", delivery)
+	}
+	if sig != "" {
+		req.Header.Set("X-Hub-Signature-256", sig)
+	}
+	req = req.WithContext(logf.IntoContext(req.Context(), logger))
+	rec := httptest.NewRecorder()
+	s.handle(rec, req)
+	return rec, lines
+}
+
+// TestRejectionLogsTriageFields is the ISI-8114 self-check: a rejected delivery
+// (here a bad signature, and a 400 bad payload that used to leave NO log line)
+// must emit one structured line carrying event type, delivery GUID, HMAC state,
+// reason and source — and never the raw payload. Success stays quiet.
+func TestRejectionLogsTriageFields(t *testing.T) {
+	findReject := func(t *testing.T, lines []string) string {
+		t.Helper()
+		for _, l := range lines {
+			if strings.Contains(l, "rejected webhook delivery") {
+				return l
+			}
+		}
+		t.Fatalf("no rejection log line emitted; got %d lines: %v", len(lines), lines)
+		return ""
+	}
+
+	t.Run("bad signature 401", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		body := []byte(`{"action":"labeled","issue":{"number":1,"labels":[{"name":"recycle:blog"}]},"repository":{"full_name":"ContentRemixer/Contentremixer"}}`)
+		rec, lines := postWithLog(t, s, "issues", "guid-abc-123", sign(body, "wrong-secret"), body)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+		line := findReject(t, lines)
+		for _, want := range []string{`"event"="issues"`, `"delivery"="guid-abc-123"`, `"hmac"="fail"`, `"status"=401`, "signature verification failed"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("rejection log missing %q in:\n%s", want, line)
+			}
+		}
+		if strings.Contains(line, "recycle:blog") || strings.Contains(line, "full_name") {
+			t.Errorf("rejection log leaked raw payload:\n%s", line)
+		}
+	})
+
+	t.Run("bad payload 400 is no longer silent", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		rec, lines := postWithLog(t, s, "issues", "guid-xyz-9", "", []byte(`{not json`))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		line := findReject(t, lines)
+		for _, want := range []string{`"event"="issues"`, `"delivery"="guid-xyz-9"`, `"hmac"="unchecked"`, `"status"=400`} {
+			if !strings.Contains(line, want) {
+				t.Errorf("rejection log missing %q in:\n%s", want, line)
+			}
+		}
+	})
+
+	t.Run("success stays quiet", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		body := []byte(`{"action":"labeled","issue":{"number":42,"labels":[{"name":"recycle:blog"}]},"repository":{"full_name":"ContentRemixer/Contentremixer"}}`)
+		rec, lines := postWithLog(t, s, "issues", "guid-ok", sign(body, testSecret), body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		for _, l := range lines {
+			if strings.Contains(l, "rejected webhook delivery") {
+				t.Errorf("success path emitted a rejection log:\n%s", l)
+			}
+		}
+	})
 }
 
 func TestValidSignature(t *testing.T) {

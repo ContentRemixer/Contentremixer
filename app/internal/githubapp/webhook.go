@@ -35,6 +35,14 @@ const maxBodyBytes = 1 << 20 // 1 MiB
 // webhookPath is the delivery path fronted by the TLS Ingress (design §7).
 const webhookPath = "/github/webhook"
 
+// HMAC-verify states recorded on a rejection (ISI-8114). "unchecked" means the
+// delivery was rejected before signature verification could run.
+const (
+	hmacUnchecked = "unchecked"
+	hmacPass      = "pass"
+	hmacFail      = "fail"
+)
+
 // Server is the GitHub delivery receiver: a plain-HTTP server (TLS is
 // terminated at the Ingress, design §7) added to the manager as a Runnable. It
 // acks recycle:* issues with the routes Resolve derives from the matching
@@ -190,14 +198,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		reject(ctx, w, r, http.StatusMethodNotAllowed, hmacUnchecked, "method not allowed", nil)
 		return
 	}
 
 	event := r.Header.Get("X-GitHub-Event")
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
 	if err != nil {
-		http.Error(w, "cannot read body", http.StatusBadRequest)
+		reject(ctx, w, r, http.StatusBadRequest, hmacUnchecked, "cannot read body", err)
 		return
 	}
 
@@ -220,7 +228,7 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 
 	var ev issuesEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
+		reject(ctx, w, r, http.StatusBadRequest, hmacUnchecked, "bad payload", err)
 		return
 	}
 	if ev.Action != "labeled" && ev.Action != "opened" {
@@ -228,7 +236,7 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	if ev.Repository.FullName == "" {
-		http.Error(w, "missing repository.full_name", http.StatusBadRequest)
+		reject(ctx, w, r, http.StatusBadRequest, hmacUnchecked, "missing repository.full_name", nil)
 		return
 	}
 
@@ -237,8 +245,7 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 	// before HMAC passes.
 	repoCR, err := s.findReferenceRepo(ctx, ev.Repository.FullName)
 	if err != nil {
-		log.Error(err, "listing ReferenceRepos", "repo", ev.Repository.FullName)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		reject(ctx, w, r, http.StatusInternalServerError, hmacUnchecked, "internal error", err, "repo", ev.Repository.FullName, "stage", "listing ReferenceRepos")
 		return
 	}
 	if repoCR == nil {
@@ -250,13 +257,11 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 
 	secret, err := s.secretValue(ctx, repoCR.Namespace, repoCR.Spec.WebhookSecretRef)
 	if err != nil {
-		log.Error(err, "resolving webhook secret", "repo", ev.Repository.FullName)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		reject(ctx, w, r, http.StatusInternalServerError, hmacUnchecked, "internal error", err, "repo", ev.Repository.FullName, "stage", "resolving webhook secret")
 		return
 	}
 	if !validSignature(r.Header.Get("X-Hub-Signature-256"), body, secret) {
-		log.Info("rejected delivery: bad signature", "repo", ev.Repository.FullName)
-		http.Error(w, "signature verification failed", http.StatusUnauthorized)
+		reject(ctx, w, r, http.StatusUnauthorized, hmacFail, "signature verification failed", nil, "repo", ev.Repository.FullName)
 		return
 	}
 
@@ -274,13 +279,11 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 
 	token, err := s.resolveToken(ctx, repoCR, &ev)
 	if err != nil {
-		log.Error(err, "resolving write credential", "repo", ev.Repository.FullName)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		reject(ctx, w, r, http.StatusInternalServerError, hmacPass, "internal error", err, "repo", ev.Repository.FullName, "stage", "resolving write credential")
 		return
 	}
 	if err := s.Poster.PostComment(ctx, repoCR.Spec.Repo, ev.Issue.Number, token, ackComment(matched, unmapped)); err != nil {
-		log.Error(err, "posting ack comment", "repo", repoCR.Spec.Repo, "issue", ev.Issue.Number)
-		http.Error(w, "failed to post ack", http.StatusBadGateway)
+		reject(ctx, w, r, http.StatusBadGateway, hmacPass, "failed to post ack", err, "repo", repoCR.Spec.Repo, "issue", ev.Issue.Number)
 		return
 	}
 
@@ -302,8 +305,7 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 			if !s.runs.enqueue(req) {
 				// Queue full: answer 503 so GitHub redelivers instead of
 				// dropping the run.
-				log.Info("run queue full; asking GitHub to redeliver", "repo", req.Repo, "issue", req.IssueNumber, "label", req.Route.Label)
-				http.Error(w, "run queue full, retry later", http.StatusServiceUnavailable)
+				reject(ctx, w, r, http.StatusServiceUnavailable, hmacPass, "run queue full, retry later", nil, "repo", req.Repo, "issue", req.IssueNumber, "label", req.Route.Label)
 				return
 			}
 		}
@@ -327,7 +329,7 @@ func (s *Server) handleInstallation(ctx context.Context, w http.ResponseWriter, 
 
 	var ev installationEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
+		reject(ctx, w, r, http.StatusBadRequest, hmacUnchecked, "bad payload", err)
 		return
 	}
 	installationID := appauth.ParseInstallationID(ev.Installation.ID)
@@ -341,8 +343,7 @@ func (s *Server) handleInstallation(ctx context.Context, w http.ResponseWriter, 
 	// names many repos, so listing once beats a List per repo.
 	var list contentremixerv1alpha1.ReferenceRepoList
 	if err := s.Client.List(ctx, &list); err != nil {
-		log.Error(err, "listing ReferenceRepos")
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		reject(ctx, w, r, http.StatusInternalServerError, hmacUnchecked, "internal error", err, "stage", "listing ReferenceRepos")
 		return
 	}
 	byRepo := make(map[string]*contentremixerv1alpha1.ReferenceRepo, len(list.Items))
@@ -369,7 +370,8 @@ func (s *Server) handleInstallation(ctx context.Context, w http.ResponseWriter, 
 			continue
 		}
 		if !validSignature(sig, body, secret) {
-			log.Info("rejected installation delivery: bad signature", "repo", st.fullName)
+			log.Info("rejected installation delivery: bad signature",
+				"repo", st.fullName, "event", event, "delivery", r.Header.Get("X-GitHub-Delivery"), "hmac", hmacFail)
 			continue
 		}
 		verified++
@@ -385,8 +387,7 @@ func (s *Server) handleInstallation(ctx context.Context, w http.ResponseWriter, 
 		repoCR.Status.AppInstalled = st.installed
 		repoCR.Status.InstallationID = wantID
 		if err := s.Client.Status().Patch(ctx, repoCR, patch); err != nil {
-			log.Error(err, "patching ReferenceRepo install status", "repo", st.fullName)
-			http.Error(w, "failed to record install state", http.StatusInternalServerError)
+			reject(ctx, w, r, http.StatusInternalServerError, hmacPass, "failed to record install state", err, "repo", st.fullName)
 			return
 		}
 		updated++
@@ -398,12 +399,12 @@ func (s *Server) handleInstallation(ctx context.Context, w http.ResponseWriter, 
 		// A governed repo's secret failed to resolve and nothing else
 		// succeeded: surface our misconfig as 500 (GitHub retries), matching
 		// the issues path, rather than masking it as a signature failure.
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		reject(ctx, w, r, http.StatusInternalServerError, hmacUnchecked, "internal error", nil, "matched", matched)
 	case matched > 0 && verified == 0:
 		// Governed repos were in the delivery but none verified: the secret is
 		// wrong or the delivery is forged. 401 so GitHub surfaces the failure
 		// instead of silently dropping a real install.
-		http.Error(w, "signature verification failed", http.StatusUnauthorized)
+		reject(ctx, w, r, http.StatusUnauthorized, hmacFail, "signature verification failed", nil, "matched", matched)
 	default:
 		writeStatus(w, http.StatusOK, "installation %s: %d matched, %d updated", event, matched, updated)
 	}
@@ -479,4 +480,33 @@ func validSignature(header string, body, secret []byte) bool {
 func writeStatus(w http.ResponseWriter, code int, format string, args ...any) {
 	w.WriteHeader(code)
 	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// reject logs one rejected/non-2xx webhook delivery with the triage fields
+// ISI-8114 requires — status, event type, delivery GUID (X-GitHub-Delivery),
+// HMAC-verify state, the non-2xx reason, and source — then writes the status.
+// It is the single choke point every rejection flows through so the next
+// webhook outage is diagnosable from logs in seconds (during ISI-8111 an
+// internal 400 probe left no log line, so we could not tell silent HMAC
+// rejection from no delivery at all). The raw payload and secrets are never
+// logged; the success path stays quiet. A non-nil err is logged at error level
+// with its detail (internal faults); otherwise the rejection is Info. reason
+// doubles as the client-facing response body. Extra key/value context (e.g.
+// "repo", name) may follow and is appended to the log fields.
+func reject(ctx context.Context, w http.ResponseWriter, r *http.Request, code int, hmacState, reason string, err error, kv ...any) {
+	fields := append([]any{
+		"status", code,
+		"event", r.Header.Get("X-GitHub-Event"),
+		"delivery", r.Header.Get("X-GitHub-Delivery"),
+		"hmac", hmacState,
+		"reason", reason,
+		"source", r.RemoteAddr,
+	}, kv...)
+	log := logf.FromContext(ctx).WithName("github-webhook")
+	if err != nil {
+		log.Error(err, "rejected webhook delivery", fields...)
+	} else {
+		log.Info("rejected webhook delivery", fields...)
+	}
+	http.Error(w, reason, code)
 }

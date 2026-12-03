@@ -27,7 +27,11 @@ export type IllustrationStatus =
   | "in_progress"
   | "delivered"
   | "accepted"
-  | "cancelled";
+  | "cancelled"
+  // ISI-8133 (S1): terminal state when the fulfillment consumer exhausts its
+  // capped retries without delivering. Visible in the queue so an exhausted
+  // request is surfaced rather than stuck at "requested".
+  | "failed";
 
 /**
  * AgentRequestKind types an anchored work request by discipline (ISI-7820):

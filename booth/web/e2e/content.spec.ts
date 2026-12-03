@@ -39,4 +39,70 @@ test.describe("B3 content", () => {
     await expect(page.getByRole("tab", { name: /Review/ })).toBeVisible();
     await expect(page.getByRole("tab", { name: /Art/ })).toBeVisible();
   });
+
+  // ISI-8128 regression: the floating comment/illustration toolbar must appear
+  // for ANY reader selection, including ones that cross inline formatting, a
+  // link, a line break, or an existing highlight. The old anchor resolver did
+  // indexOf(selection.toString()) against raw bodyMd; the rendered DOM strips
+  // markdown (**bold**→"bold", joins lines with a space) so such selections
+  // never matched → indexOf -1 → no toolbar ("can't select a second time").
+  // Selecting a whole paragraph's rendered contents and dispatching mouseup is
+  // the smallest check that fails if offset resolution regresses.
+  const BODY =
+    "# Intro\n\nThis has **bold** text and a [link](https://example.com) here.\nSecond line follows.";
+
+  // Select the rendered contents of the paragraph containing `needle` and fire
+  // a bubbling mouseup so React's onMouseUp resolves the live selection.
+  async function selectParagraph(page: import("@playwright/test").Page, needle: string) {
+    await page.evaluate((n) => {
+      const p = [...document.querySelectorAll("p")].find((el) => el.textContent?.includes(n));
+      if (!p) throw new Error(`no paragraph containing ${n}`);
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    }, needle);
+  }
+
+  test("a selection crossing bold/link/line-break surfaces the toolbar", async ({ page }) => {
+    const d = doc({ bodyMd: BODY });
+    await installApi(
+      page,
+      defaults({
+        session: DEVREL,
+        content: [d],
+        contentDetail: { "doc-1": { doc: d, comments: [], reviews: [], illustrations: [] } },
+      }),
+    );
+    await page.goto("/content/doc-1");
+    await expect(page.getByText(/bold/)).toBeVisible();
+    await selectParagraph(page, "This has");
+    // Both toolbar actions must appear — the whole point of ISI-8128.
+    await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Request illustration" })).toBeVisible();
+  });
+
+  test("a selection adjacent to an existing highlight still surfaces the toolbar", async ({ page }) => {
+    const d = doc({ bodyMd: BODY });
+    // Anchor a comment onto "bold" (raw offsets into bodyMd) so the reader renders
+    // a <CommentMark> the new selection spans across.
+    const start = BODY.indexOf("bold");
+    const highlighted = [
+      { id: "c1", body: "nit", anchor: { start, end: start + 4, quote: "bold" }, resolved: false },
+    ];
+    await installApi(
+      page,
+      defaults({
+        session: DEVREL,
+        content: [d],
+        contentDetail: { "doc-1": { doc: d, comments: highlighted, reviews: [], illustrations: [] } },
+      }),
+    );
+    await page.goto("/content/doc-1");
+    await expect(page.getByText(/bold/)).toBeVisible();
+    await selectParagraph(page, "This has");
+    await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
+  });
 });

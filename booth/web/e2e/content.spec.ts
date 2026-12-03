@@ -51,6 +51,16 @@ test.describe("B3 content", () => {
   const BODY =
     "# Intro\n\nThis has **bold** text and a [link](https://example.com) here.\nSecond line follows.";
 
+  // Reach the reader the way a reviewer does — navigate the list and click the
+  // row — rather than a cold deep-link goto("/content/:id"), which does not
+  // render the reader within the default timeout under `vite preview` (the
+  // pattern every passing detail-page test above already uses).
+  async function openReader(page: import("@playwright/test").Page) {
+    await page.goto("/content");
+    await page.getByRole("heading", { name: "Kubernetes show notes" }).click();
+    await expect(page).toHaveURL(/\/content\/doc-1$/);
+  }
+
   // Select the rendered contents of the paragraph containing `needle` and fire
   // a bubbling mouseup so React's onMouseUp resolves the live selection.
   async function selectParagraph(page: import("@playwright/test").Page, needle: string) {
@@ -76,7 +86,7 @@ test.describe("B3 content", () => {
         contentDetail: { "doc-1": { doc: d, comments: [], reviews: [], illustrations: [] } },
       }),
     );
-    await page.goto("/content/doc-1");
+    await openReader(page);
     await expect(page.getByText(/bold/)).toBeVisible();
     await selectParagraph(page, "This has");
     // Both toolbar actions must appear — the whole point of ISI-8128.
@@ -100,7 +110,7 @@ test.describe("B3 content", () => {
         contentDetail: { "doc-1": { doc: d, comments: highlighted, reviews: [], illustrations: [] } },
       }),
     );
-    await page.goto("/content/doc-1");
+    await openReader(page);
     await expect(page.getByText(/bold/)).toBeVisible();
     await selectParagraph(page, "This has");
     await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();

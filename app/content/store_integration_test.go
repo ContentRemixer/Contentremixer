@@ -3,7 +3,9 @@ package content
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 )
 
@@ -329,6 +331,139 @@ func TestStore_IllustrationRequests(t *testing.T) {
 	}
 	if err := st.DeleteContent(ctx, "c1"); err != ErrNotFound {
 		t.Fatalf("double delete: want ErrNotFound, got %v", err)
+	}
+}
+
+// TestStore_FulfillmentClaimRetry exercises the ISI-8133 S1 fulfillment data
+// layer: atomic claim (only one of N concurrent claims wins), capped retry via
+// RequeueWithRetry, the cap→failed transition, status-guarded MarkDelivered,
+// and the invariant that terminal (failed/delivered) or non-requested rows are
+// never re-claimed (AC6).
+func TestStore_FulfillmentClaimRetry(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	if err := st.InsertContent(ctx, Content{ID: "c1", OwnerSubject: "alice", Title: "T"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id string) {
+		t.Helper()
+		if err := st.InsertIllustrationRequest(ctx, IllustrationRequest{
+			ID: id, ContentID: "c1", OwnerSubject: "alice", AssignedAgent: "Content Writer",
+			Kind: KindContent, Status: IllustrationRequested, Brief: "b",
+		}); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	// --- Atomic claim: N concurrent claims, exactly one wins. ---
+	mk("claim")
+	const n = 8
+	var wg sync.WaitGroup
+	results := make([]bool, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = st.ClaimRequest(ctx, "claim")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	won := 0
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent claim %d: %v", i, errs[i])
+		}
+		if results[i] {
+			won++
+		}
+	}
+	if won != 1 {
+		t.Fatalf("concurrent double-claim: want exactly 1 winner, got %d", won)
+	}
+	// The row is now in_progress and cannot be re-claimed.
+	if claimed, err := st.ClaimRequest(ctx, "claim"); err != nil || claimed {
+		t.Fatalf("re-claim of in_progress row: claimed=%v err=%v, want false/nil", claimed, err)
+	}
+
+	// --- Retry up to the cap, then →failed. maxRetries=2. ---
+	mk("retry")
+	const maxRetries = 2
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if ok, err := st.ClaimRequest(ctx, "retry"); err != nil || !ok {
+			t.Fatalf("retry claim attempt %d: ok=%v err=%v", attempt, ok, err)
+		}
+		status, err := st.RequeueWithRetry(ctx, "retry", fmt.Sprintf("boom %d", attempt), maxRetries)
+		if err != nil {
+			t.Fatalf("requeue attempt %d: %v", attempt, err)
+		}
+		if status != IllustrationRequested {
+			t.Fatalf("requeue attempt %d: status=%q want requested", attempt, status)
+		}
+		got, err := st.GetIllustrationRequest(ctx, "retry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RetryCount != attempt {
+			t.Fatalf("retry attempt %d: retry_count=%d want %d", attempt, got.RetryCount, attempt)
+		}
+		if got.LastError != fmt.Sprintf("boom %d", attempt) {
+			t.Fatalf("retry attempt %d: last_error=%q", attempt, got.LastError)
+		}
+		if got.Status != IllustrationRequested {
+			t.Fatalf("retry attempt %d: row status=%q want requested", attempt, got.Status)
+		}
+	}
+	// One more failure with retry_count == maxRetries: cap → failed.
+	if ok, err := st.ClaimRequest(ctx, "retry"); err != nil || !ok {
+		t.Fatalf("cap claim: ok=%v err=%v", ok, err)
+	}
+	status, err := st.RequeueWithRetry(ctx, "retry", "final", maxRetries)
+	if err != nil {
+		t.Fatalf("cap requeue: %v", err)
+	}
+	if status != IllustrationFailed {
+		t.Fatalf("cap requeue: status=%q want failed", status)
+	}
+	failed, err := st.GetIllustrationRequest(ctx, "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != IllustrationFailed || failed.LastError != "final" || failed.RetryCount != maxRetries {
+		t.Fatalf("failed row: %+v", failed)
+	}
+	// A failed row is terminal: never re-claimed.
+	if claimed, err := st.ClaimRequest(ctx, "retry"); err != nil || claimed {
+		t.Fatalf("re-claim of failed row: claimed=%v err=%v, want false/nil", claimed, err)
+	}
+
+	// --- MarkDelivered is status-guarded in_progress → delivered. ---
+	mk("deliver")
+	// Still requested (not claimed): mark-delivered must not fire.
+	if ok, err := st.MarkDelivered(ctx, "deliver"); err != nil || ok {
+		t.Fatalf("mark-delivered of requested row: ok=%v err=%v, want false/nil", ok, err)
+	}
+	if ok, err := st.ClaimRequest(ctx, "deliver"); err != nil || !ok {
+		t.Fatalf("deliver claim: ok=%v err=%v", ok, err)
+	}
+	if ok, err := st.MarkDelivered(ctx, "deliver"); err != nil || !ok {
+		t.Fatalf("mark-delivered: ok=%v err=%v, want true/nil", ok, err)
+	}
+	// A delivered row is terminal: never re-claimed, and a second deliver is a no-op.
+	if claimed, err := st.ClaimRequest(ctx, "deliver"); err != nil || claimed {
+		t.Fatalf("re-claim of delivered row: claimed=%v err=%v, want false/nil", claimed, err)
+	}
+	if ok, err := st.MarkDelivered(ctx, "deliver"); err != nil || ok {
+		t.Fatalf("double mark-delivered: ok=%v err=%v, want false/nil", ok, err)
+	}
+
+	// --- RequeueWithRetry refuses a row not in_progress (guarded). ---
+	mk("guard")
+	if _, err := st.RequeueWithRetry(ctx, "guard", "x", 3); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("requeue of requested row: err=%v want ErrNotFound", err)
 	}
 }
 

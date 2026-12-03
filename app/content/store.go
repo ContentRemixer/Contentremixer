@@ -508,13 +508,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())`,
 // GetIllustrationRequest returns one row by id, or ErrNotFound.
 func (s *Store) GetIllustrationRequest(ctx context.Context, id string) (IllustrationRequest, error) {
 	return s.scanRequest(s.pool.QueryRow(ctx, `
-SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, created_at, updated_at
+SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, created_at, updated_at
   FROM booth.illustration_requests WHERE id = $1`, id))
 }
 
 // ListIllustrationRequests returns rows matching the filter, newest-first.
 func (s *Store) ListIllustrationRequests(ctx context.Context, f RequestFilter) ([]IllustrationRequest, error) {
-	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, created_at, updated_at
+	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, created_at, updated_at
   FROM booth.illustration_requests`
 	var conds []string
 	var args []any
@@ -563,8 +563,8 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	var r IllustrationRequest
 	var kind, status string
 	var anchor []byte
-	var threadID *string
-	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	var threadID, lastError *string
+	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IllustrationRequest{}, ErrNotFound
 		}
@@ -574,6 +574,9 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	r.Status = IllustrationStatus(status)
 	if threadID != nil {
 		r.ThreadID = *threadID
+	}
+	if lastError != nil {
+		r.LastError = *lastError
 	}
 	if anchor != nil {
 		var a Anchor
@@ -614,4 +617,67 @@ UPDATE booth.illustration_requests
 		return IllustrationRequest{}, fmt.Errorf("content: update illustration request: %w", err)
 	}
 	return s.GetIllustrationRequest(ctx, id)
+}
+
+// ClaimRequest atomically moves a row requested → in_progress and reports
+// whether THIS call won the claim (ISI-8133 S1 AC3). It is the fulfillment
+// consumer's double-dispatch guard: the status predicate in the UPDATE means
+// only the first of two concurrent claims (or two reconcile passes / two
+// operator replicas) touches a row, so the loop is correct WITHOUT leader
+// election. A row not in `requested` (already claimed, cancelled, delivered,
+// failed) matches 0 rows and returns claimed=false — never clobbered.
+//
+// Unlike UpdateIllustrationRequest this path is system-privileged (the operator
+// has no session), so it is unguarded-by-session but strictly status-guarded.
+func (s *Store) ClaimRequest(ctx context.Context, id string) (bool, error) {
+	ct, err := s.pool.Exec(ctx, `
+UPDATE booth.illustration_requests
+   SET status = 'in_progress', updated_at = now()
+ WHERE id = $1 AND status = 'requested'`, id)
+	if err != nil {
+		return false, fmt.Errorf("content: claim request: %w", err)
+	}
+	return ct.RowsAffected() == 1, nil
+}
+
+// RequeueWithRetry records a failed fulfillment on an in_progress row and
+// decides its next state in a SINGLE statement — no read-modify-write race
+// (ISI-8133 S1 AC4). If retry_count < maxRetries the row returns to `requested`
+// (retry_count++), to be re-claimed on a later tick; otherwise it moves to the
+// terminal `failed` status. Either way last_error is set. The resulting status
+// is returned so the consumer can log/meter retry exhaustion. The UPDATE is
+// guarded on status = 'in_progress', so a row that was cancelled or re-claimed
+// out from under the worker is left untouched and reported as ErrNotFound.
+func (s *Store) RequeueWithRetry(ctx context.Context, id, errMsg string, maxRetries int) (IllustrationStatus, error) {
+	var status string
+	err := s.pool.QueryRow(ctx, `
+UPDATE booth.illustration_requests
+   SET status      = CASE WHEN retry_count < $3 THEN 'requested' ELSE 'failed' END,
+       retry_count = CASE WHEN retry_count < $3 THEN retry_count + 1 ELSE retry_count END,
+       last_error  = $2,
+       updated_at  = now()
+ WHERE id = $1 AND status = 'in_progress'
+ RETURNING status`, id, errMsg, maxRetries).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("content: requeue with retry: %w", err)
+	}
+	return IllustrationStatus(status), nil
+}
+
+// MarkDelivered moves a row in_progress → delivered and reports whether the
+// transition fired (ISI-8133 S1 AC5). It is status-guarded so a row that was
+// cancelled or re-claimed since the worker started is NOT clobbered back to
+// delivered — delivered=false signals the caller the row moved on.
+func (s *Store) MarkDelivered(ctx context.Context, id string) (bool, error) {
+	ct, err := s.pool.Exec(ctx, `
+UPDATE booth.illustration_requests
+   SET status = 'delivered', updated_at = now()
+ WHERE id = $1 AND status = 'in_progress'`, id)
+	if err != nil {
+		return false, fmt.Errorf("content: mark delivered: %w", err)
+	}
+	return ct.RowsAffected() == 1, nil
 }

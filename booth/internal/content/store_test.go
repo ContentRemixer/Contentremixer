@@ -670,6 +670,68 @@ func TestGate_Revisions(t *testing.T) {
 	}
 }
 
+// TestGate_BodyLockedWhenApprovedOrPublished is the ISI-8211 check: once a
+// draft reaches a PR-handoff state (approved/published) its body LOCKS, so an
+// in-flight PR's content can't drift. The lock is enforced server-side on BOTH
+// body-changing paths — a direct PUT (UpdateContent) and a restore — regardless
+// of client, while status transitions and metadata patches stay allowed.
+func TestGate_BodyLockedWhenApprovedOrPublished(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	alice := devrel("alice")
+	c := mustCreate(t, s, alice, "Locked") // body "# Locked", rev 0
+
+	// Editable while draft: a body edit succeeds and captures a revision.
+	edited := "# Locked\n\nstill a draft"
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{BodyMD: &edited}); err != nil {
+		t.Fatalf("body edit on a draft must succeed: %v", err)
+	}
+
+	// Approve (binding a target in the same request so the PR-eligibility
+	// invariant is satisfied) — this leaves the editable states.
+	approved := appcontent.ContentApproved
+	repo, path := "Org/Content", "posts/locked.md"
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{
+		Status: &approved, TargetRepo: &repo, TargetPath: &path,
+	}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	// A body-changing PUT is now rejected…
+	drift := "# Locked\n\nPR content must not drift"
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{BodyMD: &drift}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("body edit on an approved draft: want ErrBadRequest, got %v", err)
+	}
+	// …and so is a restore (same write path, same lock).
+	if _, err := s.RestoreRevision(ctx, alice, c.ID, 0); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("restore on an approved draft: want ErrBadRequest, got %v", err)
+	}
+	// Admin is bound by the Q2 state gate too — it is not an authz question.
+	if _, err := s.RestoreRevision(ctx, admin("root"), c.ID, 0); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("admin restore on an approved draft: want ErrBadRequest, got %v", err)
+	}
+
+	// A status-only transition (approved→published) is NOT a body change and
+	// must still be allowed — only the body locks, not the lifecycle.
+	published := appcontent.ContentPublished
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{Status: &published}); err != nil {
+		t.Fatalf("status transition on a locked draft must still succeed: %v", err)
+	}
+	// Body stays locked in the terminal published state as well.
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{BodyMD: &drift}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("body edit on a published draft: want ErrBadRequest, got %v", err)
+	}
+	// Metadata-only patch (title) is not a body change, so it is still allowed.
+	if _, err := s.UpdateContent(ctx, alice, c.ID, UpdateContentRequest{Title: strPtr("Renamed")}); err != nil {
+		t.Fatalf("title patch on a locked draft must still succeed: %v", err)
+	}
+
+	// History is intact: the pre-lock body edit (rev 1) is still fetchable.
+	if r1, err := s.GetRevision(ctx, alice, c.ID, 1); err != nil || r1.BodyMD != edited {
+		t.Fatalf("pre-lock revision lost: %v %q", err, r1.BodyMD)
+	}
+}
+
 func TestGate_CommentsGateOnParentContent(t *testing.T) {
 	s, _, _ := newTestGate()
 	ctx := context.Background()

@@ -1068,6 +1068,7 @@ export function ContentDetailPage() {
                 revisions={revisions}
                 headRevisionNo={revisions.length > 0 ? revisions[0].revisionNo : null}
                 onRestored={(updated) => void onRevisionRestored(updated)}
+                editable={editable}
               />
             </TabsContent>
           </Tabs>

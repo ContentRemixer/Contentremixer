@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -70,6 +71,53 @@ func TestK8sRuntimeSpawnCreatesHardenedJob(t *testing.T) {
 	}
 	if !sawTokenRef {
 		t.Fatalf("GITHUB_TOKEN env not projected")
+	}
+}
+
+// A writable /tmp is the contract the media runtime image depends on
+// (readOnlyRootFilesystem + HOME=/tmp): without it Chromium/npm die on
+// `mkdtemp: EROFS` before the graphic skill runs (ISI-8154). Assert Spawn
+// mounts a bounded emptyDir at /tmp.
+func TestK8sRuntimeSpawnMountsWritableTmp(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	rt := &K8sRuntime{Client: cl, Namespace: "contentremixer"}
+	name, err := rt.Spawn(context.Background(), testActor())
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var job batchv1.Job
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "contentremixer", Name: name}, &job); err != nil {
+		t.Fatalf("job not created: %v", err)
+	}
+	pod := job.Spec.Template.Spec
+
+	var vol *corev1.Volume
+	for i := range pod.Volumes {
+		if pod.Volumes[i].Name == scratchVolumeName {
+			vol = &pod.Volumes[i]
+		}
+	}
+	if vol == nil {
+		t.Fatalf("no %q volume on pod", scratchVolumeName)
+	}
+	if vol.EmptyDir == nil {
+		t.Fatalf("%q volume must be an emptyDir", scratchVolumeName)
+	}
+	if vol.EmptyDir.SizeLimit == nil || vol.EmptyDir.SizeLimit.IsZero() {
+		t.Fatalf("%q emptyDir must be size-bounded", scratchVolumeName)
+	}
+
+	var mounted bool
+	for _, m := range pod.Containers[0].VolumeMounts {
+		if m.Name == scratchVolumeName {
+			if m.MountPath != scratchMountPath {
+				t.Fatalf("%q mount path = %q, want %q", scratchVolumeName, m.MountPath, scratchMountPath)
+			}
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatalf("%q not mounted into the actor container", scratchVolumeName)
 	}
 }
 

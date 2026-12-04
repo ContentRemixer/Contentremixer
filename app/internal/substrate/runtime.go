@@ -9,6 +9,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -143,6 +144,21 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 						Image:           a.Image,
 						Env:             env,
 						SecurityContext: hardenedContainerSecurity(),
+						VolumeMounts:    []corev1.VolumeMount{{Name: scratchVolumeName, MountPath: scratchMountPath}},
+					}},
+					// The media runtime image hardens with readOnlyRootFilesystem
+					// (hardenedContainerSecurity) and bakes HOME=/tmp, so Chromium
+					// (Playwright) and npm die on `mkdtemp: EROFS` before the skill
+					// runs unless /tmp is writable. Mirror the mediajob launcher
+					// (app/internal/mediajob/launcher.go): mount a bounded writable
+					// emptyDir at /tmp. FSGroup (hardenedPodSecurity) makes it
+					// group-writable to the non-root actor uid; content actors just
+					// ignore the harmless scratch.
+					Volumes: []corev1.Volume{{
+						Name: scratchVolumeName,
+						VolumeSource: corev1.VolumeSource{
+							EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: scratchSizeLimit()},
+						},
 					}},
 				},
 			},
@@ -197,6 +213,25 @@ func (r *K8sRuntime) Teardown(ctx context.Context, a *Actor) error {
 		return fmt.Errorf("substrate: delete job %s: %w", a.JobName, err)
 	}
 	return nil
+}
+
+// scratchVolumeName / scratchMountPath name the writable emptyDir mounted at
+// /tmp for every actor pod (ISI-8154). The media runtime bakes HOME=/tmp and
+// runs with readOnlyRootFilesystem, so without it Chromium/npm fail on
+// `mkdtemp: EROFS` before the skill executes.
+const (
+	scratchVolumeName = "scratch"
+	scratchMountPath  = "/tmp"
+)
+
+// scratchSizeLimit bounds the /tmp emptyDir so a runaway actor cannot exhaust
+// node ephemeral storage. 1Gi is ample for Chromium scratch + a single
+// rasterized asset (the graphic skill caps its data-URL payload at 256 KiB);
+// the heavier demo-recorder/video-designer paths run under the mediajob
+// launcher, not here.
+func scratchSizeLimit() *resource.Quantity {
+	q := resource.MustParse("1Gi")
+	return &q
 }
 
 // jobNameFor derives a DNS-1123 Job name from an actor id. Deterministic so a

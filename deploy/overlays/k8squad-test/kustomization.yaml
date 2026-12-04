@@ -424,7 +424,22 @@ images:
     # operator rebuild exists or is needed for this sha and the lockstep rule
     # above does not apply. This pin makes `kubectl apply -k` match live; without
     # it a future apply would revert booth to the pre-fix cd51fc0 build.
-    newTag: sha-3110f76b8ca6
+    #
+    # ISI-8171 (2026-12-04, release deploy): bumped 3110f76b8ca6 -> c19a0a9af090
+    # (newest published booth image; the operator below is ALSO c19a0a9af090, so
+    # booth and operator are now in lockstep on the same main sha). 3110f76 (PR
+    # #167) was ~16 booth/app commits stale — this pin finally ships the merged
+    # UI that never reached the cluster: ISI-8128 reader 2nd-selection anchor fix
+    # (PR #173), recycle multi-format dedup UI (#172), the C1/C3 delivery-route +
+    # route-admin UX, pipeline-runs view, ContentStyle Admin, and the full
+    # review-request fulfillment data/consumer landed since. #184/ISI-8160 (main
+    # HEAD 9e427e52) touched neither booth/** nor app/**, so no newer booth image
+    # exists and c19a0a9 == current-main booth. booth-image-publish.yml run for
+    # c19a0a9af090 completed success; image digest
+    # sha256:d76d3575e47fa694fa999f03764e99a061b345a45f6ec43c7afbeee9e331e9df
+    # (verified present + signed in GHCR). Applied operator-only / booth-only to
+    # avoid clobbering the litellm kustomize cm-hash (ISI-8160 footgun).
+    newTag: sha-c19a0a9af090
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

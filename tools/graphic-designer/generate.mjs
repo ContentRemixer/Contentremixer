@@ -44,21 +44,47 @@ export function resolveConfig(env = process.env) {
 
 const require = createRequire(import.meta.url);
 
+// RENDER_MAX_WIDTH bounds the rasterized pixel width (ISI-8177). The card SVG is
+// authored on the 1200x630 OG canvas (CARD), but the PNG byte-size scales with
+// the pixel AREA — a full-canvas render of a rich brief produced a ~246 KB PNG
+// → ~328 KB base64, over the inline data-URL cap, so the actor failed closed and
+// the design row never delivered. Rendering the SAME vector card down to an
+// 800px-wide raster (≈44% of the pixels, aspect-ratio preserved) keeps the PNG
+// comfortably under the cap while staying crisp and legible inline in the review
+// thread — the card is a scalable SVG, so there is no quality cliff. This is the
+// recommended "downscale the card" fix (option 1); MAX_DATA_URL_BYTES also gains
+// a safety margin (publish.mjs) so an unusually dense brief still fails closed
+// rather than silently truncating.
+export const RENDER_MAX_WIDTH = 800;
+
+// renderSize scales {width,height} down so the width never exceeds
+// RENDER_MAX_WIDTH, preserving aspect ratio. A card already at/under the bound
+// renders 1:1. Deterministic (pure integer math) so the rasterized PNG stays
+// byte-stable for a given brief.
+export function renderSize({ width, height }, maxWidth = RENDER_MAX_WIDTH) {
+  const scale = Math.min(1, maxWidth / width);
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
 // rasterizeSvg renders a standalone SVG to a PNG Buffer via the baked Chromium
-// (Playwright). The SVG is embedded in a zero-margin HTML page sized to the
-// card so the screenshot is pixel-exact. --no-sandbox mirrors the smoke probe:
-// the Job runs as non-root pwuser under a hardened securityContext.
+// (Playwright). The SVG is embedded in a zero-margin HTML page and CSS-sized to
+// the bounded render dimensions (renderSize); the card's viewBox scales the
+// vector art to fit, so the screenshot is pixel-exact at the reduced size.
+// --no-sandbox mirrors the smoke probe: the Job runs as non-root pwuser under a
+// hardened securityContext.
 export async function rasterizeSvg(svg, { width, height }) {
+  const { width: rw, height: rh } = renderSize({ width, height });
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width, height } });
+    const context = await browser.newContext({ viewport: { width: rw, height: rh } });
     const page = await context.newPage();
     const html = `<!doctype html><html><head><meta charset="utf-8">
-      <style>html,body{margin:0;padding:0;background:transparent}</style></head>
+      <style>html,body{margin:0;padding:0;background:transparent}
+      svg{display:block;width:${rw}px;height:${rh}px}</style></head>
       <body>${svg}</body></html>`;
     await page.setContent(html, { waitUntil: "networkidle" });
-    const buf = await page.screenshot({ type: "png", clip: { x: 0, y: 0, width, height } });
+    const buf = await page.screenshot({ type: "png", clip: { x: 0, y: 0, width: rw, height: rh } });
     return buf;
   } finally {
     await browser.close();

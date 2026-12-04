@@ -21,9 +21,10 @@
 // unset or `data`). A data URL is maximally durable (self-contained, never
 // 404s), needs ZERO new infra / repo / credential, and renders inline in the
 // review thread with no session — the one host that satisfies the no-repo
-// primary path fail-closed. The generated card is small (a few KB), so the
-// base64 payload is modest; MAX_DATA_URL_BYTES caps it so a runaway asset fails
-// closed rather than bloating the thread/row.
+// primary path fail-closed. The card is rasterized at a bounded resolution
+// (generate.mjs RENDER_MAX_WIDTH, ISI-8177) so the base64 payload stays modest;
+// MAX_DATA_URL_BYTES is the backstop cap so a runaway asset fails closed rather
+// than bloating the thread/row.
 //
 // An optional `ASSET_SINK=git` commits the PNG to a PUBLIC repo via the GitHub
 // Contents API (needs `ASSET_REPO`, `GITHUB_TOKEN`, optional `ASSET_BRANCH`) and
@@ -32,9 +33,16 @@
 // and the caller exits non-zero WITHOUT reporting, so `MediaFulfiller` sees
 // `ErrNoAsset` and the design row stays parked — never a bogus URL.
 
-// 256 KiB cap on the base64 data URL. A walking-skeleton card is well under
-// this; exceeding it signals a bug (e.g. a huge rasterization) → fail closed.
-export const MAX_DATA_URL_BYTES = 256 * 1024;
+// 512 KiB cap on the base64 data URL (ISI-8177). The primary bound on asset
+// size is the render-resolution cap in generate.mjs (RENDER_MAX_WIDTH), which
+// keeps a typical card's base64 payload well under this. This cap is the
+// backstop safety margin: the original 256 KiB was tuned to a sparse
+// walking-skeleton card and a rich real brief (246 KB PNG → 328 KB base64)
+// tripped it, failing the whole fulfillment closed. 512 KiB leaves headroom for
+// an unusually dense brief while still fail-closing a genuinely runaway
+// rasterization rather than bloating the review thread / illustration_requests
+// row with a multi-megabyte blob.
+export const MAX_DATA_URL_BYTES = 512 * 1024;
 
 // pngToDataUrl encodes PNG bytes as an inline data URL. Throws when the buffer
 // is empty (nothing was rendered) or the encoded URL would exceed the cap —

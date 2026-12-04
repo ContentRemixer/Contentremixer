@@ -43,8 +43,10 @@ impossible on the primary path.
 **Default sink = inline `data:image/png;base64,…` URL** (`ASSET_SINK` unset or
 `data`): maximally durable (self-contained, never 404s), zero new infra / repo /
 credential, and renders inline in the review thread with **no session** — the one
-host that satisfies the no-repo primary path fail-closed. `MAX_DATA_URL_BYTES`
-(256 KiB) caps the payload so a runaway asset fails closed.
+host that satisfies the no-repo primary path fail-closed. The card is rasterized
+at a bounded resolution (`RENDER_MAX_WIDTH` = 800px, ISI-8177) so a rich brief's
+PNG stays well under the inline cap; `MAX_DATA_URL_BYTES` (512 KiB) is the
+backstop so a genuinely runaway asset still fails closed.
 
 **Optional `ASSET_SINK=git`** commits the PNG to a **public** repo via the GitHub
 Contents API (`ASSET_REPO`, `GITHUB_TOKEN`, `ASSET_BRANCH`) and reports the raw

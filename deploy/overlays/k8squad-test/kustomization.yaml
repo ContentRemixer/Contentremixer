@@ -24,6 +24,14 @@ resources:
   - postgres-exporter/deployment.yaml
   - postgres-exporter/service.yaml
   - postgres-exporter/networkpolicy.yaml
+  # ISI-8174 (follow-up to ISI-8171): DevOps stopgap GC for terminal
+  # runs.ksquad.io. ksquad.io is the k8squad product's CRD (NOT ours); the
+  # durable TTL/GC fix belongs in the k8squad operator (ISI-8174 Option 1,
+  # escalated). Until it lands, this hourly CronJob prunes TERMINAL runs older
+  # than 24h on the shared cluster so they cannot re-accumulate to the
+  # etcd-overloading volume that caused the ISI-8171 outage. Self-contained in
+  # its own ksquad-run-gc namespace; touches ONLY terminal runs.ksquad.io.
+  - ksquad-run-gc
 
 # The Collector config is mounted from a generated ConfigMap built from the SAME
 # file CI validates (hack/validate-collector-config.sh), so config and validation

@@ -1,0 +1,26 @@
+# ISI-8174 (follow-up to ISI-8171): DevOps stopgap garbage-collector for
+# terminal `runs.ksquad.io` on the SHARED k8squad-test cluster.
+#
+# BOUNDARY: `ksquad.io` is the k8squad product's CRD, NOT ContentRemixer's.
+# ISI-8171's 20h+ control-plane outage was caused by 3712 orphaned terminal
+# `runs.ksquad.io` (~24 MB) accumulating in the k8squad team namespaces; the
+# repeated full-range etcd LIST of them (6.6s) blocked etcd's apply loop past
+# the 5s lease-renewal deadline, so kube-controller-manager, kube-scheduler,
+# kgateway, cilium, and memkeys all crash-looped on "leader election lost".
+#
+# The DURABLE fix (Option 1) belongs with k8squad — a `ttlSecondsAfterFinished`
+# style reaper in the k8squad operator (tracked on ISI-8174, escalated to the
+# board/chain-of-command since no agent owns the k8squad product). THIS is the
+# Option-2 stopgap: a CronJob that prunes TERMINAL runs older than N hours on a
+# schedule until the k8squad-side fix lands. It lives in the ContentRemixer
+# k8squad-test overlay (cluster-specific hygiene), isolated in its own
+# namespace, and touches ONLY terminal `runs.ksquad.io` — never any
+# ContentRemixer resource and never a non-terminal run.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ksquad-run-gc
+  labels:
+    app.kubernetes.io/name: ksquad-run-gc
+    app.kubernetes.io/part-of: cluster-hygiene
+    app.kubernetes.io/managed-by: contentremixer-overlay

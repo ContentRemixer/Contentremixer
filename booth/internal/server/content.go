@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/content"
@@ -28,6 +29,10 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	mux.Handle("PUT /v1/content/{id}", s.protect(s.updateContent))
 	mux.Handle("DELETE /v1/content/{id}", s.protect(s.deleteContent))
 	mux.Handle("POST /v1/content/{id}/findings/waive", s.protect(s.waiveFinding))
+	// ISI-8179 S1: Google-Docs-style revision history for a draft.
+	mux.Handle("GET /v1/content/{id}/revisions", s.protect(s.listRevisions))
+	mux.Handle("GET /v1/content/{id}/revisions/{revId}", s.protect(s.getRevision))
+	mux.Handle("POST /v1/content/{id}/revisions/{revId}/restore", s.protect(s.restoreRevision))
 	mux.Handle("GET /v1/content/{id}/comments", s.protect(s.listComments))
 	mux.Handle("POST /v1/content/{id}/comments", s.protect(s.createComment))
 	mux.Handle("POST /v1/content/{id}/comments/{commentId}/resolve", s.protect(s.resolveComment))
@@ -153,6 +158,65 @@ func (s *Server) waiveFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// listRevisions returns a draft's revision history (metadata only, newest-first).
+func (s *Server) listRevisions(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	out, err := s.content.ListRevisions(r.Context(), sess, r.PathValue("id"))
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	if out == nil {
+		out = []appcontent.Revision{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getRevision returns one snapshot (with its body) by revision number.
+func (s *Server) getRevision(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	revNo, err := strconv.Atoi(r.PathValue("revId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "revision id must be an integer")
+		return
+	}
+	out, err := s.content.GetRevision(r.Context(), sess, r.PathValue("id"), revNo)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// restoreRevision non-destructively restores a snapshot as a new head revision
+// and returns the updated draft.
+func (s *Server) restoreRevision(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	revNo, err := strconv.Atoi(r.PathValue("revId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "revision id must be an integer")
+		return
+	}
+	out, err := s.content.RestoreRevision(r.Context(), sess, r.PathValue("id"), revNo)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) deleteContent(w http.ResponseWriter, r *http.Request) {

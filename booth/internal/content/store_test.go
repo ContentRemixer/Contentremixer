@@ -15,13 +15,14 @@ import (
 // fakeRepo is an in-memory Repository so the §6.3 gate is testable without
 // Postgres. It performs NO authorization — persistence only.
 type fakeRepo struct {
-	fail     bool // every method errors when set (drives the gate's error paths)
-	contents map[string]appcontent.Content
-	comments map[string]appcontent.Comment
-	threads  map[string]appcontent.ReviewThread
-	messages map[string][]appcontent.ReviewMessage
-	requests map[string]appcontent.IllustrationRequest
-	runs     []appcontent.RunRecord
+	fail      bool // every method errors when set (drives the gate's error paths)
+	contents  map[string]appcontent.Content
+	comments  map[string]appcontent.Comment
+	threads   map[string]appcontent.ReviewThread
+	messages  map[string][]appcontent.ReviewMessage
+	requests  map[string]appcontent.IllustrationRequest
+	revisions map[string][]appcontent.Revision // ISI-8179: per-content history
+	runs      []appcontent.RunRecord
 
 	// beforeUpdate, when set, runs at the top of UpdateContent to simulate a
 	// concurrent writer landing between a caller's read and its CAS write.
@@ -30,12 +31,32 @@ type fakeRepo struct {
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		contents: map[string]appcontent.Content{},
-		comments: map[string]appcontent.Comment{},
-		threads:  map[string]appcontent.ReviewThread{},
-		messages: map[string][]appcontent.ReviewMessage{},
-		requests: map[string]appcontent.IllustrationRequest{},
+		contents:  map[string]appcontent.Content{},
+		comments:  map[string]appcontent.Comment{},
+		threads:   map[string]appcontent.ReviewThread{},
+		messages:  map[string][]appcontent.ReviewMessage{},
+		requests:  map[string]appcontent.IllustrationRequest{},
+		revisions: map[string][]appcontent.Revision{},
 	}
+}
+
+// addRevision mirrors the store's captureRevision: append the next revision_no
+// (0 if none yet) with the given body/author, linking the prior head.
+func (f *fakeRepo) addRevision(contentID, body, author, role, summary string) {
+	hist := f.revisions[contentID]
+	rev := appcontent.Revision{
+		ID:            fmt.Sprintf("%s-rev%d", contentID, len(hist)),
+		ContentID:     contentID,
+		RevisionNo:    len(hist),
+		AuthorSubject: author,
+		AuthorRole:    role,
+		BodyMD:        body,
+		Summary:       summary,
+	}
+	if len(hist) > 0 {
+		rev.ParentRevisionID = hist[len(hist)-1].ID
+	}
+	f.revisions[contentID] = append(hist, rev)
 }
 
 func (f *fakeRepo) InsertContent(_ context.Context, c appcontent.Content) error {
@@ -43,6 +64,7 @@ func (f *fakeRepo) InsertContent(_ context.Context, c appcontent.Content) error 
 		return errRepo
 	}
 	f.contents[c.ID] = c
+	f.addRevision(c.ID, c.BodyMD, c.OwnerSubject, "", "baseline") // baseline rev 0
 	return nil
 }
 
@@ -97,6 +119,7 @@ func (f *fakeRepo) UpdateContent(_ context.Context, id string, patch appcontent.
 	if patch.ExpectUpdatedAt != nil && !c.UpdatedAt.Equal(*patch.ExpectUpdatedAt) {
 		return appcontent.Content{}, appcontent.ErrConflict
 	}
+	oldBody := c.BodyMD
 	if patch.Title != nil {
 		c.Title = *patch.Title
 	}
@@ -119,7 +142,45 @@ func (f *fakeRepo) UpdateContent(_ context.Context, id string, patch appcontent.
 		c.PRURL = *patch.PRURL
 	}
 	f.contents[id] = c
+	// Capture a revision only on a real body change (ISI-8179 S1), seeding a
+	// baseline first for any content that has none yet.
+	if patch.BodyMD != nil && *patch.BodyMD != oldBody {
+		if len(f.revisions[id]) == 0 {
+			f.addRevision(id, oldBody, c.OwnerSubject, "", "baseline")
+		}
+		summary := ""
+		if patch.Summary != nil {
+			summary = *patch.Summary
+		}
+		f.addRevision(id, *patch.BodyMD, patch.Author, patch.AuthorRole, summary)
+	}
 	return c, nil
+}
+
+func (f *fakeRepo) ListRevisions(_ context.Context, contentID string) ([]appcontent.Revision, error) {
+	if f.fail {
+		return nil, errRepo
+	}
+	hist := f.revisions[contentID]
+	out := make([]appcontent.Revision, 0, len(hist))
+	for i := len(hist) - 1; i >= 0; i-- { // newest-first, metadata only
+		r := hist[i]
+		r.BodyMD = ""
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) GetRevision(_ context.Context, contentID string, revisionNo int) (appcontent.Revision, error) {
+	if f.fail {
+		return appcontent.Revision{}, errRepo
+	}
+	for _, r := range f.revisions[contentID] {
+		if r.RevisionNo == revisionNo {
+			return r, nil
+		}
+	}
+	return appcontent.Revision{}, appcontent.ErrNotFound
 }
 
 func (f *fakeRepo) DeleteContent(_ context.Context, id string) error {
@@ -462,6 +523,76 @@ func TestGate_ContentUpdateDelete(t *testing.T) {
 	}
 	if err := s.DeleteContent(ctx, devrel("alice"), mine.ID); err != nil {
 		t.Fatalf("owner delete: %v", err)
+	}
+}
+
+// TestGate_Revisions covers the ISI-8179 S1 gate: history rides the parent
+// document's §6.3 tenancy, a body edit captures exactly one new revision, a
+// no-op save captures none, and a restore produces a new head equal to the
+// restored snapshot while leaving prior history intact.
+func TestGate_Revisions(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	c := mustCreate(t, s, devrel("alice"), "Draft") // BodyMD "# Draft", baseline rev 0
+
+	// §6.3: a stranger can neither list, read, nor restore history.
+	if _, err := s.ListRevisions(ctx, devrel("bob"), c.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger ListRevisions: want ErrForbidden, got %v", err)
+	}
+	if _, err := s.GetRevision(ctx, devrel("bob"), c.ID, 0); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger GetRevision: want ErrForbidden, got %v", err)
+	}
+	if _, err := s.RestoreRevision(ctx, devrel("bob"), c.ID, 0); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger RestoreRevision: want ErrForbidden, got %v", err)
+	}
+
+	// Baseline present at create.
+	revs, err := s.ListRevisions(ctx, devrel("alice"), c.ID)
+	if err != nil || len(revs) != 1 || revs[0].RevisionNo != 0 {
+		t.Fatalf("baseline revisions: %v %+v", err, revs)
+	}
+
+	// A no-op save (title only, body unchanged) captures no revision.
+	if _, err := s.UpdateContent(ctx, devrel("alice"), c.ID, UpdateContentRequest{Title: strPtr("Renamed")}); err != nil {
+		t.Fatalf("title-only update: %v", err)
+	}
+	if revs, _ := s.ListRevisions(ctx, devrel("alice"), c.ID); len(revs) != 1 {
+		t.Fatalf("no-op save must not capture a revision, got %d", len(revs))
+	}
+
+	// A body edit captures exactly one new revision, attributed to the editor.
+	edited := "# Draft\n\nnow with a body"
+	if _, err := s.UpdateContent(ctx, devrel("alice"), c.ID, UpdateContentRequest{BodyMD: &edited}); err != nil {
+		t.Fatalf("body update: %v", err)
+	}
+	revs, _ = s.ListRevisions(ctx, devrel("alice"), c.ID)
+	if len(revs) != 2 || revs[0].RevisionNo != 1 { // newest-first
+		t.Fatalf("one edit -> head rev 1: got %+v", revs)
+	}
+	if revs[0].AuthorSubject != "alice" || revs[0].AuthorRole != string(auth.RoleDevRel) {
+		t.Fatalf("revision not attributed to editor: %+v", revs[0])
+	}
+
+	// Non-destructive restore of rev 0 produces a new head equal to that body,
+	// without losing the intermediate revision.
+	restored, err := s.RestoreRevision(ctx, devrel("alice"), c.ID, 0)
+	if err != nil {
+		t.Fatalf("restore rev 0: %v", err)
+	}
+	if restored.BodyMD != "# Draft" {
+		t.Fatalf("restore did not reinstate rev 0 body: %q", restored.BodyMD)
+	}
+	revs, _ = s.ListRevisions(ctx, devrel("alice"), c.ID)
+	if len(revs) != 3 || revs[0].RevisionNo != 2 {
+		t.Fatalf("restore must add a head revision: got %+v", revs)
+	}
+	head, err := s.GetRevision(ctx, devrel("alice"), c.ID, 2)
+	if err != nil || head.BodyMD != "# Draft" {
+		t.Fatalf("head snapshot body: %v %q", err, head.BodyMD)
+	}
+	// Prior history intact: rev 1 (the intermediate edit) still fetchable.
+	if r1, err := s.GetRevision(ctx, devrel("alice"), c.ID, 1); err != nil || r1.BodyMD != edited {
+		t.Fatalf("intermediate revision lost: %v %q", err, r1.BodyMD)
 	}
 }
 

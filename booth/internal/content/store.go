@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/booth/auth"
@@ -139,6 +140,11 @@ type UpdateContentRequest struct {
 	Status     *appcontent.ContentStatus `json:"status"`
 	TargetRepo *string                   `json:"targetRepo"`
 	TargetPath *string                   `json:"targetPath"`
+	// ExpectUpdatedAt, when non-nil, turns the write into an optimistic-lock CAS
+	// on updated_at (ISI-8181 S3): the interactive editor sends the updatedAt it
+	// read so a second saver whose row moved under it gets ErrConflict (HTTP 409)
+	// and a reload prompt, rather than silently clobbering the first save.
+	ExpectUpdatedAt *time.Time `json:"expectUpdatedAt"`
 }
 
 // WaiveFindingRequest is the POST /v1/content/{id}/findings/waive payload (C4,
@@ -304,6 +310,10 @@ func (s *Store) UpdateContent(ctx context.Context, sess auth.Session, id string,
 		Status:     req.Status,
 		TargetRepo: req.TargetRepo,
 		TargetPath: req.TargetPath,
+		// Opt into the DB-layer optimistic-lock CAS when the caller sent the
+		// updated_at it read (ISI-8181 S3): a concurrent edit makes this
+		// ErrConflict instead of a silent last-writer-wins overwrite.
+		ExpectUpdatedAt: req.ExpectUpdatedAt,
 		// Attribute the revision captured when the body changes (ISI-8179 S1).
 		Author:     sess.Subject,
 		AuthorRole: string(sess.Role),

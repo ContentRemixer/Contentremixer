@@ -32,6 +32,14 @@ resources:
   # etcd-overloading volume that caused the ISI-8171 outage. Self-contained in
   # its own ksquad-run-gc namespace; touches ONLY terminal runs.ksquad.io.
   - ksquad-run-gc
+  # ISI-8201 (GitOps-persist ISI-8148): the substrate control plane that the
+  # operator's media dispatcher (SUBSTRATE_ENDPOINT above) spawns design-kind
+  # actors through. Kept out of deploy/base's default apply on purpose (the
+  # :PLACEHOLDER image would CrashLoop a generic apply) — this overlay opts in
+  # and pins the real digest under `images:` below. The base bundles the
+  # Deployment + Service + SA + a NetworkPolicy + the kgateway Gateway/HTTPRoute;
+  # the NetworkPolicy is deleted again in `patches:` below (see note there).
+  - ../../base/substrate
 
 # The Collector config is mounted from a generated ConfigMap built from the SAME
 # file CI validates (hack/validate-collector-config.sh), so config and validation
@@ -145,6 +153,26 @@ patches:
           # EMBED_DIM in its base manifest; the operator gets it here.
           - name: EMBED_DIM
             value: "1024"
+          # ISI-8201 (GitOps-persist ISI-8148): flip the ISI-7397
+          # SubstrateStrategy from park to dispatch for design-kind fulfillment.
+          # cmd/main.go wires the media dispatcher only when BOTH of these are
+          # non-empty (otherwise design requests silently re-park). These were
+          # applied imperatively (`kubectl set env`) during the ISI-8171 recovery
+          # to avoid clobbering kustomize hashes; persisting them here makes
+          # `kubectl apply -k` reproduce the verified-live state instead of
+          # reverting it.
+          #   - SUBSTRATE_ENDPOINT: the control-plane ClusterIP front door
+          #     (base/substrate Service, wired into resources below). Using the
+          #     Service DNS directly, NOT the kgateway Gateway — the agentgateway
+          #     front-door path is still in flight (ISI-8173/ISI-8176); the
+          #     operator->CP hop is in-cluster and needs no L7 edge.
+          #   - MEDIA_ACTOR_IMAGE: the ISI-8177 cap-fixed Graphic Designer image
+          #     (800px RENDER_MAX_WIDTH + 512KiB data-URL cap). Digest-pinned so
+          #     the dispatched actor Job is immutable.
+          - name: SUBSTRATE_ENDPOINT
+            value: "http://substrate-control-plane.contentremixer.svc.cluster.local:8080"
+          - name: MEDIA_ACTOR_IMAGE
+            value: "ghcr.io/contentremixer/media-actor@sha256:64267dd28bd5105885356659a5d58cf98c15eb5ca041c8c387e2be94e317b7d8"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
@@ -349,6 +377,30 @@ patches:
         value:
           name: BOOTH_SCRAPER_IMAGE
           value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+
+  # ISI-8201: DROP the substrate-control-plane NetworkPolicy that ships in
+  # base/substrate/substrate.yaml. That NP flips the CP pod to default-deny
+  # ingress and admits :8080 only from pods in the contentremixer namespace.
+  # kubelet readiness/liveness probes originate from the NODE (host IP), not an
+  # in-namespace pod, so under some CNIs the default-deny would BLOCK the probes
+  # and the kubelet would kill the pod — exactly the risk flagged on the ISI-8151
+  # rollout note. The NP was deliberately NOT applied on live (actor->CP /result
+  # callback works in-namespace without it), so persisting it would make
+  # `apply -k` DIVERGE from verified-live rather than reproduce it. This repo is
+  # public, so the node-CIDR `ipBlock` that would let the NP admit kubelet probes
+  # cannot be committed here. Re-enable this hardening as a follow-up once a
+  # node-CIDR ipBlock is wired out-of-band (or the CNI is confirmed to exempt
+  # host->pod probe traffic). $patch: delete removes the base resource entirely.
+  - target:
+      kind: NetworkPolicy
+      name: substrate-control-plane
+    patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: substrate-control-plane
+        namespace: contentremixer
   # ISI-7392: the ISI-7340 TEMP node pin is LIFTED. The pin existed because the
   # booth image had to be injected into a single worker's containerd (private
   # package + no in-cluster pull creds). ISI-7392 verified nodes DO reach
@@ -574,3 +626,13 @@ images:
     # the sha-c19a0a9af090 tag (build+push precedes cosign); verified present
     # in GHCR before apply.
     newTag: sha-c19a0a9af090
+  # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
+  # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
+  # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor
+  # callback) plus the ISI-8154 writable /tmp scratch, and is the digest verified
+  # live during the ISI-8148 design-kind rollout. Applied imperatively
+  # (`kubectl set image`) during the ISI-8171 recovery; persisting it here makes
+  # `kubectl apply -k` keep the control plane on this build instead of reverting
+  # to the CrashLooping :PLACEHOLDER.
+  - name: ghcr.io/contentremixer/substrate-control-plane
+    newTag: sha-f7a0fea30102

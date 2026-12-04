@@ -116,6 +116,20 @@ psql "$ADMIN_DSN" -v ON_ERROR_STOP=1 <<SQL
 SQL
 kubectl -n contentremixer create secret generic postgres-exporter-credentials \
   --from-literal=DSN="postgres://cr_exporter:${EXPPASS}@pgvector.contentremixer.svc:5432/contentremixer?sslmode=disable"
+
+# substrate control plane (ISI-7507 / ISI-8151, wired into the k8squad-test
+# overlay by ISI-8201 for design-kind media fulfillment). Two Secrets:
+#   - substrate-store:  the control plane's durable store DSN (reuse the live
+#     pgvector). See secrets/substrate-store.example.yaml.
+#   - substrate-result: the shared bearer the media-actor /result callback must
+#     present; the control plane also projects it into actor Jobs. Empty/unset
+#     fail-closes the /result endpoint (design re-parks with ErrNoAsset). See
+#     secrets/substrate-result.example.yaml.
+SUBPASS="$(openssl rand -hex 24)"
+kubectl -n contentremixer create secret generic substrate-store \
+  --from-literal=dsn="postgres://cr_substrate:${SUBPASS}@pgvector.contentremixer.svc:5432/contentremixer?sslmode=disable"
+kubectl -n contentremixer create secret generic substrate-result \
+  --from-literal=token="$(openssl rand -hex 32)"
 ```
 
 ## Postgres + pgvector store (P2-deploy, ISI-7148)

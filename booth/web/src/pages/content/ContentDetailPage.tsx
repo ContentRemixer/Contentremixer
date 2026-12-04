@@ -41,6 +41,7 @@ import { contentApi } from "./api";
 import { renderMarkdown, offsetFromPoint } from "./markdown";
 import type { Highlight } from "./markdown";
 import { CommentsRail } from "./CommentsRail";
+import { HistoryRail } from "./HistoryRail";
 import { ReviewThreadList } from "./ReviewThreadList";
 import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
@@ -53,6 +54,7 @@ import type {
   ContentStatus,
   IllustrationRequest,
   IllustrationStatus,
+  Revision,
   ReviewThread,
 } from "./types";
 import { timeAgo } from "./time";
@@ -93,6 +95,9 @@ export function ContentDetailPage() {
   const [comments, setComments] = useState<Comment[]>([]);
   const [reviews, setReviews] = useState<ReviewThread[]>([]);
   const [illustrations, setIllustrations] = useState<IllustrationRequest[]>([]);
+  // Revision history (ISI-8182 S4): metadata-only list, newest-first. Bodies
+  // and diffs are fetched lazily by the History rail when a revision is opened.
+  const [revisions, setRevisions] = useState<Revision[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -148,14 +153,16 @@ export function ContentDetailPage() {
       setTargetPath(doc.targetPath ?? "");
       // Collaboration data is best-effort; a failure here shouldn't blank the
       // reader. Each list defaults to [] on error.
-      const [cs, rs, ir] = await Promise.all([
+      const [cs, rs, ir, rv] = await Promise.all([
         contentApi.listComments(id).catch(() => [] as Comment[]),
         contentApi.listReviews(id).catch(() => [] as ReviewThread[]),
         contentApi.listIllustrationRequests(id).catch(() => [] as IllustrationRequest[]),
+        contentApi.listRevisions(id).catch(() => [] as Revision[]),
       ]);
       setComments(cs);
       setReviews(rs);
       setIllustrations(ir);
+      setRevisions(rv);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setLoadError("not-found");
@@ -487,6 +494,10 @@ export function ContentDetailPage() {
       // pick up their shifted offsets and any new stale flags.
       const cs = await contentApi.listComments(id).catch(() => comments);
       setComments(cs);
+      // The save captured a new head revision (ISI-8179) — refresh the list so
+      // the History tab shows it without a full page reload.
+      const rv = await contentApi.listRevisions(id).catch(() => revisions);
+      setRevisions(rv);
       setEditing(false);
       toast({ tone: "success", title: "Draft saved" });
     } catch (err) {
@@ -557,6 +568,21 @@ export function ContentDetailPage() {
     } finally {
       setPublishBusy(false);
     }
+  }
+
+  // Restore (ISI-8182 S4): the History rail already wrote the snapshot back as a
+  // new head and hands us the updated draft. Reflect the restored body in the
+  // editor, re-fetch comments (their anchors were remapped onto the restored
+  // body by S2's engine), and refresh the revision list to show the new head.
+  async function onRevisionRestored(updated: Content) {
+    setContent(updated);
+    if (editing) setDraftBody(updated.bodyMd);
+    const [cs, rv] = await Promise.all([
+      contentApi.listComments(id).catch(() => comments),
+      contentApi.listRevisions(id).catch(() => revisions),
+    ]);
+    setComments(cs);
+    setRevisions(rv);
   }
 
   if (loading) return <FullScreenLoader label="Loading document…" />;
@@ -890,6 +916,7 @@ export function ContentDetailPage() {
                 ) : null}
               </TabsTrigger>
               <TabsTrigger value="art">Art ({illustrations.length})</TabsTrigger>
+              <TabsTrigger value="history">History ({revisions.length})</TabsTrigger>
             </TabsList>
 
             <TabsContent value="comments" className="mt-4">
@@ -1001,6 +1028,17 @@ export function ContentDetailPage() {
                   setIllusAnchor(undefined);
                   setIllusOpen(true);
                 }}
+              />
+            </TabsContent>
+
+            <TabsContent value="history" className="mt-4">
+              {/* Version history (ISI-8182 S4): list / view / diff / restore.
+                  revisions are newest-first, so the head is the first row. */}
+              <HistoryRail
+                contentId={id}
+                revisions={revisions}
+                headRevisionNo={revisions.length > 0 ? revisions[0].revisionNo : null}
+                onRestored={(updated) => void onRevisionRestored(updated)}
               />
             </TabsContent>
           </Tabs>

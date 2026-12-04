@@ -272,21 +272,46 @@ The k8Squad-test overlay wires `RECYCLE_CHECKOUT_PATH` and `LITELLM_ENDPOINT`
 `RECYCLE_CHECKOUT_PATH` and `LITELLM_ENDPOINT` are non-empty; otherwise the
 GitHub receiver stays **ack-only** (the state the ISI-7185 dry-run observed).
 
-> ✅ **Both prior runtime gaps are now closed (ISI-7239, under ISI-7185):**
-> 1. **Checkout population.** The overlay adds a `recycle-checkout-sync` init
->    container that shallow-clones the reference repo (`RECYCLE_REPO`, default
->    `ContentRemixer/Contentremixer`) into a shared `emptyDir` the manager
->    mounts **read-only** at `RECYCLE_CHECKOUT_PATH` (`/workspace/checkout`). It
->    authenticates with the same `github-pat` Secret the receiver acks with
->    (`contents:read` suffices). Re-clone happens on every pod start — the
->    checkout is ephemeral and re-derivable, so no PVC. To point at a different
->    repo/branch, edit the `RECYCLE_REPO` / `RECYCLE_REF` env on the init
->    container.
-> 2. **`git` in the operator image.** `analyzer.LocalFS.Commit()` no longer
->    shells out — it resolves `HEAD` by reading the checkout's `.git` plumbing
->    (`HEAD`, loose refs, `packed-refs`) directly, so the distroless
->    (`distroless/static:nonroot`) manager image needs **no** git binary. Only
->    the throwaway init container carries `git`.
+> ✅ **Per-repo checkout model (ISI-8160, ISI-8123 T2 / S3 — supersedes the
+> single-repo init clone of ISI-7239):**
+> 1. **Per-repo runtime clone.** The recycle pipeline clones each webhook repo's
+>    content **on demand** into a per-repo subtree
+>    `${RECYCLE_CHECKOUT_PATH}/<owner>/<name>` using pure-Go **go-git** at request
+>    time (S2, ISI-8159), authenticated with **that repo's own credential** — an
+>    App installation token minted from `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`
+>    (the `github-app` Secret, projected by `deploy/base/operator/deployment.yaml`),
+>    or the `ReferenceRepo` `spec.tokenRef` PAT for repos onboarded with a PAT.
+>    So `RECYCLE_CHECKOUT_PATH` (now `/workspace/checkouts`) is the checkout
+>    **base dir**, and the mount is **writable** to the manager so go-git can
+>    clone at runtime. `readOnlyRootFilesystem` stays `true` on the container —
+>    only the mounted `emptyDir` is writable. The single hardcoded
+>    `recycle-checkout-sync` init clone (and its `RECYCLE_REPO` env) is **retired**
+>    — this is what removes the intentional drift left by the closed PR #171.
+> 2. **Optional skill/asset pre-seed.** The init container is **kept but
+>    repurposed** (now `checkout-skill-seed`) to a **best-effort** pre-seed of the
+>    checkout **base root** with the operator's own repo
+>    (`ContentRemixer/Contentremixer`, env `SEED_REPO` / `SEED_REF`) — the one
+>    source the writer still reads from local FS: `skills/<pack>/SKILL.md`
+>    (`writer.resolveSkillPacks`). `skills/` is **not** baked into the operator
+>    image, so without the seed the writer silently drops skill-pack guidance (it
+>    degrades, never fails). The seed is **not** a gate: a clone error logs a
+>    warning and exits 0, so the pod always starts and the admission webhook can
+>    never be crash-looped by it. Per-repo runtime clones live in subtrees under
+>    the same base and never collide with the seeded root. To retire this
+>    container entirely, bake `skills/` into the image (follow-up).
+> 3. **`git` in the operator image.** The manager needs **no** git binary: go-git
+>    clones in pure Go, and `analyzer.LocalFS.Commit()` resolves `HEAD` by reading
+>    the checkout's `.git` plumbing (`HEAD`, loose refs, `packed-refs`) directly.
+>    Only the throwaway `checkout-skill-seed` init container carries `git`.
+>
+> ⚠️ **Operator image requirement:** the per-repo runtime clone lives in the
+> operator (`app/`), so the overlay's `content-operator` image pin **must** be a
+> `main` build that contains S2 (ISI-8159, PR #183). Do **not** apply this overlay
+> against a pre-S2 operator image — the writable volume would exist but nothing
+> would clone into the per-repo subtrees, and recycle for a non-seed repo would
+> fail at the analyzer. Bump the pin in `kustomization.yaml` (`images:`
+> `content-operator newTag`) to the first `main` build after #183 merges, then
+> apply.
 
 > **Edge choice (ISI-7112, board + CEO):** **Option C — Tailscale Funnel** is
 > the chosen turnkey path. **Option A (Cloudflare Tunnel)** and **Option B

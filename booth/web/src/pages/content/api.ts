@@ -13,6 +13,7 @@ import type {
   IllustrationRequest,
   PublishDraftResult,
   MentionDirectory,
+  Revision,
   ReviewThread,
   UpdateContentRequest,
   UpdateIllustrationRequest,
@@ -54,6 +55,19 @@ export const contentApi = {
     api
       .get<MentionDirectory | null>("/v1/mention-directory")
       .then((d) => d ?? { agents: [], people: [] }),
+
+  // Revision history (ISI-8179 S1): list is metadata-only (newest-first, no
+  // bodyMd); get fetches one snapshot's full body by revision number; restore
+  // non-destructively writes the snapshot as a new head and returns the updated
+  // draft (decision Q4). revisionNo is the integer the server addresses by.
+  listRevisions: (id: string) =>
+    api.get<Revision[] | null>(`/v1/content/${encodeURIComponent(id)}/revisions`).then(arr),
+
+  getRevision: (id: string, revisionNo: number) =>
+    api.get<Revision>(`/v1/content/${encodeURIComponent(id)}/revisions/${revisionNo}`),
+
+  restoreRevision: (id: string, revisionNo: number) =>
+    api.post<Content>(`/v1/content/${encodeURIComponent(id)}/revisions/${revisionNo}/restore`),
 
   listComments: (id: string) =>
     api.get<Comment[] | null>(`/v1/content/${encodeURIComponent(id)}/comments`).then(arr),

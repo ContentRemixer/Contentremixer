@@ -163,6 +163,25 @@ export interface Content {
   updatedAt: string;
 }
 
+/**
+ * Revision is one captured snapshot of a draft's body (ISI-8179 S1, mirrors
+ * app/content.Revision). revisionNo is the per-document counter the API
+ * addresses a snapshot by (0 = baseline). bodyMd is populated only by
+ * getRevision — listRevisions returns metadata only (bodyMd absent) so the
+ * History panel list stays light. parentRevisionId records lineage ("" baseline).
+ */
+export interface Revision {
+  id: string;
+  contentId: string;
+  revisionNo: number;
+  author: string;
+  authorRole?: string;
+  bodyMd?: string;
+  parentRevisionId?: string;
+  summary?: string;
+  createdAt: string;
+}
+
 export type MentionKind = "agent" | "person";
 
 /**

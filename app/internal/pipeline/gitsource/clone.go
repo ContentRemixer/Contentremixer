@@ -130,14 +130,33 @@ func (c *Cloner) remoteURL(repo string) string {
 // branch). It returns which operation it ran so the caller can label metrics.
 func (c *Cloner) cloneOrRefresh(ctx context.Context, dir, remote, ref string, auth transport.AuthMethod) (Operation, error) {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-		return OpRefresh, refresh(ctx, dir, ref, auth)
+		// Existing checkout: refresh in place (the cache-hit path).
+		start := time.Now()
+		if rerr := refresh(ctx, dir, ref, auth); rerr == nil {
+			return OpRefresh, nil
+		} else {
+			// A present-but-corrupt .git — a prior go-git op interrupted
+			// mid-write (ctx-cancel / OOM within the pod lifetime) — leaves .git
+			// present (so os.Stat succeeds) but unreadable, so refresh
+			// (PlainOpen/FetchContext) errors on EVERY subsequent run, wedging
+			// this repo's recycle source closed until the pod restarts (emptyDir
+			// wipe) — which a stable cluster may defer indefinitely. Self-heal
+			// ONCE: record the failed refresh so the heal is observable
+			// (refresh/error), then fall through to clear-and-reclone below.
+			// Single attempt — the reclone lands a healthy .git, so this is not a
+			// retry ring (a still-failing reclone fails closed as before).
+			c.Metrics.Record(ctx, OpRefresh, OutcomeError, time.Since(start).Seconds())
+			logf.FromContext(ctx).WithName("recycle-source").Info(
+				"refresh failed; reclone to self-heal checkout", "dir", dir, "err", rerr.Error())
+		}
 	} else if !os.IsNotExist(err) {
 		return OpRefresh, fmt.Errorf("stat existing checkout: %w", err)
 	}
 
-	// First run, or a prior clone left partial non-.git contents: clear whatever
-	// is there so PlainClone can't wedge on a non-empty directory (the init
-	// container's `rm -rf`). PlainCloneContext recreates the dir.
+	// First run, a prior clone left partial non-.git contents, or a corrupt .git
+	// being self-healed: clear whatever is there so PlainClone can't wedge on a
+	// non-empty directory (the init container's `rm -rf`). PlainCloneContext
+	// recreates the dir.
 	if err := os.RemoveAll(dir); err != nil {
 		return OpClone, fmt.Errorf("clearing partial checkout: %w", err)
 	}

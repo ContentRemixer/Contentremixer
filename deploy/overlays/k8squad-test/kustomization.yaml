@@ -447,7 +447,28 @@ images:
     # sha256:d76d3575e47fa694fa999f03764e99a061b345a45f6ec43c7afbeee9e331e9df
     # (verified present + signed in GHCR). Applied operator-only / booth-only to
     # avoid clobbering the litellm kustomize cm-hash (ISI-8160 footgun).
-    newTag: sha-c19a0a9af090
+    #
+    # ISI-8197 (2026-12-04, S1+S2 editable-draft DDL): bumped c19a0a9af090 ->
+    # 1b03881aee71 (main HEAD, PR #194 merge) — booth ONLY; operator stays at
+    # c19a0a9af090 below. c19a0a9 (ISI-8171) PREDATES both ISI-8179 S1
+    # (booth.content_revisions + snapshot-on-change tx, merge 5a024fd / PR #191)
+    # and ISI-8180 S2 (anchor-remap engine + booth.comments.anchor_stale, merge
+    # 1b03881 / feat a9d1407 / PR #194). Both land their schema on booth startup
+    # (idempotent CREATE TABLE IF NOT EXISTS + ADD COLUMN IF NOT EXISTS in
+    # booth/internal/content/store.go), so the booth image rebuild alone makes
+    # the DDL live — no manual migration. NO new CRD/webhook/CRD-schema in
+    # S1/S2 (pure booth data-layer + FE-facing routes), so the booth-lockstep
+    # rule does NOT apply and the operator is NOT bumped. PR #193 (ISI-8189
+    # website publish adapter, merge 733df59) also rode in on this HEAD — it is
+    # additive booth code, dormant until a website-mode DeliveryRoute exists.
+    # The remap code is dormant until the S3/S4 FE PUT-edit path (ISI-8181/8182)
+    # ships; the DDL is backward-compatible, so this is a low-risk booth-only
+    # Deployment bump (avoid a broad apply -k on the shared cluster — ISI-8171
+    # etcd-overload caution). booth-image-publish.yml run 47354304278 for
+    # 1b03881 completed success; multi-arch image digest
+    # sha256:f69cbb9b4754a6950203c03688b1e5dae6fb2ff8780d1d792b490bad43125e03
+    # (verified present in GHCR before apply).
+    newTag: sha-1b03881aee71
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

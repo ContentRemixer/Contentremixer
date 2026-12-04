@@ -4,6 +4,11 @@ import {
   Badge,
   Button,
   Input,
+  Textarea,
+  Dialog,
+  DialogContent,
+  DialogBody,
+  DialogFooter,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -90,6 +95,15 @@ export function ContentDetailPage() {
   const [illustrations, setIllustrations] = useState<IllustrationRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Edit mode (ISI-8181 S3): the read-only reader toggles into a markdown
+  // editor seeded from bodyMd. Status-gated (editable only in draft/in_review)
+  // and CAS-guarded on save; a 409 opens the reload-prompt dialog so a second
+  // concurrent saver never silently clobbers the first.
+  const [editing, setEditing] = useState(false);
+  const [draftBody, setDraftBody] = useState("");
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
 
   const [tab, setTab] = useState("comments");
   // Source↔generated compare (ISI-8056/B2): off by default so the single-pane
@@ -190,18 +204,25 @@ export function ContentDetailPage() {
   // carry over to a draft that may have no captured source (ISI-8056/B2 review).
   useEffect(() => {
     setCompareSource(false);
+    setEditing(false);
+    setConflict(false);
   }, [id]);
 
   // Highlights are derived from the anchored comments plus the live selection
   // the author is about to comment on.
   const highlights = useMemo<Highlight[]>(() => {
-    const hs: Highlight[] = comments.map((c) => ({
-      start: c.anchor.start,
-      end: c.anchor.end,
-      commentId: c.id,
-      active: c.id === activeCommentId,
-      resolved: c.resolved,
-    }));
+    // A comment whose anchor went stale (its quoted span was edited away,
+    // ISI-8180 S2) has no valid place in the current body — skip the reader
+    // highlight and surface it as orphaned in the rail instead.
+    const hs: Highlight[] = comments
+      .filter((c) => !c.anchor.stale)
+      .map((c) => ({
+        start: c.anchor.start,
+        end: c.anchor.end,
+        commentId: c.id,
+        active: c.id === activeCommentId,
+        resolved: c.resolved,
+      }));
     // Scrub findings with a local anchor render as warn-tinted annotations
     // (C4). A waived finding is shown resolved (dotted) rather than tinted.
     (content?.scrubFindings ?? []).forEach((f, i) => {
@@ -438,6 +459,49 @@ export function ContentDetailPage() {
     }
   }
 
+  // Enter edit mode: seed the editor from the live body and drop any transient
+  // annotation surfaces (a pending comment/selection makes no sense mid-edit).
+  function startEdit() {
+    if (!content) return;
+    setDraftBody(content.bodyMd);
+    setPendingAnchor(null);
+    setComposerSeed("");
+    clearSelection();
+    setMenu(null);
+    setEditing(true);
+  }
+
+  async function saveBody() {
+    if (!content) return;
+    setSaveBusy(true);
+    try {
+      // CAS on updatedAt (ISI-8181 S3): echo the value we loaded so a second
+      // saver whose row already moved gets 409, not a silent clobber.
+      const updated = await contentApi.update(id, {
+        bodyMd: draftBody,
+        expectUpdatedAt: content.updatedAt,
+      });
+      setContent(updated);
+      // Comment + finding anchors were remapped in the same write (ISI-8180 S2):
+      // findings ride on `updated`; comments are separate rows, so re-fetch to
+      // pick up their shifted offsets and any new stale flags.
+      const cs = await contentApi.listComments(id).catch(() => comments);
+      setComments(cs);
+      setEditing(false);
+      toast({ tone: "success", title: "Draft saved" });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        // The row moved under us — keep the editor (and the author's text) and
+        // prompt a reload rather than overwriting the other save.
+        setConflict(true);
+      } else {
+        toast({ tone: "warning", title: "Could not save draft", description: errMsg(err) });
+      }
+    } finally {
+      setSaveBusy(false);
+    }
+  }
+
   async function changeStatus(next: ContentStatus) {
     if (!content || next === content.status) return;
     // PR-eligibility (ISI-7971): approving hands the draft to C3's PR path, so
@@ -541,6 +605,11 @@ export function ContentDetailPage() {
   const unresolvedFindings = findings.filter(findingBlocks).length;
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
+  // Edit gate (ISI-8181 S3, plan decision Q2): the body is editable while a
+  // draft is still in flight (draft/in_review) and locks once approved/published
+  // so an in-flight PR's content can't drift. Authz (owner + Admin) is enforced
+  // server-side (decision Q5); a non-owner's save surfaces as a 403 toast.
+  const editable = content.status === "draft" || content.status === "in_review";
   // The approval→publish terminal action (C3) is permitted from in_review or
   // approved, with a target set and no unresolved scrub findings. The button
   // mirrors the server gate so a reviewer sees WHY it is disabled before trying.
@@ -698,16 +767,45 @@ export function ContentDetailPage() {
             Compare is off by default and only offered when a source body was
             captured, so the single-pane annotated reader is unchanged otherwise. */}
         <div className="flex min-w-0 flex-col gap-3">
-          {hasSource ? (
-            <div className="flex items-center justify-end">
-              <Button
-                variant={showCompare ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setCompareSource((v) => !v)}
-                aria-pressed={showCompare}
-              >
-                {showCompare ? "Hide source" : "Compare source"}
-              </Button>
+          {hasSource || editable || editing ? (
+            <div className="flex items-center justify-end gap-2">
+              {/* Compare is meaningless against an unsaved edit — hide it while
+                  editing so the toolbar only offers Save/Cancel. */}
+              {hasSource && !editing ? (
+                <Button
+                  variant={showCompare ? "secondary" : "ghost"}
+                  size="sm"
+                  onClick={() => setCompareSource((v) => !v)}
+                  aria-pressed={showCompare}
+                >
+                  {showCompare ? "Hide source" : "Compare source"}
+                </Button>
+              ) : null}
+              {editing ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={saveBusy}
+                    onClick={() => setEditing(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={saveBusy}
+                    disabled={draftBody === content.bodyMd}
+                    onClick={() => void saveBody()}
+                  >
+                    Save
+                  </Button>
+                </>
+              ) : editable ? (
+                <Button variant="secondary" size="sm" onClick={startEdit}>
+                  Edit
+                </Button>
+              ) : null}
             </div>
           ) : null}
 
@@ -726,8 +824,8 @@ export function ContentDetailPage() {
                 even in compare mode (the source pane is read-only). */}
             <div
               ref={readerRef}
-              onMouseUp={onMouseUp}
-              onContextMenu={onContextMenu}
+              onMouseUp={editing ? undefined : onMouseUp}
+              onContextMenu={editing ? undefined : onContextMenu}
               className="relative min-w-0 rounded-lg border border-border bg-surface p-6 text-[15px] shadow-card sm:p-8"
             >
               {showCompare ? (
@@ -735,11 +833,27 @@ export function ContentDetailPage() {
                   Generated
                 </p>
               ) : null}
-              {body}
+              {editing ? (
+                // Markdown editor (ISI-8181 S3). Plain monospace textarea seeded
+                // from bodyMd — no annotation gestures while editing; comment and
+                // finding anchors re-attach to the saved body via S2's remap.
+                <Textarea
+                  autoFocus
+                  value={draftBody}
+                  onChange={(e) => setDraftBody(e.target.value)}
+                  disabled={saveBusy}
+                  spellCheck={false}
+                  className="min-h-[24rem] w-full resize-y font-mono text-sm leading-relaxed"
+                  aria-label="Draft markdown"
+                />
+              ) : (
+                body
+              )}
 
               {/* Secondary affordance: floating toolbar over the live selection.
-                  Right-click (onContextMenu) is the primary gesture. */}
-              {selection ? (
+                  Right-click (onContextMenu) is the primary gesture. Suppressed
+                  in edit mode. */}
+              {!editing && selection ? (
                 <div
                   className="absolute z-20 -translate-x-1/2 -translate-y-full"
                   style={{ top: selection.top - 8, left: selection.left }}
@@ -903,6 +1017,37 @@ export function ContentDetailPage() {
           setTab("art");
         }}
       />
+
+      {/* CAS-conflict reload prompt (ISI-8181 S3). A 409 on save means another
+          editor wrote the row first; we keep this editor's text on screen so it
+          can be copied out, and reloading discards it in favour of the latest. */}
+      <Dialog open={conflict} onOpenChange={setConflict}>
+        <DialogContent>
+          <DialogBody>
+            <h2 className="text-base font-semibold text-text">This draft changed</h2>
+            <p className="mt-2 text-sm text-text-muted">
+              Someone else saved an edit while you were working. Your changes were
+              not saved and the latest version is not shown yet. Reload to see the
+              current draft — copy any text you want to keep first.
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConflict(false)}>
+              Keep editing
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setConflict(false);
+                setEditing(false);
+                void reload();
+              }}
+            >
+              Reload latest
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Right-click context menu (M1). An invisible zero-size trigger is pinned
           to the click point; Radix anchors the keyboard-navigable menu to it and

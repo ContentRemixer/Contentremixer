@@ -526,6 +526,45 @@ func TestGate_ContentUpdateDelete(t *testing.T) {
 	}
 }
 
+// TestGate_ContentUpdateCAS proves the interactive PUT threads ExpectUpdatedAt
+// into the store's optimistic-lock CAS (ISI-8181 S3): a stale timestamp is
+// ErrConflict (the Booth gate maps it to HTTP 409, so the editor shows a reload
+// prompt instead of clobbering), while the current timestamp — and a nil, the
+// non-editor callers' default — saves.
+func TestGate_ContentUpdateCAS(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	c := mustCreate(t, s, devrel("alice"), "Draft")
+
+	edited := "# Draft\n\nedited body"
+	stale := c.UpdatedAt.Add(time.Hour) // never matches the stored row
+
+	if _, err := s.UpdateContent(ctx, devrel("alice"), c.ID, UpdateContentRequest{
+		BodyMD:          &edited,
+		ExpectUpdatedAt: &stale,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale CAS: want ErrConflict, got %v", err)
+	}
+
+	fresh := c.UpdatedAt
+	got, err := s.UpdateContent(ctx, devrel("alice"), c.ID, UpdateContentRequest{
+		BodyMD:          &edited,
+		ExpectUpdatedAt: &fresh,
+	})
+	if err != nil {
+		t.Fatalf("fresh CAS: %v", err)
+	}
+	if got.BodyMD != edited {
+		t.Fatalf("fresh CAS did not persist body: %q", got.BodyMD)
+	}
+
+	// No ExpectUpdatedAt → last-writer-wins, as other callers rely on.
+	again := "# Draft\n\nedited again"
+	if _, err := s.UpdateContent(ctx, devrel("alice"), c.ID, UpdateContentRequest{BodyMD: &again}); err != nil {
+		t.Fatalf("nil CAS must still save: %v", err)
+	}
+}
+
 // TestGate_Revisions covers the ISI-8179 S1 gate: history rides the parent
 // document's §6.3 tenancy, a body edit captures exactly one new revision, a
 // no-op save captures none, and a restore produces a new head equal to the

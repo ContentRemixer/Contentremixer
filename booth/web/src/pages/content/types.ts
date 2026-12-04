@@ -269,6 +269,10 @@ export interface UpdateContentRequest {
    * unless both are non-empty (server-enforced, ISI-7971). */
   targetRepo?: string;
   targetPath?: string;
+  /** The updatedAt the editor read, echoed back to opt into the server's
+   * optimistic-lock CAS (ISI-8181 S3): a stale value → 409 (ApiError), so a
+   * second concurrent saver gets a reload prompt instead of clobbering. */
+  expectUpdatedAt?: string;
 }
 
 /**

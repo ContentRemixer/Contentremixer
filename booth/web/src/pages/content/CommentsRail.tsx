@@ -70,37 +70,50 @@ export function CommentsRail({
         </p>
       ) : null}
 
-      {comments.map((c) => (
-        <div
-          key={c.id}
-          className={cx(
-            "rounded-lg transition-shadow",
-            activeCommentId === c.id && "ring-2 ring-accent/50",
-          )}
-        >
-          <CommentThread
-            quote={c.anchor.quote}
-            resolved={c.resolved}
-            busy={busyCommentId === c.id}
-            className="w-full"
-            comments={[
-              {
-                id: c.id,
-                author: { name: c.author, isAgent: false },
-                body: c.body,
-                timeLabel: timeAgo(c.createdAt),
-              },
-            ]}
-            onResolve={c.resolved ? undefined : () => onResolve(c.id, true)}
-            onReopen={c.resolved ? () => onResolve(c.id, false) : undefined}
-          />
-          <div className="mt-1 px-1">
-            <Button variant="ghost" size="sm" onClick={() => onFocus(c.id)}>
-              Jump to text
-            </Button>
+      {comments.map((c) => {
+        // A body edit deleted or rewrote the span this comment pinned to and the
+        // remap engine couldn't relocate it (ISI-8180 S2). The thread is kept but
+        // no longer points anywhere in the body — mark it and drop "Jump to text".
+        const stale = Boolean(c.anchor.stale);
+        return (
+          <div
+            key={c.id}
+            className={cx(
+              "rounded-lg transition-shadow",
+              activeCommentId === c.id && "ring-2 ring-accent/50",
+            )}
+          >
+            {stale ? (
+              <p className="mb-1 inline-flex items-center gap-1 rounded-md bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn">
+                Comment on edited/removed text
+              </p>
+            ) : null}
+            <CommentThread
+              quote={c.anchor.quote}
+              resolved={c.resolved}
+              busy={busyCommentId === c.id}
+              className={cx("w-full", stale && "opacity-70")}
+              comments={[
+                {
+                  id: c.id,
+                  author: { name: c.author, isAgent: false },
+                  body: c.body,
+                  timeLabel: timeAgo(c.createdAt),
+                },
+              ]}
+              onResolve={c.resolved ? undefined : () => onResolve(c.id, true)}
+              onReopen={c.resolved ? () => onResolve(c.id, false) : undefined}
+            />
+            {stale ? null : (
+              <div className="mt-1 px-1">
+                <Button variant="ghost" size="sm" onClick={() => onFocus(c.id)}>
+                  Jump to text
+                </Button>
+              </div>
+            )}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

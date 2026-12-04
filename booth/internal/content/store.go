@@ -25,9 +25,11 @@ package content
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -61,6 +63,7 @@ const (
 	kindIllustration = "IllustrationRequest"
 	kindPipelineRun  = "PipelineRun"
 	kindRevision     = "ContentRevision"
+	kindAttachment   = "Attachment"
 )
 
 // Verbs recorded in audit entries.
@@ -102,6 +105,12 @@ type Repository interface {
 	GetIllustrationRequest(ctx context.Context, id string) (appcontent.IllustrationRequest, error)
 	ListIllustrationRequests(ctx context.Context, f appcontent.RequestFilter) ([]appcontent.IllustrationRequest, error)
 	UpdateIllustrationRequest(ctx context.Context, id string, status *appcontent.IllustrationStatus, assignedAgent *string) (appcontent.IllustrationRequest, error)
+	// ISI-8207 Phase 1 BE: first-class design asset. InsertAttachment stores the
+	// delivered image's bytes as a blob served by URL; SetRequestAsset stamps the
+	// served URL + metadata onto the request; GetAttachment reads the blob back.
+	SetRequestAsset(ctx context.Context, id string, a appcontent.AssetRef) error
+	InsertAttachment(ctx context.Context, a appcontent.Attachment) error
+	GetAttachment(ctx context.Context, id string) (appcontent.Attachment, error)
 }
 
 // Store gates the content-collaboration domain behind §6.3 + audit.
@@ -209,6 +218,24 @@ type UpdateIllustrationRequestPayload struct {
 	Status        *appcontent.IllustrationStatus `json:"status"`
 	AssignedAgent *string                        `json:"assignedAgent"`
 	Deliverable   string                         `json:"deliverable"`
+	// Asset, when set alongside a transition to "delivered", is the first-class
+	// design asset (ISI-8207 Phase 1 BE): its image bytes are stored as a blob
+	// served by URL and its reference stamped onto the request, alongside (not
+	// replacing) the legacy text Deliverable. Only meaningful on delivery (same
+	// rule as Deliverable); a stray Asset on any other transition is rejected.
+	Asset *AssetUpload `json:"asset,omitempty"`
+}
+
+// AssetUpload carries a delivered design's image on the delivery transition
+// (ISI-8207). Data is the base64-encoded image bytes; a "data:<mime>;base64,"
+// data-URL prefix is accepted and stripped (and its mime adopted when Mime is
+// empty). Width/Height are optional pixel dimensions the caller already knows.
+// The bytes are decoded and persisted as a blob — never kept as base64 inline.
+type AssetUpload struct {
+	Mime   string `json:"mime"`
+	Data   string `json:"data"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 // --- contents ---------------------------------------------------------------
@@ -918,6 +945,14 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 	if deliveringToThread && r.ThreadID == "" {
 		return appcontent.IllustrationRequest{}, fmt.Errorf("%w: request %s has no linked thread to deliver into", ErrBadRequest, id)
 	}
+	// ISI-8207: a first-class design asset, like the text deliverable, is only
+	// meaningful on the move to "delivered". Unlike the text deliverable it does
+	// NOT require a linked thread — the asset persists on the request itself, so
+	// it is retrievable without parsing a comment body (that is the whole point).
+	deliveringAsset := req.Asset != nil && req.Status != nil && *req.Status == appcontent.IllustrationDelivered
+	if req.Asset != nil && !deliveringAsset {
+		return appcontent.IllustrationRequest{}, fmt.Errorf("%w: an asset may only accompany a transition to %q", ErrBadRequest, appcontent.IllustrationDelivered)
+	}
 	// Post the agent's deliverable back into the linked thread as an isAgent
 	// message FIRST — if that write fails the status stays put (fail-closed: no
 	// "delivered" without its deliverable). The author is the delivering agent.
@@ -933,6 +968,25 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 			IsAgent:       true,
 		}
 		if err := s.db.InsertMessage(ctx, msg); err != nil {
+			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+			return appcontent.IllustrationRequest{}, err
+		}
+	}
+	// Store the design asset as a blob and stamp its reference onto the request
+	// BEFORE the status write — same fail-closed ordering as the deliverable: a
+	// failure here leaves the row un-delivered rather than "delivered" with a
+	// dangling asset. Both the blob insert (keyed on the request id) and the
+	// reference stamp are idempotent, so a retried delivery re-stamps cleanly.
+	if deliveringAsset {
+		att, ref, err := buildAsset(r, *req.Asset)
+		if err != nil {
+			return appcontent.IllustrationRequest{}, err
+		}
+		if err := s.db.InsertAttachment(ctx, att); err != nil {
+			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+			return appcontent.IllustrationRequest{}, err
+		}
+		if err := s.db.SetRequestAsset(ctx, id, ref); err != nil {
 			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
 			return appcontent.IllustrationRequest{}, err
 		}
@@ -963,6 +1017,80 @@ func allowedTransition(isAdmin, isOwner, isAssignee bool, from, to appcontent.Il
 	default: // no path back to "requested" for non-admins
 		return false
 	}
+}
+
+// GetAttachment returns a stored asset's bytes + metadata to anyone §6.3 admits
+// for the owning draft (ISI-8207 Phase 1 BE). The blob is scoped to its
+// content_id; an attachment with no content link is Admin-only. The serving
+// route streams the bytes with this mime — they are never base64-encoded back
+// into JSON, which is the whole point of storing the image as a blob.
+func (s *Store) GetAttachment(ctx context.Context, sess auth.Session, id string) (appcontent.Attachment, error) {
+	a, err := s.db.GetAttachment(ctx, id)
+	if err != nil {
+		return appcontent.Attachment{}, err
+	}
+	if a.ContentID == "" {
+		if sess.Role != auth.RoleAdmin {
+			s.audit(ctx, sess, verbGet, kindAttachment, id, false)
+			return appcontent.Attachment{}, ErrForbidden
+		}
+		s.audit(ctx, sess, verbGet, kindAttachment, id, true)
+		return a, nil
+	}
+	if _, err := s.authorizedContent(ctx, sess, a.ContentID, verbGet, kindAttachment); err != nil {
+		return appcontent.Attachment{}, err
+	}
+	return a, nil
+}
+
+// AttachmentURL is the served path for a stored asset. The FE renders the asset
+// from this URL (GET /v1/attachments/{id}); the bytes are never base64-inlined.
+func AttachmentURL(id string) string { return "/v1/attachments/" + id }
+
+// attachmentIDForRequest derives the deterministic blob id for a request's
+// delivered asset. Keyed on the request so a retried delivery UPSERTs the same
+// row (InsertAttachment is ON CONFLICT) rather than leaking duplicate blobs.
+func attachmentIDForRequest(reqID string) string { return "asset-" + reqID }
+
+// b64whitespace strips the newlines some MIME base64 encoders wrap at — the
+// base64 alphabet never contains whitespace, so this only removes framing.
+var b64whitespace = strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "")
+
+// buildAsset decodes an AssetUpload into the blob to store and the reference to
+// stamp onto the request (ISI-8207). Data is base64; a "data:<mime>;base64,"
+// data-URL envelope is accepted and its mime adopted when the payload leaves
+// Mime empty. The mime is sniffed from the bytes as a last resort so a delivered
+// asset always carries a servable content type. Empty/undecodable bytes are a
+// 400 — a design delivery must carry a real image.
+func buildAsset(r appcontent.IllustrationRequest, up AssetUpload) (appcontent.Attachment, appcontent.AssetRef, error) {
+	data := strings.TrimSpace(up.Data)
+	mime := strings.TrimSpace(up.Mime)
+	if strings.HasPrefix(data, "data:") {
+		if comma := strings.IndexByte(data, ','); comma >= 0 {
+			meta := data[len("data:"):comma]
+			data = data[comma+1:]
+			if mime == "" {
+				mime = meta
+				if semi := strings.IndexByte(meta, ';'); semi >= 0 {
+					mime = meta[:semi]
+				}
+			}
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64whitespace.Replace(data))
+	if err != nil {
+		return appcontent.Attachment{}, appcontent.AssetRef{}, fmt.Errorf("%w: asset data is not valid base64: %v", ErrBadRequest, err)
+	}
+	if len(raw) == 0 {
+		return appcontent.Attachment{}, appcontent.AssetRef{}, fmt.Errorf("%w: asset carries no bytes", ErrBadRequest)
+	}
+	if mime == "" {
+		mime = http.DetectContentType(raw)
+	}
+	id := attachmentIDForRequest(r.ID)
+	att := appcontent.Attachment{ID: id, ContentID: r.ContentID, Mime: mime, Width: up.Width, Height: up.Height, Bytes: raw}
+	ref := appcontent.AssetRef{URL: AttachmentURL(id), Mime: mime, Width: up.Width, Height: up.Height}
+	return att, ref, nil
 }
 
 // --- shared gate helpers -------------------------------------------------------

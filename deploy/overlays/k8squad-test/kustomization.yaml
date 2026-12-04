@@ -520,7 +520,27 @@ images:
     # 1b03881 completed success; multi-arch image digest
     # sha256:f69cbb9b4754a6950203c03688b1e5dae6fb2ff8780d1d792b490bad43125e03
     # (verified present in GHCR before apply).
-    newTag: sha-1b03881aee71
+    #
+    # ISI-8199 (2026-12-04, WS1a publish-format registry): bumped 1b03881aee71
+    # -> ecc479fc6587 (PR #198 merge; the newest published booth image) — booth
+    # ONLY; operator stays at c19a0a9af090 below. #198 refactors the Option-B
+    # website publish-issue serializer (booth/internal/approve/issueform.go)
+    # from PR #193's hardcoded per-type field sets into a go:embed config
+    # registry (booth/internal/approve/publishregistry.json), seeded with
+    # article + news + livestream. Behaviour-preserving for article/news; the
+    # registry parses at process init, so the image rebuild alone carries it —
+    # no migration, no CRD/webhook change, so the booth-lockstep rule does NOT
+    # apply and the operator is NOT bumped. The whole publish-issue path stays
+    # dormant until a website-mode DeliveryRoute routes to it (WS2 / ISI-8190),
+    # so this is a low-risk booth-only bump (ISI-8171 etcd-overload caution:
+    # applied booth-only live, NOT a broad apply -k). PR #199 (ISI-8201, merge
+    # 97a6311) rode onto main after #198 but is overlay-only (no booth/app
+    # change) so no newer booth image exists; ecc479f == current-main booth.
+    # booth-image-publish.yml run for ecc479fc6587 completed success; image
+    # digest sha256:1123443ef9713025de5641947542b68041b4cb5d0d89054735d2a3837c610a67
+    # (verified present in GHCR before apply). Live rollout verified: pod on
+    # sha-ecc479fc6587, 0 restarts, "booth listening" (registry init clean).
+    newTag: sha-ecc479fc6587
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

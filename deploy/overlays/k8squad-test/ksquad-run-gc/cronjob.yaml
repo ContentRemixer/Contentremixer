@@ -49,8 +49,13 @@ spec:
           restartPolicy: OnFailure
           securityContext:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
+            # uid/gid in the high range (>10000) to satisfy Trivy KSV-0020 /
+            # KSV-0021 — matches the distroless-nonroot convention used
+            # elsewhere in this repo (operator init 65532). kubectl only reads
+            # the SA token (world-readable) and writes the scratch /tmp emptyDir
+            # (world-writable), so an unmapped high uid runs fine.
+            runAsUser: 65532
+            runAsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
           containers:
@@ -61,6 +66,15 @@ spec:
               # cluster-write credential beyond the mounted ksquad-run-gc SA
               # token. (NB: rancher/kubectl is a shell-less single-binary image
               # and cannot run this script — verified on ISI-8174.)
+              #
+              # Trivy KSV-0125 (untrusted registry) is an ACCEPTED exception in
+              # the root .trivyignore: KSV0125 trusts only Azure/ECR/GCR by
+              # default (not docker.io or even ghcr.io), there is no project
+              # trusted-registry allowlist yet, and this is a short-lived
+              # stopgap. Risk is bounded by the immutable digest pin below +
+              # least-privilege (non-root, read-only rootfs, drop-ALL caps, RBAC
+              # scoped to runs.ksquad.io). Retire with the whole component once
+              # the k8squad operator-side TTL lands.
               image: alpine/k8s:1.31.1@sha256:dfe8c7a06c41d0b6e8757da99531f8f302e9a2687fa0155af4c4087df585c9c8
               imagePullPolicy: IfNotPresent
               env:

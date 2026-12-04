@@ -30,3 +30,24 @@
 # (ISI-7149 note: the Booth module's transitive golang.org/x/* advisories were
 # fixed at the SOURCE — booth/ bumped to go 1.26 with x/net v0.62, x/crypto
 # v0.58, x/text v0.43, x/oauth2 v0.37 — so no ignore entries are needed.)
+#
+# ---------------------------------------------------------------------------
+# Misconfiguration exceptions (IaC). Same discipline as CVEs above: one id per
+# line with a Justification / Added+Review / Owner block immediately above it.
+#
+# Justification: KSV-0125 "untrusted registry" fires on the ksquad-run-gc
+#   stopgap CronJob's image (docker.io `alpine/k8s`, the only public image that
+#   bundles kubectl + a POSIX shell + date — the distroless operator/booth
+#   images can't run the prune script, and rancher/kubectl is shell-less). The
+#   KSV0125 default trusts only Azure/ECR/GCR — NOT docker.io or even ghcr.io —
+#   and this repo has no custom trusted-registry allowlist yet, so the finding
+#   fires regardless of which non-cloud registry is used. Risk is bounded: the
+#   image is pinned by immutable sha256 digest, runs least-privilege (non-root
+#   uid 65532, read-only rootfs, drop-ALL caps) with RBAC scoped to only
+#   runs.ksquad.io get/list/delete, and the whole component is a temporary
+#   cluster-hygiene stopgap retired once the k8squad operator-side TTL lands
+#   (ISI-8174 Option 1). Revisit when a centralized trivy.yaml trusted-registry
+#   allowlist lands (same condition noted on deploy/base/booth/deployment.yaml).
+# Added: 2026-12-04  Review: 2027-03-04
+# Owner: DevOps Engineer (ISI-8174)
+KSV-0125

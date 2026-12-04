@@ -1,0 +1,123 @@
+# ISI-8174: hourly GC of TERMINAL runs.ksquad.io (Option-2 DevOps stopgap).
+#
+# WHAT IT DOES: once an hour, LISTs runs.ksquad.io across all namespaces
+# (paginated with --chunk-size so a backlog never forces one giant range read),
+# and DELETEs those whose phase is a terminal end-state
+# (Succeeded / Failed / Cancelled) AND whose creationTimestamp is older than
+# RETENTION_HOURS. Non-terminal runs (Pending / Claiming / Running / Paused /
+# Canceling) are ALWAYS preserved regardless of age — the exact invariant
+# ISI-8171 held when it manually GC'd the 3704 terminal runs that caused the
+# outage. Terminal runs carry no finalizers and no ownerReferences (verified on
+# ISI-8174), so deletion is immediate and safe; --wait=false avoids blocking.
+#
+# AGE uses creationTimestamp because k8squad does not set status.completionTime
+# on terminal runs (verified on the live CRs). The date parse tries GNU date
+# first then the busybox form so the script is image-portable.
+#
+# RETENTION_HOURS defaults to 24h: hourly runs then cap worst-case accumulation
+# at roughly one day's terminal runs — orders of magnitude below the
+# 3712-object / 24 MB / 6.6s-LIST threshold that overloaded etcd. Tighten via
+# the env var if the observed churn warrants it.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ksquad-run-gc
+  namespace: ksquad-run-gc
+  labels:
+    app.kubernetes.io/name: ksquad-run-gc
+    app.kubernetes.io/part-of: cluster-hygiene
+spec:
+  # :17 past the hour — deliberately off the top-of-hour so the GC LIST does not
+  # pile onto other cluster controllers' reconcile bursts.
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ksquad-run-gc
+            app.kubernetes.io/part-of: cluster-hygiene
+        spec:
+          serviceAccountName: ksquad-run-gc
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: gc
+              # alpine/k8s v1.31.1, digest-pinned (overlay convention for
+              # third-party images — bump tag AND digest together). Ships
+              # kubectl + a POSIX shell (busybox) + coreutils date; no
+              # cluster-write credential beyond the mounted ksquad-run-gc SA
+              # token. (NB: rancher/kubectl is a shell-less single-binary image
+              # and cannot run this script — verified on ISI-8174.)
+              image: alpine/k8s:1.31.1@sha256:dfe8c7a06c41d0b6e8757da99531f8f302e9a2687fa0155af4c4087df585c9c8
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: RETENTION_HOURS
+                  value: "24"
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  : "${RETENTION_HOURS:=24}"
+                  now=$(date -u +%s)
+                  cutoff=$(( now - RETENTION_HOURS * 3600 ))
+                  echo "ksquad-run-gc: pruning TERMINAL runs.ksquad.io created before $(date -u -d @"$cutoff" 2>/dev/null || echo "$cutoff") (retention=${RETENTION_HOURS}h)"
+                  pruned=0
+                  kept=0
+                  # Paginate the LIST so a large backlog never becomes one giant
+                  # etcd range read (the ISI-8171 failure mode).
+                  kubectl get runs.ksquad.io --all-namespaces --chunk-size=100 \
+                    -o jsonpath='{range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.status.phase}{"\t"}{.metadata.creationTimestamp}{"\n"}{end}' \
+                    > /tmp/runs.tsv
+                  while IFS="$(printf '\t')" read -r ns name phase created; do
+                    [ -n "$name" ] || continue
+                    case "$phase" in
+                      Succeeded|Failed|Cancelled) : ;;
+                      *) kept=$((kept + 1)); continue ;;
+                    esac
+                    cts=$(date -u -d "$created" +%s 2>/dev/null || date -u -D '%Y-%m-%dT%H:%M:%SZ' -d "$created" +%s 2>/dev/null || echo 0)
+                    if [ "$cts" -gt 0 ] && [ "$cts" -lt "$cutoff" ]; then
+                      echo "ksquad-run-gc: prune ${ns}/${name} phase=${phase} created=${created}"
+                      if kubectl delete runs.ksquad.io -n "$ns" "$name" --ignore-not-found --wait=false >/dev/null 2>&1; then
+                        pruned=$((pruned + 1))
+                      else
+                        echo "ksquad-run-gc: WARN failed to delete ${ns}/${name}" >&2
+                      fi
+                    else
+                      kept=$((kept + 1))
+                    fi
+                  done < /tmp/runs.tsv
+                  echo "ksquad-run-gc: done pruned=${pruned} kept=${kept}"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+          volumes:
+            # readOnlyRootFilesystem is true; the script writes the LIST snapshot
+            # to /tmp and kubectl caches there, so mount a scratch emptyDir.
+            - name: tmp
+              emptyDir: {}

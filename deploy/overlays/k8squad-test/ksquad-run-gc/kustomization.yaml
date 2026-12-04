@@ -1,0 +1,10 @@
+# ISI-8174: the Option-2 DevOps stopgap GC component. Referenced from the
+# k8squad-test overlay kustomization. Self-contained in the ksquad-run-gc
+# namespace with its own SA + cluster-scoped RBAC + hourly CronJob.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+  - cronjob.yaml

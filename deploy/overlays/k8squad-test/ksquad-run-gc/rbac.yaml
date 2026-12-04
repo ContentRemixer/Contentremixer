@@ -1,0 +1,35 @@
+# ISI-8174: least-privilege cluster authority for the GC.
+#
+# The GC must LIST runs across ALL namespaces (the k8squad team namespaces
+# ksquad-team-*-squad-* are created dynamically, so the binding is cluster-wide,
+# not per-namespace) and DELETE the terminal ones. It is deliberately scoped to
+# exactly ONE resource (`runs` in group `ksquad.io`) and three verbs — it can
+# touch nothing else on the shared cluster, and in particular no ContentRemixer
+# resource and no other ksquad.io kind (agents/teams/projects/sandboxes/...).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ksquad-run-gc
+  labels:
+    app.kubernetes.io/name: ksquad-run-gc
+    app.kubernetes.io/part-of: cluster-hygiene
+rules:
+  - apiGroups: ["ksquad.io"]
+    resources: ["runs"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ksquad-run-gc
+  labels:
+    app.kubernetes.io/name: ksquad-run-gc
+    app.kubernetes.io/part-of: cluster-hygiene
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ksquad-run-gc
+subjects:
+  - kind: ServiceAccount
+    name: ksquad-run-gc
+    namespace: ksquad-run-gc

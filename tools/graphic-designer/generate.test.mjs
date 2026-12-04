@@ -12,7 +12,7 @@ import {
   wrapText,
 } from "./lib/card.mjs";
 import { MAX_DATA_URL_BYTES, pngToDataUrl, reportResult, publishAsset } from "./lib/publish.mjs";
-import { resolveConfig, run } from "./generate.mjs";
+import { resolveConfig, run, renderSize, RENDER_MAX_WIDTH } from "./generate.mjs";
 
 test("escapeXml neutralizes all five XML metacharacters", () => {
   assert.equal(escapeXml(`<a href="x">&'</a>`), "&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;");
@@ -82,6 +82,17 @@ test("buildCardSvg keeps body text clear of the anchor box (ISI-8166)", () => {
     Math.max(...baselines) < anchorTop,
     `last body baseline ${Math.max(...baselines)} must sit above anchor box top ${anchorTop}`,
   );
+});
+
+test("renderSize bounds width to RENDER_MAX_WIDTH and preserves aspect ratio (ISI-8177)", () => {
+  const r = renderSize(CARD);
+  assert.ok(r.width <= RENDER_MAX_WIDTH, "render width must not exceed the cap");
+  assert.equal(r.width, RENDER_MAX_WIDTH, "the 1200-wide card scales down to the cap");
+  // aspect ratio preserved (within integer rounding)
+  const ar = CARD.width / CARD.height;
+  assert.ok(Math.abs(r.width / r.height - ar) < 0.01, "aspect ratio preserved");
+  // a card already under the bound renders 1:1 (never upscaled)
+  assert.deepEqual(renderSize({ width: 400, height: 210 }), { width: 400, height: 210 });
 });
 
 test("pngToDataUrl encodes bytes and fails closed on empty/oversized", () => {

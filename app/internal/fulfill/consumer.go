@@ -23,6 +23,7 @@ package fulfill
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -65,6 +66,15 @@ type Store interface {
 	// idempotent by message id (ON CONFLICT DO NOTHING), which the loop relies on
 	// for a crash-safe post-then-mark delivery.
 	InsertMessage(ctx context.Context, m appcontent.ReviewMessage) error
+	// InsertAttachment stores a design deliverable's bytes as a blob served by
+	// URL (ISI-8207/8208). Keyed on a deterministic id (asset-<requestID>) so a
+	// retried delivery UPSERTs the same row rather than leaking duplicate blobs.
+	InsertAttachment(ctx context.Context, a appcontent.Attachment) error
+	// SetRequestAsset stamps the first-class asset reference (served URL + mime +
+	// dims) onto the request row so automated designs land on the SAME field an
+	// agent-delivered design does (ISI-8208), instead of only a markdown-image
+	// comment the FE cannot reliably render.
+	SetRequestAsset(ctx context.Context, id string, a appcontent.AssetRef) error
 }
 
 // Consumer is the fulfillment control loop. It is a controller-runtime
@@ -272,6 +282,19 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 // re-assertion, AC3) and advances the row to `delivered` (AC3/AC4). It is the
 // SOLE tenancy gate: a deliverable must never cross a ThreadID/content boundary.
 func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationRequest, d dispatch.Deliverable) error {
+	// ISI-8208: a design deliverable persists its generated image onto the
+	// request's FIRST-CLASS asset field (the same field an agent-delivered design
+	// lands on, ISI-8207) BEFORE the thread post and the status move — same
+	// fail-closed ordering as the thread post: a store failure leaves the row
+	// un-delivered (requeued) rather than "delivered" with no asset. Both writes
+	// are idempotent (blob id + stamp are keyed on the request), so a retried
+	// delivery re-stamps cleanly. The served URL it returns replaces the raw
+	// (truncation-prone, ISI-8177) data-URL in the thread markdown image.
+	assetURL, err := c.storeDesignAsset(ctx, req, d)
+	if err != nil {
+		return err
+	}
+
 	if req.ThreadID != "" {
 		// AC3 tenancy: re-assert the thread still belongs to this request's
 		// content immediately before posting, and REFUSE on mismatch. This is the
@@ -291,7 +314,7 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 			ID:            "fulfill-" + req.ID,
 			ThreadID:      req.ThreadID,
 			AuthorSubject: req.AssignedAgent,
-			Body:          deliverableBody(d),
+			Body:          deliverableBody(d, assetURL),
 			IsAgent:       true,
 		}
 		if err := c.Store.InsertMessage(ctx, msg); err != nil {
@@ -318,15 +341,57 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 	return nil
 }
 
+// storeDesignAsset persists a design deliverable's image onto the request's
+// first-class asset field (ISI-8208) and returns the served URL the thread
+// markdown image should reference. A prose deliverable (no AssetURL) is a no-op
+// returning "". The default media actor emits an inline data: URL — decoded to a
+// blob here (via the shared appcontent.BuildAsset the agent-delivery gate also
+// uses, so both paths land byte-identical assets) and served by
+// GET /v1/attachments/{id}; a non-default ASSET_SINK emits an already
+// browser-fetchable URL, which is stamped onto the field directly (no blob).
+func (c *Consumer) storeDesignAsset(ctx context.Context, req appcontent.IllustrationRequest, d dispatch.Deliverable) (string, error) {
+	if d.AssetURL == "" {
+		return "", nil // prose deliverable — nothing to store
+	}
+	if !strings.HasPrefix(d.AssetURL, "data:") {
+		// External sink: the URL is already browser-fetchable, so record it
+		// directly — there is no inline blob to decode or serve.
+		if err := c.Store.SetRequestAsset(ctx, req.ID, appcontent.AssetRef{URL: d.AssetURL}); err != nil {
+			return "", fmt.Errorf("stamp design asset: %w", err)
+		}
+		return d.AssetURL, nil
+	}
+	att, ref, err := appcontent.BuildAsset(req.ID, req.ContentID, d.AssetURL, "", 0, 0)
+	if err != nil {
+		// A succeeded actor that returned undecodable bytes is a wiring bug; treat
+		// it as a transient fulfillment failure (requeue → capped → failed) rather
+		// than delivering a broken asset.
+		return "", fmt.Errorf("build design asset: %w", err)
+	}
+	if err := c.Store.InsertAttachment(ctx, att); err != nil {
+		return "", fmt.Errorf("insert design asset: %w", err)
+	}
+	if err := c.Store.SetRequestAsset(ctx, req.ID, ref); err != nil {
+		return "", fmt.Errorf("stamp design asset: %w", err)
+	}
+	return ref.URL, nil
+}
+
 // deliverableBody renders a Deliverable into the review-thread message body. A
-// prose deliverable posts its text as-is; a design deliverable (ISI-8131 AC2)
-// posts the asset URL as a markdown image so the review UI renders the
-// illustration inline. When both are set (not expected today) the image follows
-// the prose.
-func deliverableBody(d dispatch.Deliverable) string {
+// prose deliverable posts its text as-is; a design deliverable posts a markdown
+// image so the review UI renders the illustration inline. assetURL is the
+// first-class served URL from storeDesignAsset (ISI-8208) — a stable, short
+// /v1/attachments/{id} link rather than the raw, truncation-prone data URL
+// (ISI-8177). It degrades to the deliverable's own AssetURL only if nothing was
+// stored. When both prose and an image are set (not expected today) the image
+// follows the prose.
+func deliverableBody(d dispatch.Deliverable, assetURL string) string {
 	body := d.Prose
-	if d.AssetURL != "" {
-		img := "![illustration](" + d.AssetURL + ")"
+	if assetURL == "" {
+		assetURL = d.AssetURL
+	}
+	if assetURL != "" {
+		img := "![illustration](" + assetURL + ")"
 		if body == "" {
 			body = img
 		} else {

@@ -582,13 +582,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())`,
 // GetIllustrationRequest returns one row by id, or ErrNotFound.
 func (s *Store) GetIllustrationRequest(ctx context.Context, id string) (IllustrationRequest, error) {
 	return s.scanRequest(s.pool.QueryRow(ctx, `
-SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, created_at, updated_at
+SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, created_at, updated_at
   FROM booth.illustration_requests WHERE id = $1`, id))
 }
 
 // ListIllustrationRequests returns rows matching the filter, newest-first.
 func (s *Store) ListIllustrationRequests(ctx context.Context, f RequestFilter) ([]IllustrationRequest, error) {
-	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, created_at, updated_at
+	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, created_at, updated_at
   FROM booth.illustration_requests`
 	var conds []string
 	var args []any
@@ -638,7 +638,7 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	var kind, status string
 	var anchor []byte
 	var threadID, lastError *string
-	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.AssetURL, &r.AssetMime, &r.AssetWidth, &r.AssetHeight, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IllustrationRequest{}, ErrNotFound
 		}
@@ -754,4 +754,72 @@ UPDATE booth.illustration_requests
 		return false, fmt.Errorf("content: mark delivered: %w", err)
 	}
 	return ct.RowsAffected() == 1, nil
+}
+
+// SetRequestAsset stamps the first-class design-asset reference onto a request
+// row (ISI-8207 Phase 1 BE). It is the store half of the delivery transition:
+// the gate stores the blob (InsertAttachment) then records the served URL +
+// metadata here, alongside (not replacing) the legacy text deliverable. The
+// write is unconditional on status — the gate has already validated the move to
+// `delivered` — and is a no-op-safe overwrite so a retried delivery re-stamps
+// the same values.
+func (s *Store) SetRequestAsset(ctx context.Context, id string, a AssetRef) error {
+	ct, err := s.pool.Exec(ctx, `
+UPDATE booth.illustration_requests
+   SET asset_url = $2, asset_mime = $3, asset_width = $4, asset_height = $5, updated_at = now()
+ WHERE id = $1`, id, a.URL, a.Mime, a.Width, a.Height)
+	if err != nil {
+		return fmt.Errorf("content: set request asset: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AssetRef is the stored asset's reference (URL + metadata) written onto a
+// request by SetRequestAsset.
+type AssetRef struct {
+	URL    string
+	Mime   string
+	Width  int
+	Height int
+}
+
+// InsertAttachment stores one binary asset's bytes (ISI-8207 Phase 1 BE). The id
+// is caller-supplied and deterministic (keyed on the request) so a retried
+// delivery UPSERTs the same row rather than piling up duplicate blobs. The bytes
+// are served by URL via GetAttachment, never base64-inlined into a comment.
+func (s *Store) InsertAttachment(ctx context.Context, a Attachment) error {
+	if _, err := s.pool.Exec(ctx, `
+INSERT INTO booth.attachments (id, content_id, mime, width, height, bytes, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, now())
+ON CONFLICT (id) DO UPDATE
+   SET content_id = EXCLUDED.content_id, mime = EXCLUDED.mime,
+       width = EXCLUDED.width, height = EXCLUDED.height, bytes = EXCLUDED.bytes`,
+		a.ID, nullStr(a.ContentID), a.Mime, a.Width, a.Height, a.Bytes); err != nil {
+		return fmt.Errorf("content: insert attachment: %w", err)
+	}
+	return nil
+}
+
+// GetAttachment returns one stored asset (bytes + metadata) by id, or
+// ErrNotFound. Authorization (§6.3 over the owning draft) is the gate's job.
+func (s *Store) GetAttachment(ctx context.Context, id string) (Attachment, error) {
+	var a Attachment
+	var contentID *string
+	err := s.pool.QueryRow(ctx, `
+SELECT id, content_id, mime, width, height, bytes, created_at
+  FROM booth.attachments WHERE id = $1`, id).
+		Scan(&a.ID, &contentID, &a.Mime, &a.Width, &a.Height, &a.Bytes, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Attachment{}, ErrNotFound
+	}
+	if err != nil {
+		return Attachment{}, fmt.Errorf("content: get attachment: %w", err)
+	}
+	if contentID != nil {
+		a.ContentID = *contentID
+	}
+	return a, nil
 }

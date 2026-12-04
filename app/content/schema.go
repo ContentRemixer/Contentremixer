@@ -132,10 +132,37 @@ ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS thread_id TEXT 
 -- NULL last_error (an empty string in the model).
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS retry_count INT NOT NULL DEFAULT 0;
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS last_error TEXT;
+-- ISI-8207 (Phase 1 BE): a delivered design is a first-class asset, not a text
+-- blob inside a review-thread comment. The asset's bytes live in booth.attachments
+-- (below), served by URL; these columns carry the reference (asset_url) plus its
+-- content type and pixel dimensions so the FE can render it without parsing a
+-- comment body. Additive + idempotent; pre-ISI-8207 rows and text-only
+-- deliverables read back empty/zero (back-compat).
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_url    TEXT NOT NULL DEFAULT '';
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_mime   TEXT NOT NULL DEFAULT '';
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_width  INT  NOT NULL DEFAULT 0;
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_height INT  NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS illustration_requests_assignee_idx
     ON booth.illustration_requests (assigned_agent, status);
 CREATE INDEX IF NOT EXISTS illustration_requests_owner_idx
     ON booth.illustration_requests (owner_subject);
+
+-- ISI-8207 (Phase 1 BE): the blob store for delivered design assets. Image bytes
+-- are persisted here and served by URL (GET /v1/attachments/{id}) so the asset is
+-- a proper attachment, NOT base64 inlined into a comment/draft — which removes the
+-- data-URL truncation bug class (ISI-8177). content_id scopes the blob to its draft
+-- for §6.3 authorization and ON DELETE CASCADE so deleting a draft drops its assets
+-- with it (matching comments/threads/requests/revisions). bytes is the raw image.
+CREATE TABLE IF NOT EXISTS booth.attachments (
+    id         TEXT        PRIMARY KEY,
+    content_id TEXT        REFERENCES booth.contents(id) ON DELETE CASCADE,
+    mime       TEXT        NOT NULL,
+    width      INT         NOT NULL DEFAULT 0,
+    height     INT         NOT NULL DEFAULT 0,
+    bytes      BYTEA       NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS attachments_content_idx ON booth.attachments (content_id);
 
 -- ISI-8063: lightweight pipeline-run records for recycle runs that never
 -- deposit a draft (hard failures) or are still in flight (transient states).

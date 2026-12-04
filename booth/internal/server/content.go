@@ -49,6 +49,36 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 		mux.Handle("GET "+prefix+"/{id}", s.protect(s.getIllustrationRequest))
 		mux.Handle("PATCH "+prefix+"/{id}", s.protect(s.updateIllustrationRequest))
 	}
+	// ISI-8207 (Phase 1 BE): serve a delivered design asset's bytes by URL. The
+	// asset is stored as a blob (booth.attachments), NOT base64-inlined into a
+	// comment — so a delivered design is retrievable without parsing prose.
+	mux.Handle("GET /v1/attachments/{id}", s.protect(s.getAttachment))
+}
+
+// getAttachment streams one stored asset's bytes with its content type (ISI-8207).
+// §6.3 is enforced through the gate on the owning draft; the bytes are written
+// raw, never base64-encoded back into JSON.
+func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	a, err := s.content.GetAttachment(r.Context(), sess, r.PathValue("id"))
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	mime := a.Mime
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.Itoa(len(a.Bytes)))
+	// Immutable blob (id is content-derived), so it is safe to cache hard.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(a.Bytes)
 }
 
 func (s *Server) listContents(w http.ResponseWriter, r *http.Request) {

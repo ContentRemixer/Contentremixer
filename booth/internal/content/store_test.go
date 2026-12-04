@@ -2,6 +2,7 @@ package content
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"testing"
@@ -15,14 +16,15 @@ import (
 // fakeRepo is an in-memory Repository so the §6.3 gate is testable without
 // Postgres. It performs NO authorization — persistence only.
 type fakeRepo struct {
-	fail      bool // every method errors when set (drives the gate's error paths)
-	contents  map[string]appcontent.Content
-	comments  map[string]appcontent.Comment
-	threads   map[string]appcontent.ReviewThread
-	messages  map[string][]appcontent.ReviewMessage
-	requests  map[string]appcontent.IllustrationRequest
-	revisions map[string][]appcontent.Revision // ISI-8179: per-content history
-	runs      []appcontent.RunRecord
+	fail        bool // every method errors when set (drives the gate's error paths)
+	contents    map[string]appcontent.Content
+	comments    map[string]appcontent.Comment
+	threads     map[string]appcontent.ReviewThread
+	messages    map[string][]appcontent.ReviewMessage
+	requests    map[string]appcontent.IllustrationRequest
+	revisions   map[string][]appcontent.Revision // ISI-8179: per-content history
+	runs        []appcontent.RunRecord
+	attachments map[string]appcontent.Attachment // ISI-8207: blob store
 
 	// beforeUpdate, when set, runs at the top of UpdateContent to simulate a
 	// concurrent writer landing between a caller's read and its CAS write.
@@ -31,12 +33,13 @@ type fakeRepo struct {
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		contents:  map[string]appcontent.Content{},
-		comments:  map[string]appcontent.Comment{},
-		threads:   map[string]appcontent.ReviewThread{},
-		messages:  map[string][]appcontent.ReviewMessage{},
-		requests:  map[string]appcontent.IllustrationRequest{},
-		revisions: map[string][]appcontent.Revision{},
+		contents:    map[string]appcontent.Content{},
+		comments:    map[string]appcontent.Comment{},
+		threads:     map[string]appcontent.ReviewThread{},
+		messages:    map[string][]appcontent.ReviewMessage{},
+		requests:    map[string]appcontent.IllustrationRequest{},
+		revisions:   map[string][]appcontent.Revision{},
+		attachments: map[string]appcontent.Attachment{},
 	}
 }
 
@@ -365,6 +368,38 @@ func (f *fakeRepo) UpdateIllustrationRequest(_ context.Context, id string, statu
 	}
 	f.requests[id] = r
 	return r, nil
+}
+
+func (f *fakeRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
+	if f.fail {
+		return errRepo
+	}
+	r, ok := f.requests[id]
+	if !ok {
+		return appcontent.ErrNotFound
+	}
+	r.AssetURL, r.AssetMime, r.AssetWidth, r.AssetHeight = a.URL, a.Mime, a.Width, a.Height
+	f.requests[id] = r
+	return nil
+}
+
+func (f *fakeRepo) InsertAttachment(_ context.Context, a appcontent.Attachment) error {
+	if f.fail {
+		return errRepo
+	}
+	f.attachments[a.ID] = a
+	return nil
+}
+
+func (f *fakeRepo) GetAttachment(_ context.Context, id string) (appcontent.Attachment, error) {
+	if f.fail {
+		return appcontent.Attachment{}, errRepo
+	}
+	a, ok := f.attachments[id]
+	if !ok {
+		return appcontent.Attachment{}, appcontent.ErrNotFound
+	}
+	return a, nil
 }
 
 // --- test scaffolding --------------------------------------------------------
@@ -1017,6 +1052,112 @@ func TestGate_AgentRequestKindAndDelivery(t *testing.T) {
 		if agentMsgs != 1 {
 			t.Fatalf("redelivery double-posted: want 1 agent message, got %d", agentMsgs)
 		}
+	}
+}
+
+// TestGate_DeliverDesignAsset covers ISI-8207 Phase 1 BE: a delivered design
+// persists a first-class asset reference (asset_url + mime + dims) on the
+// request AND stores the image bytes as a blob served by URL — never inlined as
+// base64. It also covers the back-compat (text-only) path, the data-URL
+// envelope strip + mime inference, and the "asset only on delivery" guard.
+func TestGate_DeliverDesignAsset(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+	alice := devrel("alice")
+	doc := mustCreate(t, s, alice, "hero")
+	gd := devrel(appcontent.DefaultAssigneeAgent)
+	delivered := appcontent.IllustrationDelivered
+	inProgress := appcontent.IllustrationInProgress
+
+	// A 1x1 PNG — real bytes so http.DetectContentType and base64 round-trip.
+	png := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+	}
+	b64 := base64.StdEncoding.EncodeToString(png)
+
+	// Happy path: a design request (no thread needed) delivers an asset.
+	req, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "hero diagram"})
+	if err != nil {
+		t.Fatalf("create request: %v", err)
+	}
+
+	// An asset on a non-delivery transition is rejected (mirrors the deliverable rule).
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, req.ID, UpdateIllustrationRequestPayload{
+		Status: &inProgress, Asset: &AssetUpload{Mime: "image/png", Data: b64},
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("asset on non-delivery: want ErrBadRequest, got %v", err)
+	}
+
+	out, err := s.UpdateIllustrationRequest(ctx, gd, req.ID, UpdateIllustrationRequestPayload{
+		Status: &delivered,
+		Asset:  &AssetUpload{Mime: "image/png", Data: b64, Width: 1, Height: 1},
+	})
+	if err != nil {
+		t.Fatalf("deliver asset: %v", err)
+	}
+	// The reference is persisted on the request — retrievable without a comment body.
+	wantURL := AttachmentURL("asset-" + req.ID)
+	if out.AssetURL != wantURL || out.AssetMime != "image/png" || out.AssetWidth != 1 || out.AssetHeight != 1 {
+		t.Fatalf("asset ref not stamped: %+v", out)
+	}
+	if out.Status != appcontent.IllustrationDelivered {
+		t.Fatalf("status: want delivered, got %q", out.Status)
+	}
+	// A re-read sees the same reference (not just the returned value).
+	got, err := s.GetIllustrationRequest(ctx, alice, req.ID)
+	if err != nil || got.AssetURL != wantURL {
+		t.Fatalf("re-read asset ref: %v %+v", err, got)
+	}
+
+	// The bytes are a stored blob, served by URL — NOT base64 inlined anywhere.
+	att, err := s.GetAttachment(ctx, alice, "asset-"+req.ID)
+	if err != nil {
+		t.Fatalf("get attachment: %v", err)
+	}
+	if string(att.Bytes) != string(png) || att.Mime != "image/png" || att.ContentID != doc.ID {
+		t.Fatalf("blob wrong: mime=%q contentID=%q bytes=%d", att.Mime, att.ContentID, len(att.Bytes))
+	}
+
+	// §6.3: a stranger cannot fetch the blob of someone else's draft.
+	if _, err := s.GetAttachment(ctx, devrel("mallory"), "asset-"+req.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger blob read: want ErrForbidden, got %v", err)
+	}
+
+	// data-URL envelope is stripped and the mime inferred when the payload omits it.
+	req2, _ := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "second"})
+	out2, err := s.UpdateIllustrationRequest(ctx, gd, req2.ID, UpdateIllustrationRequestPayload{
+		Status: &delivered,
+		Asset:  &AssetUpload{Data: "data:image/png;base64," + b64},
+	})
+	if err != nil {
+		t.Fatalf("deliver data-url asset: %v", err)
+	}
+	if out2.AssetMime != "image/png" {
+		t.Fatalf("data-url mime adopt: want image/png, got %q", out2.AssetMime)
+	}
+
+	// Back-compat: a text-only delivery still works and stamps NO asset.
+	thread, _ := s.CreateReview(ctx, alice, doc.ID, CreateReviewRequest{Subject: "s", Body: "b"})
+	req3, _ := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "text", ThreadID: thread.ID})
+	out3, err := s.UpdateIllustrationRequest(ctx, gd, req3.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "words only"})
+	if err != nil {
+		t.Fatalf("text-only deliver: %v", err)
+	}
+	if out3.AssetURL != "" || out3.AssetMime != "" {
+		t.Fatalf("text-only delivery should carry no asset: %+v", out3)
+	}
+	if _, ok := repo.attachments["asset-"+req3.ID]; ok {
+		t.Fatal("text-only delivery wrote a blob")
+	}
+
+	// A delivery whose asset decodes to nothing is a bad request.
+	req4, _ := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "empty"})
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, req4.ID, UpdateIllustrationRequestPayload{
+		Status: &delivered, Asset: &AssetUpload{Mime: "image/png", Data: ""},
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("empty asset: want ErrBadRequest, got %v", err)
 	}
 }
 

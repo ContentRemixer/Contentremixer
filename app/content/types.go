@@ -458,10 +458,37 @@ type AgentRequest struct {
 	// (ISI-8133 S1): each failed fulfillment increments RetryCount and records
 	// LastError, until a caller-supplied cap moves the row to IllustrationFailed.
 	// Zero/empty for requests that have never been through a failed fulfillment.
-	RetryCount int       `json:"retryCount,omitempty"`
-	LastError  string    `json:"lastError,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	RetryCount int    `json:"retryCount,omitempty"`
+	LastError  string `json:"lastError,omitempty"`
+	// Asset* are the first-class design-asset reference (ISI-8207, Phase 1 BE):
+	// a delivered design persists its generated image as a stored blob served by
+	// URL (AssetURL → GET /v1/attachments/{id}), NOT as base64 inlined in a
+	// thread comment. AssetMime is the blob's content type; AssetWidth/Height are
+	// the pixel dimensions when known. All empty/zero for text-only deliverables
+	// and pre-ISI-8207 rows (back-compat). Serializing these into the content
+	// read API + wiring the media actor to populate them is the sibling story.
+	AssetURL    string    `json:"assetUrl,omitempty"`
+	AssetMime   string    `json:"assetMime,omitempty"`
+	AssetWidth  int       `json:"assetWidth,omitempty"`
+	AssetHeight int       `json:"assetHeight,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// Attachment is one stored binary asset served by URL (ISI-8207, Phase 1 BE):
+// the bytes of a delivered design live here (booth.attachments) rather than
+// base64-inlined into a review-thread comment, which removes the data-URL
+// truncation bug class (ISI-8177). ContentID scopes the blob to its draft for
+// §6.3 authorization; Bytes is the raw image. The read model omits Bytes from
+// JSON — the bytes are streamed by the serving route, never JSON-encoded.
+type Attachment struct {
+	ID        string    `json:"id"`
+	ContentID string    `json:"contentId"`
+	Mime      string    `json:"mime"`
+	Width     int       `json:"width,omitempty"`
+	Height    int       `json:"height,omitempty"`
+	Bytes     []byte    `json:"-"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // IllustrationRequest is the back-compat name for AgentRequest: the original

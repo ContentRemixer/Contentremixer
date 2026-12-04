@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,25 +28,27 @@ import (
 type memRepo struct {
 	fail bool // ListContents errors when set (drives the 500 path)
 
-	contents  map[string]appcontent.Content
-	comments  map[string]appcontent.Comment
-	threads   map[string]appcontent.ReviewThread
-	messages  map[string][]appcontent.ReviewMessage
-	requests  map[string]appcontent.IllustrationRequest
-	revisions map[string][]appcontent.Revision // ISI-8179 S1
-	runs      []appcontent.RunRecord
+	contents    map[string]appcontent.Content
+	comments    map[string]appcontent.Comment
+	threads     map[string]appcontent.ReviewThread
+	messages    map[string][]appcontent.ReviewMessage
+	requests    map[string]appcontent.IllustrationRequest
+	revisions   map[string][]appcontent.Revision // ISI-8179 S1
+	runs        []appcontent.RunRecord
+	attachments map[string]appcontent.Attachment // ISI-8207
 }
 
 var errBoom = errors.New("boom")
 
 func newMemRepo() *memRepo {
 	return &memRepo{
-		contents:  map[string]appcontent.Content{},
-		comments:  map[string]appcontent.Comment{},
-		threads:   map[string]appcontent.ReviewThread{},
-		messages:  map[string][]appcontent.ReviewMessage{},
-		requests:  map[string]appcontent.IllustrationRequest{},
-		revisions: map[string][]appcontent.Revision{},
+		contents:    map[string]appcontent.Content{},
+		comments:    map[string]appcontent.Comment{},
+		threads:     map[string]appcontent.ReviewThread{},
+		messages:    map[string][]appcontent.ReviewMessage{},
+		requests:    map[string]appcontent.IllustrationRequest{},
+		revisions:   map[string][]appcontent.Revision{},
+		attachments: map[string]appcontent.Attachment{},
 	}
 }
 
@@ -292,6 +295,32 @@ func (f *memRepo) UpdateIllustrationRequest(_ context.Context, id string, status
 	return r, nil
 }
 
+func (f *memRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
+	r, ok := f.requests[id]
+	if !ok {
+		return appcontent.ErrNotFound
+	}
+	r.AssetURL, r.AssetMime, r.AssetWidth, r.AssetHeight = a.URL, a.Mime, a.Width, a.Height
+	f.requests[id] = r
+	return nil
+}
+
+func (f *memRepo) InsertAttachment(_ context.Context, a appcontent.Attachment) error {
+	if f.attachments == nil {
+		f.attachments = map[string]appcontent.Attachment{}
+	}
+	f.attachments[a.ID] = a
+	return nil
+}
+
+func (f *memRepo) GetAttachment(_ context.Context, id string) (appcontent.Attachment, error) {
+	a, ok := f.attachments[id]
+	if !ok {
+		return appcontent.Attachment{}, appcontent.ErrNotFound
+	}
+	return a, nil
+}
+
 var _ content.Repository = (*memRepo)(nil)
 
 // memRepoForTest captures the last memRepo built for tests that inject
@@ -478,6 +507,59 @@ func TestContentRoutes_Lifecycle(t *testing.T) {
 	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, alice, `{"status":"accepted"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner accept: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestContentRoutes_AttachmentServing covers ISI-8207 Phase 1 BE over HTTP: a
+// design delivered with an asset payload stamps the request with a served
+// asset_url, and GET /v1/attachments/{id} streams the raw bytes with the stored
+// content type (never base64) — §6.3-gated on the owning draft.
+func TestContentRoutes_AttachmentServing(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+	gd := tokenFor(t, codec, appcontent.DefaultAssigneeAgent, auth.RoleDevRel)
+	bob := tokenFor(t, codec, "bob", auth.RoleDevRel)
+
+	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"post","bodyMd":"# body"}`)
+	var doc appcontent.Content
+	_ = json.Unmarshal(rec.Body.Bytes(), &doc)
+
+	rec = do(t, h, "POST", "/v1/illustration-requests", alice, `{"contentId":"`+doc.ID+`","brief":"hero"}`)
+	var req appcontent.IllustrationRequest
+	_ = json.Unmarshal(rec.Body.Bytes(), &req)
+
+	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+	b64 := base64.StdEncoding.EncodeToString(png)
+	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, gd,
+		`{"status":"delivered","asset":{"mime":"image/png","data":"`+b64+`","width":2,"height":3}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deliver asset: %d %s", rec.Code, rec.Body.String())
+	}
+	var delivered appcontent.IllustrationRequest
+	_ = json.Unmarshal(rec.Body.Bytes(), &delivered)
+	wantURL := "/v1/attachments/asset-" + req.ID
+	if delivered.AssetURL != wantURL || delivered.AssetWidth != 2 || delivered.AssetHeight != 3 {
+		t.Fatalf("asset ref on response: %+v", delivered)
+	}
+
+	// The owner fetches the raw bytes with the stored content type.
+	rec = do(t, h, "GET", wantURL, alice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("serve asset: %d %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content-type: want image/png, got %q", ct)
+	}
+	if rec.Body.String() != string(png) {
+		t.Fatalf("served bytes differ from stored blob")
+	}
+
+	// §6.3: a stranger cannot fetch the blob; an unknown id is 404.
+	if rec = do(t, h, "GET", wantURL, bob, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("stranger serve: want 403, got %d", rec.Code)
+	}
+	if rec = do(t, h, "GET", "/v1/attachments/nope", alice, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing attachment: want 404, got %d", rec.Code)
 	}
 }
 

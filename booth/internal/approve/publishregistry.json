@@ -1,0 +1,50 @@
+{
+  "article": {
+    "labels": ["publish", "content:article"],
+    "titlePrefix": "[Article] ",
+    "bodyField": "Body / source notes",
+    "fields": [
+      { "from": "title", "label": "Title", "required": true, "source": "titleOrDraft" },
+      { "from": "category", "label": "Category", "required": true, "validate": "enum",
+        "enum": ["Kubernetes", "OpenTelemetry", "CloudNative News", "OTel News", "Security"] },
+      { "from": "youtubeid", "label": "YouTube video ID" },
+      { "from": "tags", "label": "Tags" },
+      { "from": "publishdate", "label": "Publish date" },
+      { "from": "description", "label": "Short description", "required": true },
+      { "label": "Body / source notes", "required": true },
+      { "from": "featured", "label": "Featured on home?", "transform": "yesno" }
+    ]
+  },
+  "news": {
+    "labels": ["publish", "content:news"],
+    "titlePrefix": "[News] ",
+    "bodyField": "Body",
+    "fields": [
+      { "from": "newsstream", "label": "News stream", "required": true, "validate": "enum",
+        "enum": ["CloudNative News", "OTel News"] },
+      { "from": "issuenumber", "label": "Issue number", "required": true, "validate": "int" },
+      { "from": "publishdate", "label": "Publish date" },
+      { "from": "sourceurl", "label": "Canonical source URL", "required": true, "validate": "url" },
+      { "from": "title", "label": "Title", "required": true, "source": "titleOrDraft" },
+      { "from": "description", "label": "Short description", "required": true },
+      { "label": "Body", "required": true }
+    ]
+  },
+  "livestream": {
+    "labels": ["publish", "content:livestream"],
+    "titlePrefix": "[Livestream] ",
+    "bodyField": "Description",
+    "fields": [
+      { "from": "title", "label": "Title", "required": true, "source": "titleOrDraft" },
+      { "from": "category", "label": "Category", "required": true, "validate": "enum",
+        "enum": ["Kubernetes", "OpenTelemetry", "CloudNative News", "OTel News", "Security"] },
+      { "from": "startsat", "label": "Starts at", "required": true },
+      { "from": "status", "label": "Status", "required": true, "validate": "enum",
+        "enum": ["scheduled", "live", "past"] },
+      { "from": "registrationurl", "label": "Registration URL" },
+      { "from": "youtubeid", "label": "YouTube video ID" },
+      { "from": "tags", "label": "Tags" },
+      { "label": "Description", "required": true }
+    ]
+  }
+}

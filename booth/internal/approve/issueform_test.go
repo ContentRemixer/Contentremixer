@@ -20,6 +20,19 @@ import (
 
 var reFormSplit = regexp.MustCompile(`(?m)^###[ \t]+`)
 
+// validCategories is the oracle's OWN copy of the site Category set (article +
+// livestream dropdowns in article.yml / livestream.yml, single-sourced from the
+// website's src/content/taxonomy.ts). Kept here, independent of the booth
+// registry's enum, so the round-trip test fails if the registry ever drifts
+// from the website contract rather than silently agreeing with itself.
+var validCategories = map[string]bool{
+	"Kubernetes":       true,
+	"OpenTelemetry":    true,
+	"CloudNative News": true,
+	"OTel News":        true,
+	"Security":         true,
+}
+
 // oracleParseForm reproduces scripts/publish-issue.ts parseForm().
 func oracleParseForm(body string) map[string]string {
 	out := map[string]string{}
@@ -74,6 +87,119 @@ func oracleNewsOK(t *testing.T, f map[string]string) {
 	}
 	if u := f["Canonical source URL"]; !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 		t.Fatalf("website parser would reject: source URL %q not http(s)", u)
+	}
+}
+
+// oracleLivestreamOK applies the website's buildLivestream required-field check
+// (scripts/publish-issue.ts): Title, Category (valid), Starts at, Status,
+// Description must all be present.
+func oracleLivestreamOK(t *testing.T, f map[string]string) {
+	t.Helper()
+	for _, k := range []string{"Title", "Category", "Starts at", "Status", "Description"} {
+		if strings.TrimSpace(f[k]) == "" {
+			t.Fatalf("website parser would reject: livestream %q is empty (have %#v)", k, f)
+		}
+	}
+	if !validCategories[f["Category"]] {
+		t.Fatalf("website parser would reject: unknown livestream Category %q", f["Category"])
+	}
+}
+
+// --- Registry fidelity oracle: every entry round-trips -----------------------
+//
+// The gate for WS1a (ISI-8199): for EACH content type in the embedded registry,
+// serialize a valid draft and feed it back through the website parser port.
+// A registry entry with no sample here fails the test — so adding a content
+// type forces a fidelity sample, keeping the serializer honest against the
+// website's own publish-issue.ts contract (the offline proof; the authoritative
+// astro-check + Zod proof is deferred to WS6 / ISI-8194).
+
+func TestRegistry_EveryEntryRoundTrips(t *testing.T) {
+	samples := map[string]appcontent.Content{
+		"article": {Title: "draft fallback", BodyMD: strings.Join([]string{
+			"---",
+			"publishMode: issue-form",
+			"contentType: article",
+			"title: Tracing a Go service with OpenTelemetry",
+			"category: OpenTelemetry",
+			"youtubeId: dQw4w9WgXcQ",
+			"tags: tracing, go",
+			"publishDate: 2026-12-04",
+			"description: A hands-on walkthrough.",
+			"featured: yes",
+			"---",
+			"The article body.",
+		}, "\n")},
+		"news": {BodyMD: strings.Join([]string{
+			"---",
+			"publishMode: issue-form",
+			"contentType: news",
+			"title: OTel News #42",
+			"newsStream: OTel News",
+			"issueNumber: 42",
+			"sourceUrl: https://example.com/42",
+			"publishDate: 2026-12-04",
+			"description: This week in OpenTelemetry.",
+			"---",
+			"- A shipped",
+		}, "\n")},
+		"livestream": {BodyMD: strings.Join([]string{
+			"---",
+			"publishMode: issue-form",
+			"contentType: livestream",
+			"title: Observability Office Hours",
+			"category: OpenTelemetry",
+			"startsAt: 2026-01-15T17:00:00Z",
+			"status: scheduled",
+			"registrationUrl: https://example.com/register",
+			"tags: live, otel",
+			"---",
+			"Join us for a live walkthrough.",
+		}, "\n")},
+	}
+	oracles := map[string]func(*testing.T, map[string]string){
+		"article":    oracleArticleOK,
+		"news":       oracleNewsOK,
+		"livestream": oracleLivestreamOK,
+	}
+
+	for ct := range registry {
+		ct := ct
+		t.Run(ct, func(t *testing.T) {
+			c, ok := samples[ct]
+			if !ok {
+				t.Fatalf("registry type %q has no fidelity sample — add a valid draft so the oracle covers it", ct)
+			}
+			oracle, ok := oracles[ct]
+			if !ok {
+				t.Fatalf("registry type %q has no website-parser oracle — port its buildX() required-field check", ct)
+			}
+			form, err := buildIssueForm(c)
+			if err != nil {
+				t.Fatalf("buildIssueForm(%s): %v", ct, err)
+			}
+			if form == nil {
+				t.Fatalf("%s: expected an issue-form publish, got nil (legacy path)", ct)
+			}
+			// publish + content:<ct>, and NEVER a recycle:* label (that drives the
+			// other, homelab-operator engine).
+			if want := []string{"publish", "content:" + ct}; strings.Join(form.Labels, ",") != strings.Join(want, ",") {
+				t.Fatalf("%s labels = %v, want %v", ct, form.Labels, want)
+			}
+			for _, l := range form.Labels {
+				if strings.HasPrefix(l, "recycle:") {
+					t.Fatalf("%s must NOT set recycle:* label, got %q", ct, l)
+				}
+			}
+			if strings.TrimSpace(form.Title) == "" || !strings.HasPrefix(form.Title, "[") {
+				t.Fatalf("%s issue title missing prefix: %q", ct, form.Title)
+			}
+			// Front-matter must never leak into the serialized form body.
+			if strings.Contains(form.Body, "publishMode") || strings.Contains(form.Body, "contentType") {
+				t.Fatalf("%s front-matter leaked into issue body:\n%s", ct, form.Body)
+			}
+			oracle(t, oracleParseForm(form.Body))
+		})
 	}
 }
 

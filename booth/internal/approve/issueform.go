@@ -1,8 +1,12 @@
 package approve
 
 import (
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+
+	_ "embed"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 )
@@ -24,68 +28,76 @@ import (
 //
 //	---
 //	publishMode: issue-form
-//	contentType: article          # or: news
+//	contentType: article          # or: news | livestream
 //	title: Tracing with OpenTelemetry   # optional; defaults to the draft Title
-//	category: OpenTelemetry        # article only; one of the site categories
-//	youtubeId: dQw4w9WgXcQ         # article only, optional
+//	category: OpenTelemetry        # one of the site categories
+//	youtubeId: dQw4w9WgXcQ         # optional
 //	tags: tracing, metrics         # optional, comma-separated
 //	publishDate: 2026-12-04        # optional, YYYY-MM-DD
-//	description: One paragraph for the card and OG preview.
+//	description: One paragraph for the card and OG preview.  # article/news
 //	featured: yes                  # article only, optional (yes/no)
 //	newsStream: OTel News          # news only: CloudNative News | OTel News
 //	issueNumber: 42                # news only
 //	sourceUrl: https://…           # news only (canonical source)
+//	startsAt: 2026-01-15T17:00:00Z # livestream only
+//	status: scheduled              # livestream only: scheduled | live | past
+//	registrationUrl: https://…     # livestream only, optional
 //	---
-//	<markdown body — the article/news content>
+//	<markdown body — the article/news content, or the livestream description>
 //
 // A draft WITHOUT `publishMode: issue-form` (no front-matter, or ordinary Astro
 // front-matter) is published the legacy way: a direct file PR. So the adapter
 // is fully backward compatible and self-describing — the destination repo is
 // chosen by the DevRelPersona DeliveryRoute (ISI-8059), the *mechanism* and
 // form fields by the draft itself.
+//
+// WS1a (ISI-8199) replaced the per-type hardcoded field sets PR #193 shipped
+// with a config registry (publishregistry.json, embedded below). A new content
+// type / label / destination field is now a registry edit, not booth code: the
+// engine picks the spec for the draft's contentType, maps each front-matter key
+// to its form label, runs the declared validators, and serializes the
+// "### <label>" blocks scripts/publish-issue.ts parses back. The registry seeds
+// article + news + livestream; livestream exists only to prove the serializer is
+// zero-code-extensible (the website already ships livestream.yml).
 
-// Website Issue Form field labels — the exact `### <label>` keys
-// scripts/publish-issue.ts parses. Kept verbatim from
-// isItObservable/isitobservable-website/.github/ISSUE_TEMPLATE/{article,news}.yml.
-const (
-	fTitle       = "Title"
-	fCategory    = "Category"
-	fYouTube     = "YouTube video ID"
-	fTags        = "Tags"
-	fPublishDate = "Publish date"
-	fShortDesc   = "Short description"
-	fArticleBody = "Body / source notes"
-	fFeatured    = "Featured on home?"
-
-	fNewsStream = "News stream"
-	fIssueNum   = "Issue number"
-	fSourceURL  = "Canonical source URL"
-	fNewsBody   = "Body"
-)
-
-// publishIssueLabel fires the destination repo's publish-content.yml Action.
-// contentTypeLabel selects the form the parser dispatches to. We deliberately
-// do NOT set the `recycle:*` labels the same forms also carry — those drive the
-// OTHER (homelab operator) engine, and only one engine may draft a given issue.
-const publishIssueLabel = "publish"
-
-// validCategories mirrors the Category dropdown in article.yml (kept in sync
-// with the website's src/content/taxonomy.ts by its validate-templates.yml).
-// scripts/publish-issue.ts maps these labels to collection ids, so a value
-// outside this set makes the website build fail — we reject it here first.
-var validCategories = map[string]bool{
-	"Kubernetes":       true,
-	"OpenTelemetry":    true,
-	"CloudNative News": true,
-	"OTel News":        true,
-	"Security":         true,
+// fieldSpec is one form field in registry order. Value source precedence:
+//   - label == typeSpec.BodyField → the draft's markdown body
+//   - Source == "titleOrDraft"     → front-matter[From], else the draft Title
+//   - otherwise                    → front-matter[From] (empty if absent)
+//
+// Transform ("yesno") is applied before validation; Validate ("enum"|"int"|
+// "url") runs only on a non-empty value, so an optional field stays optional.
+type fieldSpec struct {
+	From      string   `json:"from"`      // front-matter key (already lower-cased by the parser)
+	Label     string   `json:"label"`     // exact `### <label>` the website parser reads
+	Required  bool     `json:"required"`  // empty → ErrInvalid (fail closed before any GitHub call)
+	Validate  string   `json:"validate"`  // "" | "enum" | "int" | "url"
+	Enum      []string `json:"enum"`      // allowed values when Validate == "enum"
+	Source    string   `json:"source"`    // "" | "titleOrDraft"
+	Transform string   `json:"transform"` // "" | "yesno"
 }
 
-// validNewsStreams mirrors the News stream dropdown in news.yml; the value
-// selects the collection (cloudnative-news / otel-news).
-var validNewsStreams = map[string]bool{
-	"CloudNative News": true,
-	"OTel News":        true,
+// typeSpec is one content type's publish contract.
+type typeSpec struct {
+	Labels      []string    `json:"labels"`      // issue labels; NEVER a recycle:* label (that drives the other engine)
+	TitlePrefix string      `json:"titlePrefix"` // cosmetic issue-title prefix, e.g. "[Article] "
+	BodyField   string      `json:"bodyField"`   // the field label that carries the draft body
+	Fields      []fieldSpec `json:"fields"`      // emitted in this order
+}
+
+//go:embed publishregistry.json
+var registryJSON []byte
+
+// registry is the embedded default, parsed once at init. A malformed embed is a
+// build-time constant error, so panicking here can only fire in CI, never prod.
+var registry = mustLoadRegistry(registryJSON)
+
+func mustLoadRegistry(raw []byte) map[string]typeSpec {
+	var r map[string]typeSpec
+	if err := json.Unmarshal(raw, &r); err != nil {
+		panic("approve: invalid publishregistry.json: " + err.Error())
+	}
+	return r
 }
 
 // issueFormPublish is a ready-to-file website publish issue.
@@ -93,7 +105,7 @@ type issueFormPublish struct {
 	Title    string   // issue title (cosmetic; the parser reads the Title field, not this)
 	Body     string   // the "### <label>\n\n<value>" issue-form serialization
 	Labels   []string // publish + content:<type>
-	TypeHint string   // "article" | "news", for logging/results
+	TypeHint string   // the registry content type, for logging/results
 }
 
 // field is one (label, value) pair emitted into the issue-form body in form
@@ -107,8 +119,8 @@ type field struct {
 // buildIssueForm returns the website publish issue for c, or (nil, nil) when c
 // is not an issue-form draft (legacy direct-PR path). It fails CLOSED with
 // ErrInvalid on a declared-but-malformed issue-form draft (unknown content
-// type, missing required field, bad category/stream) so the HTTP layer maps it
-// to 400 BEFORE any GitHub call — the same failures the website parser would
+// type, missing required field, bad category/stream/url) so the HTTP layer maps
+// it to 400 BEFORE any GitHub call — the same failures the website parser would
 // raise, caught one hop earlier.
 func buildIssueForm(c appcontent.Content) (*issueFormPublish, error) {
 	meta, body, ok := parseFrontMatter(c.BodyMD)
@@ -116,86 +128,95 @@ func buildIssueForm(c appcontent.Content) (*issueFormPublish, error) {
 		return nil, nil // legacy direct-PR draft
 	}
 
-	title := firstNonEmpty(meta["title"], c.Title)
-	if title == "" {
-		return nil, fmt.Errorf("publish: issue-form draft has no title: %w", ErrInvalid)
+	ct := strings.ToLower(strings.TrimSpace(meta["contenttype"]))
+	if ct == "" {
+		return nil, fmt.Errorf("publish: issue-form draft missing contentType (%s): %w", registryTypes(), ErrInvalid)
 	}
+	spec, found := registry[ct]
+	if !found {
+		return nil, fmt.Errorf("publish: issue-form draft has unknown contentType %q (want %s): %w", meta["contenttype"], registryTypes(), ErrInvalid)
+	}
+
 	body = strings.TrimSpace(body)
-	if body == "" {
-		return nil, fmt.Errorf("publish: issue-form draft has an empty body: %w", ErrInvalid)
+
+	var issueTitle string
+	fields := make([]field, 0, len(spec.Fields))
+	for _, fs := range spec.Fields {
+		val, err := resolveField(fs, spec.BodyField, meta, c.Title, body)
+		if err != nil {
+			return nil, err
+		}
+		if fs.Source == "titleOrDraft" {
+			issueTitle = val
+		}
+		fields = append(fields, field{label: fs.Label, value: val})
 	}
 
-	switch strings.ToLower(strings.TrimSpace(meta["contenttype"])) {
-	case "article":
-		return buildArticleForm(title, body, meta)
-	case "news":
-		return buildNewsForm(title, body, meta)
-	case "":
-		return nil, fmt.Errorf("publish: issue-form draft missing contentType (article|news): %w", ErrInvalid)
+	return &issueFormPublish{
+		Title:    spec.TitlePrefix + issueTitle,
+		Body:     serializeForm(fields),
+		Labels:   spec.Labels,
+		TypeHint: ct,
+	}, nil
+}
+
+// resolveField computes one field's value, applies its transform, and enforces
+// its required/validate contract. It returns ErrInvalid on any violation.
+func resolveField(fs fieldSpec, bodyField string, meta map[string]string, draftTitle, body string) (string, error) {
+	var val string
+	switch {
+	case fs.Label == bodyField:
+		val = body
+	case fs.Source == "titleOrDraft":
+		val = firstNonEmpty(meta[fs.From], draftTitle)
 	default:
-		return nil, fmt.Errorf("publish: issue-form draft has unknown contentType %q: %w", meta["contenttype"], ErrInvalid)
+		val = strings.TrimSpace(meta[fs.From])
 	}
+
+	if fs.Transform == "yesno" {
+		val = normalizeYesNo(val)
+	}
+
+	if fs.Required && strings.TrimSpace(val) == "" {
+		return "", fmt.Errorf("publish: %s is required: %w", fs.Label, ErrInvalid)
+	}
+
+	if strings.TrimSpace(val) != "" {
+		switch fs.Validate {
+		case "enum":
+			if !inEnum(val, fs.Enum) {
+				return "", fmt.Errorf("publish: %s %q is not one of %v: %w", fs.Label, val, fs.Enum, ErrInvalid)
+			}
+		case "int":
+			if !containsDigit(val) {
+				return "", fmt.Errorf("publish: %s %q must contain a positive integer: %w", fs.Label, val, ErrInvalid)
+			}
+		case "url":
+			if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
+				return "", fmt.Errorf("publish: %s %q must be an http(s) URL: %w", fs.Label, val, ErrInvalid)
+			}
+		}
+	}
+	return val, nil
 }
 
-func buildArticleForm(title, body string, meta map[string]string) (*issueFormPublish, error) {
-	category := strings.TrimSpace(meta["category"])
-	if !validCategories[category] {
-		return nil, fmt.Errorf("publish: article category %q is not one of the site categories: %w", category, ErrInvalid)
+func inEnum(v string, enum []string) bool {
+	for _, e := range enum {
+		if v == e {
+			return true
+		}
 	}
-	desc := strings.TrimSpace(meta["description"])
-	if desc == "" {
-		return nil, fmt.Errorf("publish: article needs a description (Short description): %w", ErrInvalid)
-	}
-	fields := []field{
-		{fTitle, title},
-		{fCategory, category},
-		{fYouTube, strings.TrimSpace(meta["youtubeid"])},
-		{fTags, strings.TrimSpace(meta["tags"])},
-		{fPublishDate, strings.TrimSpace(meta["publishdate"])},
-		{fShortDesc, desc},
-		{fArticleBody, body},
-		{fFeatured, normalizeYesNo(meta["featured"])},
-	}
-	return &issueFormPublish{
-		Title:    "[Article] " + title,
-		Body:     serializeForm(fields),
-		Labels:   []string{publishIssueLabel, "content:article"},
-		TypeHint: "article",
-	}, nil
+	return false
 }
 
-func buildNewsForm(title, body string, meta map[string]string) (*issueFormPublish, error) {
-	stream := strings.TrimSpace(meta["newsstream"])
-	if !validNewsStreams[stream] {
-		return nil, fmt.Errorf("publish: news stream %q must be CloudNative News or OTel News: %w", stream, ErrInvalid)
+// registryTypes lists the known content types, sorted, for error messages.
+func registryTypes() string {
+	types := make([]string, 0, len(registry))
+	for t := range registry {
+		types = append(types, t)
 	}
-	issueNum := strings.TrimSpace(meta["issuenumber"])
-	if !containsDigit(issueNum) {
-		return nil, fmt.Errorf("publish: news issueNumber %q must contain a positive integer: %w", issueNum, ErrInvalid)
-	}
-	sourceURL := strings.TrimSpace(meta["sourceurl"])
-	if !strings.HasPrefix(sourceURL, "http://") && !strings.HasPrefix(sourceURL, "https://") {
-		return nil, fmt.Errorf("publish: news sourceUrl %q must be an http(s) URL: %w", sourceURL, ErrInvalid)
-	}
-	desc := strings.TrimSpace(meta["description"])
-	if desc == "" {
-		return nil, fmt.Errorf("publish: news needs a description (Short description): %w", ErrInvalid)
-	}
-	fields := []field{
-		{fNewsStream, stream},
-		{fIssueNum, issueNum},
-		{fPublishDate, strings.TrimSpace(meta["publishdate"])},
-		{fSourceURL, sourceURL},
-		{fTitle, title},
-		{fShortDesc, desc},
-		{fNewsBody, body},
-	}
-	return &issueFormPublish{
-		Title:    "[News] " + title,
-		Body:     serializeForm(fields),
-		Labels:   []string{publishIssueLabel, "content:news"},
-		TypeHint: "news",
-	}, nil
+	sort.Strings(types)
+	return strings.Join(types, "|")
 }
 
 // serializeForm renders fields as the "### <label>\n\n<value>" blocks GitHub

@@ -87,28 +87,49 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 		}, nil
 	}
 
-	// 2. State + target guards (C2 deposits drafts with target set; fail closed
-	// rather than guess a path).
+	// 2. State guard.
 	if c.Status != appcontent.ContentInReview && c.Status != appcontent.ContentApproved {
 		g.audit(ctx, sess, id, false)
 		return PublishDraftResult{}, fmt.Errorf("%w: draft must be in_review or approved to publish (is %q)", ErrBadRequest, c.Status)
 	}
+
+	// 2a. Publish mechanism: a draft that declares `publishMode: issue-form`
+	// ships through the destination repo's own Issue-Form Action (Option B,
+	// ISI-8189); every other draft takes the legacy direct-PR path. Parse+
+	// validate before the target guard so a malformed issue-form draft 400s
+	// before any GitHub call.
+	form, err := buildIssueForm(c)
+	if err != nil {
+		g.audit(ctx, sess, id, false)
+		return PublishDraftResult{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+
+	// 2b. Target guard (C2 deposits drafts with target set; fail closed rather
+	// than guess). Both mechanisms need a destination repo; only the direct-PR
+	// path needs a file path (the issue-form repo computes its own path).
 	repo := strings.TrimSpace(c.TargetRepo)
 	path := strings.TrimSpace(c.TargetPath)
-	if repo == "" || !strings.Contains(strings.Trim(repo, "/"), "/") || path == "" {
+	if repo == "" || !strings.Contains(strings.Trim(repo, "/"), "/") || (form == nil && path == "") {
 		g.audit(ctx, sess, id, false)
 		return PublishDraftResult{}, fmt.Errorf("%w: draft has no publish target (targetRepo/targetPath)", ErrBadRequest)
 	}
 
 	// 3. Scrub gate — refuse before any GitHub call while unresolved findings
 	// remain (ISI-7970 acceptance; app/content.UnresolvedFindings is the shared
-	// C3/C4 contract).
+	// C3/C4 contract). Applies to BOTH mechanisms — an issue-form draft must not
+	// leak secrets into the publish issue either.
 	if blockers := appcontent.UnresolvedFindings(c.ScrubFindings); len(blockers) > 0 {
 		g.audit(ctx, sess, id, false)
 		return PublishDraftResult{}, fmt.Errorf("%w: %d finding(s) must be resolved or waived", ErrBlocked, len(blockers))
 	}
 
-	// 4. Publish: commit the body to the target path and open exactly one PR.
+	// 4a. Option-B issue-form path: file one labelled publish issue; the
+	// destination repo's Action opens the schema-correct PR.
+	if form != nil {
+		return g.publishIssueForm(ctx, sess, c, repo, form)
+	}
+
+	// 4b. Direct-PR path: commit the body to the target path and open one PR.
 	in := PublishInput{
 		Path:   path,
 		Body:   c.BodyMD,
@@ -155,6 +176,41 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 		Branch:     res.Branch,
 		Idempotent: res.Idempotent,
 		Approver:   sess.Subject,
+	}, nil
+}
+
+// publishIssueForm is the Option-B terminal step (ISI-8189): it files one
+// labelled publish issue in the destination repo (whose own Action turns it
+// into a schema-correct PR), records the issue URL + published status on the
+// draft, and soft-comments the origin issue. It mirrors the direct-PR path's
+// back-fill/comment/audit discipline. There is no PR number or branch here —
+// the destination repo owns both — so the result carries only the issue URL.
+func (g *DraftGate) publishIssueForm(ctx context.Context, sess auth.Session, c appcontent.Content, repo string, form *issueFormPublish) (PublishDraftResult, error) {
+	url, err := g.publisher.CreateIssue(ctx, repo, form.Title, form.Body, form.Labels)
+	if err != nil {
+		g.audit(ctx, sess, c.ID, false)
+		if errors.Is(err, ErrInvalid) {
+			return PublishDraftResult{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+		}
+		return PublishDraftResult{}, fmt.Errorf("%w: %v", ErrReflect, err)
+	}
+
+	status := appcontent.ContentPublished
+	if _, err := g.drafts.Backfill(ctx, c.ID, bcontent.BackfillRequest{Status: &status, PRURL: &url}); err != nil {
+		g.audit(ctx, sess, c.ID, false)
+		return PublishDraftResult{}, fmt.Errorf("%w: recording publish issue on draft failed: %v", ErrReflect, err)
+	}
+
+	if c.Origin != nil && strings.Contains(strings.Trim(c.Origin.Repo, "/"), "/") && c.Origin.Issue > 0 {
+		_, _ = g.publisher.CommentIssue(ctx, c.Origin.Repo, c.Origin.Issue, "📄 Filed website publish issue from Booth: "+url)
+	}
+
+	g.audit(ctx, sess, c.ID, true)
+	return PublishDraftResult{
+		ContentID: c.ID,
+		Repo:      repo,
+		PRURL:     url,
+		Approver:  sess.Subject,
 	}, nil
 }
 

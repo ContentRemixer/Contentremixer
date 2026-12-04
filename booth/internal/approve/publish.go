@@ -59,6 +59,11 @@ type PublishResult struct {
 type Publisher interface {
 	Publish(ctx context.Context, repo string, in PublishInput) (PublishResult, error)
 	CommentIssue(ctx context.Context, repo string, issue int, body string) (string, error)
+	// CreateIssue opens a new issue (the Option-B website-publish path, ISI-8189):
+	// instead of committing a file PR directly, Booth files a labelled publish
+	// issue the destination repo's own Action turns into a schema-correct PR, so
+	// the content format stays owned by that repo. It returns the issue html_url.
+	CreateIssue(ctx context.Context, repo, title, body string, labels []string) (string, error)
 }
 
 // GitHubPublisher is the live Publisher driving the GitHub git-data + pulls REST
@@ -207,6 +212,59 @@ func (g *GitHubPublisher) CommentIssue(ctx context.Context, repo string, issue i
 		return "", err
 	}
 	return out.HTMLURL, nil
+}
+
+// CreateIssue opens one issue in repo, carrying labels, and returns its
+// html_url. It is the Option-B website-publish mechanism (ISI-8189): the
+// destination repo's own Action (fired by the `publish` label) parses the
+// issue-form body into a schema-correct content PR, so Booth never writes the
+// final format itself.
+//
+// Labels MUST exist before they attach: GitHub auto-creates an Issue Form's
+// labels only on an interactive UI submit — via the REST API a non-existent
+// label name is silently dropped, which would leave the `publish` trigger off
+// and the issue inert. So CreateIssue ensures each label exists first
+// (idempotent create, 422-already-exists is success), then files the issue. It
+// fails CLOSED before any network call on bad input (wrapping ErrInvalid).
+func (g *GitHubPublisher) CreateIssue(ctx context.Context, repo, title, body string, labels []string) (string, error) {
+	if g == nil || g.Token == "" {
+		return "", fmt.Errorf("publish: no GitHub token configured: %w", ErrInvalid)
+	}
+	if !strings.Contains(repo, "/") {
+		return "", fmt.Errorf("publish: repo %q must be owner/name: %w", repo, ErrInvalid)
+	}
+	if strings.TrimSpace(title) == "" {
+		return "", fmt.Errorf("publish: issue title is required: %w", ErrInvalid)
+	}
+	if strings.TrimSpace(body) == "" {
+		return "", fmt.Errorf("publish: issue body is required: %w", ErrInvalid)
+	}
+	for _, l := range labels {
+		if err := g.ensureLabel(ctx, repo, l); err != nil {
+			return "", fmt.Errorf("publish: ensuring label %q on %s: %w", l, repo, err)
+		}
+	}
+	var out struct {
+		HTMLURL string `json:"html_url"`
+	}
+	reqBody := map[string]any{"title": title, "body": body, "labels": labels}
+	if _, err := g.call(ctx, http.MethodPost, "repos/"+repo+"/issues", reqBody, &out); err != nil {
+		return "", err
+	}
+	return out.HTMLURL, nil
+}
+
+// ensureLabel creates label on repo (POST /labels) if it does not already
+// exist, treating 422 (already exists) as success. The color is a neutral
+// default; it only matters the label exists so the destination Action's
+// `publish`-label trigger can fire.
+func (g *GitHubPublisher) ensureLabel(ctx context.Context, repo, label string) error {
+	body := map[string]any{"name": label, "color": "ededed"}
+	status, err := g.call(ctx, http.MethodPost, "repos/"+repo+"/labels", body, nil)
+	if status == http.StatusUnprocessableEntity {
+		return nil // already exists
+	}
+	return err
 }
 
 // treeEntry is one entry of a POST /git/trees request.

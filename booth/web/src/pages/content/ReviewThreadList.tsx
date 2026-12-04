@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge, Button, CommentThread, Field, Input, Textarea } from "../../ui";
+import type { Mentionable } from "../../ui";
 import { timeAgo } from "./time";
 import type { ReviewThread } from "./types";
 
@@ -15,6 +16,8 @@ export interface ReviewThreadListProps {
   onReply: (threadId: string, body: string) => void;
   onResolve: (threadId: string) => void;
   onCreate: (subject: string, body: string) => void;
+  /** Agents + people the thread reply composers' `@` autocomplete offers. */
+  mentionables?: Mentionable[];
 }
 
 export function ReviewThreadList({
@@ -24,6 +27,7 @@ export function ReviewThreadList({
   onReply,
   onResolve,
   onCreate,
+  mentionables,
 }: ReviewThreadListProps) {
   const [open, setOpen] = useState(false);
   const [subject, setSubject] = useState("");
@@ -101,6 +105,7 @@ export function ReviewThreadList({
                 className="w-full"
                 resolved={resolved}
                 busy={busyThreadId === t.id}
+                mentionables={mentionables}
                 comments={t.messages.map((m) => ({
                   id: m.id,
                   author: { name: m.author, isAgent: m.isAgent },

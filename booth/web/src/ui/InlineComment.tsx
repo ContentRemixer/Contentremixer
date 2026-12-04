@@ -449,6 +449,9 @@ export interface CommentThreadProps {
   onReply?: (body: string) => void;
   onResolve?: () => void;
   onReopen?: () => void;
+  /** Agents + people the reply composer's `@` autocomplete offers (ISI-8205).
+   * Omit to disable mentions in replies. */
+  mentionables?: Mentionable[];
   className?: string;
 }
 
@@ -461,6 +464,7 @@ export function CommentThread({
   onReply,
   onResolve,
   onReopen,
+  mentionables,
   className,
 }: CommentThreadProps) {
   return (
@@ -487,7 +491,15 @@ export function CommentThread({
         </div>
       ) : (
         <div className="mt-3 flex flex-col gap-2">
-          {onReply ? <CommentComposer submitLabel="Reply" placeholder="Reply…" busy={busy} onSubmit={onReply} /> : null}
+          {onReply ? (
+            <CommentComposer
+              submitLabel="Reply"
+              placeholder="Reply…"
+              busy={busy}
+              mentionables={mentionables}
+              onSubmit={onReply}
+            />
+          ) : null}
           {onResolve ? (
             <Button variant="secondary" size="sm" className="self-start" onClick={onResolve}>
               Resolve

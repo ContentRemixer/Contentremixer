@@ -47,13 +47,17 @@ func (s *Server) mentionDirectory(w http.ResponseWriter, r *http.Request) {
 		out.Agents = append(out.Agents, mentionEntry{ID: a.Ref, Name: a.Label, Role: "Agent", IsAgent: true})
 	}
 
-	users, err := s.auth.Store.List()
-	if err != nil {
-		s.writeUserErr(w, err)
-		return
-	}
-	for _, u := range users {
-		out.People = append(out.People, mentionEntry{ID: u.Username, Name: u.Username, Role: string(u.Role)})
+	// The agent half is static and independent of the user store, so a people
+	// lookup failure must NOT take agent mentions down with it (ISI-8205): the
+	// old code returned 500 for the whole directory — including agents — on any
+	// Store.List() error, which is exactly how @mention autocomplete could go
+	// dark. Degrade to agents-only and log, rather than failing the request.
+	if users, err := s.auth.Store.List(); err != nil {
+		s.log.Error("booth mention directory: user list failed; serving agents only", "err", err)
+	} else {
+		for _, u := range users {
+			out.People = append(out.People, mentionEntry{ID: u.Username, Name: u.Username, Role: string(u.Role)})
+		}
 	}
 
 	writeJSON(w, http.StatusOK, out)

@@ -5,7 +5,7 @@ import { Badge } from "./Badge";
 import type { BadgeTone } from "./Badge";
 import { Button } from "./Button";
 import { CommentComposer } from "./InlineComment";
-import type { InlineCommentAuthor } from "./InlineComment";
+import type { InlineCommentAuthor, Mentionable } from "./InlineComment";
 
 // Peer-review thread (B4): reviewer verdicts + a decision footer. Maps to the
 // DB ReviewThread entity (W4/W5). Presentational — callbacks only.
@@ -41,6 +41,8 @@ export interface ReviewPanelProps {
   busy?: boolean;
   /** Current user submits a verdict with an optional note. */
   onSubmitReview?: (verdict: Exclude<ReviewVerdict, "pending">, note: string) => void;
+  /** Agents + people the review-note composer's `@` autocomplete offers. */
+  mentionables?: Mentionable[];
   className?: string;
 }
 
@@ -50,6 +52,7 @@ export function ReviewPanel({
   headerAction,
   busy,
   onSubmitReview,
+  mentionables,
   className,
 }: ReviewPanelProps) {
   return (
@@ -85,6 +88,7 @@ export function ReviewPanel({
       {onSubmitReview ? (
         <div className="border-t border-border px-4 py-3">
           <CommentComposer
+            mentionables={mentionables}
             placeholder="Leave a review note…"
             submitLabel="Comment"
             busy={busy}

@@ -126,6 +126,10 @@ export function ContentDetailPage() {
   const [illusOpen, setIllusOpen] = useState(false);
   // Agents + people the composer's `@` autocomplete offers (plan §6 P2).
   const [mentionables, setMentionables] = useState<Mentionable[]>([]);
+  // A directory-load failure must be observable, not silently swallowed: an
+  // empty popover from a failed fetch is otherwise indistinguishable from
+  // "working but no matches" (ISI-8205). null = ok; set = the last load failed.
+  const [mentionablesError, setMentionablesError] = useState<string | null>(null);
 
   const [commentBusy, setCommentBusy] = useState(false);
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
@@ -180,9 +184,11 @@ export function ContentDetailPage() {
     void reload();
   }, [reload]);
 
-  // Load the @mention directory once; a failure just leaves the composer
-  // without autocomplete (comments still work).
-  useEffect(() => {
+  // Load the @mention directory the comment/review composers source. A failure
+  // is surfaced and retryable (ISI-8205) rather than silently swallowed — the
+  // old silent catch made an empty popover look identical whether the fetch
+  // failed or the directory was simply empty.
+  const loadDirectory = useCallback(() => {
     let live = true;
     contentApi
       .mentionDirectory()
@@ -198,14 +204,20 @@ export function ContentDetailPage() {
           ...d.agents.map((a) => map(a, true)),
           ...d.people.map((p) => map(p, false)),
         ]);
+        setMentionablesError(null);
       })
-      .catch(() => {
-        /* no directory → no autocomplete */
+      .catch((err) => {
+        if (!live) return;
+        console.error("mention directory failed to load", err);
+        setMentionables([]);
+        setMentionablesError(err instanceof ApiError ? err.message : "Couldn’t load the @mention directory.");
       });
     return () => {
       live = false;
     };
   }, []);
+
+  useEffect(() => loadDirectory(), [loadDirectory]);
 
   // Reset the compare toggle when navigating between documents so it doesn't
   // carry over to a draft that may have no captured source (ISI-8056/B2 review).
@@ -919,6 +931,21 @@ export function ContentDetailPage() {
               <TabsTrigger value="history">History ({revisions.length})</TabsTrigger>
             </TabsList>
 
+            {/* A directory-load failure disables @mention autocomplete in every
+                composer below; surface it (ISI-8205) instead of leaving an
+                empty popover that looks like "no matches". */}
+            {mentionablesError ? (
+              <div
+                role="alert"
+                className="mt-4 flex items-center justify-between gap-2 rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn"
+              >
+                <span>@mention autocomplete is unavailable — {mentionablesError}</span>
+                <Button variant="ghost" size="sm" onClick={() => loadDirectory()}>
+                  Retry
+                </Button>
+              </div>
+            ) : null}
+
             <TabsContent value="comments" className="mt-4">
               <CommentsRail
                 comments={comments}
@@ -955,6 +982,7 @@ export function ContentDetailPage() {
                   status only; a dedicated verdict table is a follow-up. */}
               <ReviewPanel
                 reviews={[]}
+                mentionables={mentionables}
                 summary={
                   content.status === "approved" || content.status === "published"
                     ? "approved"
@@ -969,6 +997,7 @@ export function ContentDetailPage() {
               />
               <ReviewThreadList
                 threads={reviews}
+                mentionables={mentionables}
                 busyThreadId={busyThreadId}
                 creating={reviewCreating}
                 onReply={replyReview}

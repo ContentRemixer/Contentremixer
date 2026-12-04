@@ -153,4 +153,28 @@ CREATE TABLE IF NOT EXISTS booth.pipeline_runs (
     PRIMARY KEY (repo, issue)
 );
 CREATE INDEX IF NOT EXISTS pipeline_runs_owner_idx ON booth.pipeline_runs (owner_subject);
+
+-- ISI-8179 (S1): a Google-Docs-style revision history for content drafts. Every
+-- edit that actually changes body_md captures a full snapshot here,
+-- transactionally with the UpdateContent write, so history can never diverge
+-- from the live body. revision_no is a per-document counter starting at 0 (the
+-- baseline seeded at create, or lazily on the first edit of a pre-ISI-8179 row);
+-- parent_revision_id records lineage so a non-destructive restore (which writes
+-- a NEW head revision equal to an older snapshot) keeps the full ancestry.
+-- author_subject/author_role attribute the edit (the editing session, or the
+-- draft owner for a seeded baseline). ON DELETE CASCADE so deleting a draft
+-- drops its history with it, matching comments/threads/requests.
+CREATE TABLE IF NOT EXISTS booth.content_revisions (
+    id                 TEXT        PRIMARY KEY,
+    content_id         TEXT        NOT NULL REFERENCES booth.contents(id) ON DELETE CASCADE,
+    revision_no        INT         NOT NULL,
+    author_subject     TEXT        NOT NULL DEFAULT '',
+    author_role        TEXT        NOT NULL DEFAULT '',
+    body_md            TEXT        NOT NULL,
+    parent_revision_id TEXT        REFERENCES booth.content_revisions(id) ON DELETE SET NULL,
+    summary            TEXT        NOT NULL DEFAULT '',
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (content_id, revision_no)
+);
+CREATE INDEX IF NOT EXISTS content_revisions_content_idx ON booth.content_revisions (content_id, revision_no DESC);
 `

@@ -59,6 +59,7 @@ const (
 	kindThread       = "ReviewThread"
 	kindIllustration = "IllustrationRequest"
 	kindPipelineRun  = "PipelineRun"
+	kindRevision     = "ContentRevision"
 )
 
 // Verbs recorded in audit entries.
@@ -80,6 +81,9 @@ type Repository interface {
 	ListContents(ctx context.Context, ownerFilter string) ([]appcontent.Content, error)
 	UpdateContent(ctx context.Context, id string, patch appcontent.ContentPatch) (appcontent.Content, error)
 	DeleteContent(ctx context.Context, id string) error
+
+	ListRevisions(ctx context.Context, contentID string) ([]appcontent.Revision, error)
+	GetRevision(ctx context.Context, contentID string, revisionNo int) (appcontent.Revision, error)
 
 	ListRuns(ctx context.Context, ownerFilter string) ([]appcontent.RunRecord, error)
 
@@ -300,6 +304,9 @@ func (s *Store) UpdateContent(ctx context.Context, sess auth.Session, id string,
 		Status:     req.Status,
 		TargetRepo: req.TargetRepo,
 		TargetPath: req.TargetPath,
+		// Attribute the revision captured when the body changes (ISI-8179 S1).
+		Author:     sess.Subject,
+		AuthorRole: string(sess.Role),
 	})
 	if err != nil {
 		s.audit(ctx, sess, verbUpdate, kindContent, id, false)
@@ -396,6 +403,61 @@ func (s *Store) DeleteContent(ctx context.Context, sess auth.Session, id string)
 	}
 	s.audit(ctx, sess, verbDelete, kindContent, id, true)
 	return nil
+}
+
+// --- revisions (ISI-8179 S1) ------------------------------------------------
+//
+// Revisions ride the SAME §6.3 tenancy as their parent document: whoever may
+// read/edit the draft may read its history and restore a snapshot. The gate
+// loads the parent via authorizedContent (which audits the access) so a caller
+// can never list, read, or restore revisions of a document they cannot see.
+
+// ListRevisions returns a document's revision history (metadata only) to anyone
+// §6.3 admits to the parent document.
+func (s *Store) ListRevisions(ctx context.Context, sess auth.Session, contentID string) ([]appcontent.Revision, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbList, kindRevision); err != nil {
+		return nil, err
+	}
+	return s.db.ListRevisions(ctx, contentID)
+}
+
+// GetRevision returns one snapshot (with its body) to anyone §6.3 admits to the
+// parent document.
+func (s *Store) GetRevision(ctx context.Context, sess auth.Session, contentID string, revisionNo int) (appcontent.Revision, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbGet, kindRevision); err != nil {
+		return appcontent.Revision{}, err
+	}
+	return s.db.GetRevision(ctx, contentID, revisionNo)
+}
+
+// RestoreRevision non-destructively restores an older snapshot: it writes the
+// restored body through the NORMAL edit path (UpdateContent), which captures it
+// as a new head revision — nothing in history is lost (ISI-8179 S1). Restoring
+// a snapshot whose body already matches the live body is an idempotent no-op
+// (UpdateContent captures nothing when the body is unchanged). The caller must
+// be §6.3-authorized to edit the document, and the restore is attributed to the
+// session with a summary noting which revision it came from.
+func (s *Store) RestoreRevision(ctx context.Context, sess auth.Session, contentID string, revisionNo int) (appcontent.Content, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbCreate, kindRevision); err != nil {
+		return appcontent.Content{}, err
+	}
+	rev, err := s.db.GetRevision(ctx, contentID, revisionNo)
+	if err != nil {
+		return appcontent.Content{}, err
+	}
+	summary := fmt.Sprintf("Restore of revision %d", revisionNo)
+	out, err := s.db.UpdateContent(ctx, contentID, appcontent.ContentPatch{
+		BodyMD:     &rev.BodyMD,
+		Author:     sess.Subject,
+		AuthorRole: string(sess.Role),
+		Summary:    &summary,
+	})
+	if err != nil {
+		s.audit(ctx, sess, verbCreate, kindRevision, contentID, false)
+		return appcontent.Content{}, err
+	}
+	s.audit(ctx, sess, verbCreate, kindRevision, contentID, true)
+	return out, nil
 }
 
 // --- ingest seam (ISI-7968) -------------------------------------------------

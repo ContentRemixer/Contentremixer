@@ -107,7 +107,15 @@ func (s *Store) InsertContent(ctx context.Context, c Content) error {
 	if source == "" {
 		source = SourceManual
 	}
-	if _, err := s.pool.Exec(ctx, `
+	// Insert the draft and seed its baseline revision 0 in one transaction
+	// (ISI-8179 S1): the original body is always the start of history, and a
+	// draft can never exist without its baseline.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("content: begin insert tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
 INSERT INTO booth.contents
 	(id, owner_subject, title, body_md, status,
 	 source, origin_repo, origin_issue, origin_format, target_repo, target_path, branch_prefix, base_branch, scrub_findings, pr_url,
@@ -116,6 +124,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, n
 		c.ID, c.OwnerSubject, c.Title, c.BodyMD, string(c.Status),
 		string(source), originRepo, originIssue, originFormat, c.TargetRepo, c.TargetPath, c.BranchPrefix, c.BaseBranch, findings, c.PRURL, c.SourceMD); err != nil {
 		return fmt.Errorf("content: insert content: %w", err)
+	}
+	if err := captureRevision(ctx, tx, c.ID, c.BodyMD, c.OwnerSubject, "", "baseline"); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("content: commit insert tx: %w", err)
 	}
 	return nil
 }
@@ -211,19 +225,63 @@ func (s *Store) UpdateContent(ctx context.Context, id string, patch ContentPatch
 		args = append(args, *patch.ExpectUpdatedAt)
 		where += fmt.Sprintf(" AND updated_at = $%d", len(args))
 	}
-	ct, err := s.pool.Exec(ctx, `UPDATE booth.contents SET `+strings.Join(sets, ", ")+` WHERE `+where, args...)
+	// Run the patch and any revision capture in one transaction (ISI-8179 S1):
+	// the snapshot and the body write it describes must commit together. The row
+	// is locked FOR UPDATE first so we read the pre-edit body (to detect a real
+	// change and seed a legacy baseline) without racing a concurrent writer.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Content{}, fmt.Errorf("content: begin update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var oldBody, owner string
+	err = tx.QueryRow(ctx, `SELECT body_md, owner_subject FROM booth.contents WHERE id = $1 FOR UPDATE`, id).Scan(&oldBody, &owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Content{}, ErrNotFound
+	}
+	if err != nil {
+		return Content{}, fmt.Errorf("content: lock content: %w", err)
+	}
+
+	ct, err := tx.Exec(ctx, `UPDATE booth.contents SET `+strings.Join(sets, ", ")+` WHERE `+where, args...)
 	if err != nil {
 		return Content{}, fmt.Errorf("content: update content: %w", err)
 	}
 	if ct.RowsAffected() == 0 {
-		// Zero rows under a CAS guard means the row still exists but its
-		// updated_at moved (lost optimistic lock); only otherwise is it missing.
+		// The row exists (locked above), so zero rows affected can only be a
+		// CAS guard whose updated_at moved since the caller read it.
 		if patch.ExpectUpdatedAt != nil {
-			if _, err := s.GetContent(ctx, id); err == nil {
-				return Content{}, ErrConflict
+			return Content{}, ErrConflict
+		}
+		return Content{}, ErrNotFound // defensive; unreachable given the lock
+	}
+
+	// Capture a snapshot only when the body actually changed — a no-op save (or
+	// a patch that never set BodyMD) records nothing.
+	if patch.BodyMD != nil && *patch.BodyMD != oldBody {
+		// A pre-ISI-8179 draft has no baseline yet; seed rev 0 from the pre-edit
+		// body before recording the new head, so its history starts from origin.
+		hasRev, err := revisionExists(ctx, tx, id)
+		if err != nil {
+			return Content{}, err
+		}
+		if !hasRev {
+			if err := captureRevision(ctx, tx, id, oldBody, owner, "", "baseline"); err != nil {
+				return Content{}, err
 			}
 		}
-		return Content{}, ErrNotFound
+		summary := ""
+		if patch.Summary != nil {
+			summary = *patch.Summary
+		}
+		if err := captureRevision(ctx, tx, id, *patch.BodyMD, patch.Author, patch.AuthorRole, summary); err != nil {
+			return Content{}, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Content{}, fmt.Errorf("content: commit update tx: %w", err)
 	}
 	return s.GetContent(ctx, id)
 }

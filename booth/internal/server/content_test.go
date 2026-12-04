@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,28 +27,48 @@ import (
 type memRepo struct {
 	fail bool // ListContents errors when set (drives the 500 path)
 
-	contents map[string]appcontent.Content
-	comments map[string]appcontent.Comment
-	threads  map[string]appcontent.ReviewThread
-	messages map[string][]appcontent.ReviewMessage
-	requests map[string]appcontent.IllustrationRequest
-	runs     []appcontent.RunRecord
+	contents  map[string]appcontent.Content
+	comments  map[string]appcontent.Comment
+	threads   map[string]appcontent.ReviewThread
+	messages  map[string][]appcontent.ReviewMessage
+	requests  map[string]appcontent.IllustrationRequest
+	revisions map[string][]appcontent.Revision // ISI-8179 S1
+	runs      []appcontent.RunRecord
 }
 
 var errBoom = errors.New("boom")
 
 func newMemRepo() *memRepo {
 	return &memRepo{
-		contents: map[string]appcontent.Content{},
-		comments: map[string]appcontent.Comment{},
-		threads:  map[string]appcontent.ReviewThread{},
-		messages: map[string][]appcontent.ReviewMessage{},
-		requests: map[string]appcontent.IllustrationRequest{},
+		contents:  map[string]appcontent.Content{},
+		comments:  map[string]appcontent.Comment{},
+		threads:   map[string]appcontent.ReviewThread{},
+		messages:  map[string][]appcontent.ReviewMessage{},
+		requests:  map[string]appcontent.IllustrationRequest{},
+		revisions: map[string][]appcontent.Revision{},
 	}
+}
+
+func (f *memRepo) addRevision(contentID, body, author, role, summary string) {
+	hist := f.revisions[contentID]
+	rev := appcontent.Revision{
+		ID:            fmt.Sprintf("%s-rev%d", contentID, len(hist)),
+		ContentID:     contentID,
+		RevisionNo:    len(hist),
+		AuthorSubject: author,
+		AuthorRole:    role,
+		BodyMD:        body,
+		Summary:       summary,
+	}
+	if len(hist) > 0 {
+		rev.ParentRevisionID = hist[len(hist)-1].ID
+	}
+	f.revisions[contentID] = append(hist, rev)
 }
 
 func (f *memRepo) InsertContent(_ context.Context, c appcontent.Content) error {
 	f.contents[c.ID] = c
+	f.addRevision(c.ID, c.BodyMD, c.OwnerSubject, "", "baseline")
 	return nil
 }
 
@@ -90,6 +111,7 @@ func (f *memRepo) UpdateContent(_ context.Context, id string, patch appcontent.C
 	if !ok {
 		return appcontent.Content{}, appcontent.ErrNotFound
 	}
+	oldBody := c.BodyMD
 	if patch.Title != nil {
 		c.Title = *patch.Title
 	}
@@ -112,7 +134,43 @@ func (f *memRepo) UpdateContent(_ context.Context, id string, patch appcontent.C
 		c.PRURL = *patch.PRURL
 	}
 	f.contents[id] = c
+	if patch.BodyMD != nil && *patch.BodyMD != oldBody {
+		if len(f.revisions[id]) == 0 {
+			f.addRevision(id, oldBody, c.OwnerSubject, "", "baseline")
+		}
+		summary := ""
+		if patch.Summary != nil {
+			summary = *patch.Summary
+		}
+		f.addRevision(id, *patch.BodyMD, patch.Author, patch.AuthorRole, summary)
+	}
 	return c, nil
+}
+
+func (f *memRepo) ListRevisions(_ context.Context, contentID string) ([]appcontent.Revision, error) {
+	if f.fail {
+		return nil, errBoom
+	}
+	hist := f.revisions[contentID]
+	out := make([]appcontent.Revision, 0, len(hist))
+	for i := len(hist) - 1; i >= 0; i-- {
+		r := hist[i]
+		r.BodyMD = ""
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (f *memRepo) GetRevision(_ context.Context, contentID string, revisionNo int) (appcontent.Revision, error) {
+	if f.fail {
+		return appcontent.Revision{}, errBoom
+	}
+	for _, r := range f.revisions[contentID] {
+		if r.RevisionNo == revisionNo {
+			return r, nil
+		}
+	}
+	return appcontent.Revision{}, appcontent.ErrNotFound
 }
 
 func (f *memRepo) DeleteContent(_ context.Context, id string) error {
@@ -428,6 +486,62 @@ func TestContentRoutes_Lifecycle(t *testing.T) {
 // TestContentRoutes_AgentRequests exercises the ISI-7820 generalization over
 // HTTP: the /v1/agent-requests route, a typed thread-linked request, and the
 // deliverable callback that posts the agent's result back into the thread.
+// TestContentRoutes_Revisions walks the ISI-8179 S1 HTTP surface: a draft has a
+// baseline on create, a body edit adds a revision, GET returns one snapshot, a
+// non-integer revId is 400, and restore reinstates an older body as a new head.
+func TestContentRoutes_Revisions(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+
+	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"Notes","bodyMd":"v0"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var created appcontent.Content
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Baseline present.
+	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions", alice, "")
+	var revs []appcontent.Revision
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &revs) != nil || len(revs) != 1 {
+		t.Fatalf("baseline list: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Edit the body -> one new revision (head rev 1).
+	if rec := do(t, h, "PUT", "/v1/content/"+created.ID, alice, `{"bodyMd":"v1"}`); rec.Code != http.StatusOK {
+		t.Fatalf("edit: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions", alice, "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &revs); err != nil || len(revs) != 2 || revs[0].RevisionNo != 1 {
+		t.Fatalf("after edit: %v %+v", err, revs)
+	}
+
+	// GET one snapshot carries its body.
+	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions/0", alice, "")
+	var rev0 appcontent.Revision
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &rev0) != nil || rev0.BodyMD != "v0" {
+		t.Fatalf("get rev 0: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A non-integer revId is a 400.
+	if rec := do(t, h, "GET", "/v1/content/"+created.ID+"/revisions/abc", alice, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad revId: want 400, got %d", rec.Code)
+	}
+
+	// Restore rev 0 -> new head equal to v0, body reinstated on the draft.
+	rec = do(t, h, "POST", "/v1/content/"+created.ID+"/revisions/0/restore", alice, "")
+	var restored appcontent.Content
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &restored) != nil || restored.BodyMD != "v0" {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions", alice, "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &revs); err != nil || len(revs) != 3 || revs[0].RevisionNo != 2 {
+		t.Fatalf("after restore: %v %+v", err, revs)
+	}
+}
+
 func TestContentRoutes_AgentRequests(t *testing.T) {
 	h, codec, _ := newContentTestServer(t)
 	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)

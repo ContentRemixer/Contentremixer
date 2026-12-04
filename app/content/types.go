@@ -303,6 +303,15 @@ type ContentPatch struct {
 	ScrubFindings []ScrubFinding // non-nil replaces the stored slice
 	PRURL         *string
 
+	// Author / AuthorRole attribute a revision captured when BodyMD actually
+	// changes (ISI-8179 S1); they are ignored when the body is unchanged (no
+	// revision is captured) or unset (recorded empty). Summary is an optional
+	// human label for that captured revision — e.g. the restore note
+	// RestoreRevision sets. These never touch a contents column.
+	Author     string
+	AuthorRole string
+	Summary    *string
+
 	// ExpectUpdatedAt, when non-nil, turns the write into an optimistic-lock
 	// CAS: the UPDATE only fires if the row's updated_at still equals this
 	// value, else UpdateContent returns ErrConflict. It lets a read-modify-write

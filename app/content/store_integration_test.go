@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 )
 
 // These exercise the real SQL, transactions, filters, and cascade deletes
@@ -532,5 +533,106 @@ func TestUpsertRunRejectsBadInput(t *testing.T) {
 		if err := s.UpsertRun(ctx, rec); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("UpsertRun(%+v) err = %v, want ErrBadRequest", rec, err)
 		}
+	}
+}
+
+// TestStore_Revisions proves the ISI-8179 S1 capture + restore + CAS behavior
+// against real SQL: a baseline at create, exactly one new revision per real
+// body change (none for a no-op save), a non-destructive restore that adds a
+// new head equal to the restored snapshot, and that a body-changing update
+// under a stale CAS guard is ErrConflict and captures NO revision.
+func TestStore_Revisions(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	if err := st.InsertContent(ctx, Content{ID: "r1", OwnerSubject: "alice", Title: "T", BodyMD: "v0"}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	// Baseline rev 0 seeded at create.
+	revs, err := st.ListRevisions(ctx, "r1")
+	if err != nil || len(revs) != 1 || revs[0].RevisionNo != 0 || revs[0].AuthorSubject != "alice" {
+		t.Fatalf("baseline: %v %+v", err, revs)
+	}
+	// ListRevisions is metadata-only (no body).
+	if revs[0].BodyMD != "" {
+		t.Fatalf("ListRevisions must omit body, got %q", revs[0].BodyMD)
+	}
+
+	// No-op save (title only): no new revision.
+	nt := "T2"
+	if _, err := st.UpdateContent(ctx, "r1", ContentPatch{Title: &nt}); err != nil {
+		t.Fatalf("title update: %v", err)
+	}
+	// A save that sets BodyMD to the SAME value is also a no-op.
+	same := "v0"
+	if _, err := st.UpdateContent(ctx, "r1", ContentPatch{BodyMD: &same}); err != nil {
+		t.Fatalf("same-body update: %v", err)
+	}
+	if revs, _ := st.ListRevisions(ctx, "r1"); len(revs) != 1 {
+		t.Fatalf("no-op saves must not capture, got %d", len(revs))
+	}
+
+	// Real body change: one new revision (rev 1), attributed + parented.
+	v1 := "v1"
+	if _, err := st.UpdateContent(ctx, "r1", ContentPatch{BodyMD: &v1, Author: "alice", AuthorRole: "devrel"}); err != nil {
+		t.Fatalf("body update: %v", err)
+	}
+	revs, _ = st.ListRevisions(ctx, "r1")
+	if len(revs) != 2 || revs[0].RevisionNo != 1 || revs[0].AuthorSubject != "alice" || revs[0].ParentRevisionID == "" {
+		t.Fatalf("one edit -> rev 1 parented: %+v", revs)
+	}
+	got1, err := st.GetRevision(ctx, "r1", 1)
+	if err != nil || got1.BodyMD != "v1" {
+		t.Fatalf("GetRevision(1): %v %q", err, got1.BodyMD)
+	}
+	if _, err := st.GetRevision(ctx, "r1", 99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRevision(missing): want ErrNotFound, got %v", err)
+	}
+
+	// Restore rev 0 via the normal edit path: new head rev 2 == v0, history kept.
+	rev0, _ := st.GetRevision(ctx, "r1", 0)
+	restoreSummary := "Restore of revision 0"
+	out, err := st.UpdateContent(ctx, "r1", ContentPatch{BodyMD: &rev0.BodyMD, Author: "alice", Summary: &restoreSummary})
+	if err != nil || out.BodyMD != "v0" {
+		t.Fatalf("restore: %v %q", err, out.BodyMD)
+	}
+	revs, _ = st.ListRevisions(ctx, "r1")
+	if len(revs) != 3 || revs[0].RevisionNo != 2 || revs[0].Summary != restoreSummary {
+		t.Fatalf("restore head: %+v", revs)
+	}
+	head, _ := st.GetRevision(ctx, "r1", 2)
+	if head.BodyMD != "v0" {
+		t.Fatalf("restored head body: %q", head.BodyMD)
+	}
+
+	// CAS boundary: a body-changing update under a STALE updated_at is
+	// ErrConflict and captures no revision.
+	cur, _ := st.GetContent(ctx, "r1")
+	stale := cur.UpdatedAt.Add(-time.Hour)
+	v3 := "v3"
+	if _, err := st.UpdateContent(ctx, "r1", ContentPatch{BodyMD: &v3, Author: "alice", ExpectUpdatedAt: &stale}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale CAS: want ErrConflict, got %v", err)
+	}
+	if revs, _ := st.ListRevisions(ctx, "r1"); len(revs) != 3 {
+		t.Fatalf("conflicted edit must not capture a revision, got %d", len(revs))
+	}
+
+	// Legacy row (no baseline) gets one lazily seeded on first body change.
+	if _, err := st.pool.Exec(ctx, `INSERT INTO booth.contents (id, owner_subject, title, body_md) VALUES ('legacy','bob','L','old')`); err != nil {
+		t.Fatalf("legacy insert: %v", err)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM booth.content_revisions WHERE content_id='legacy'`); err != nil {
+		t.Fatalf("legacy strip: %v", err)
+	}
+	ln := "new"
+	if _, err := st.UpdateContent(ctx, "legacy", ContentPatch{BodyMD: &ln, Author: "bob"}); err != nil {
+		t.Fatalf("legacy edit: %v", err)
+	}
+	lrevs, _ := st.ListRevisions(ctx, "legacy")
+	if len(lrevs) != 2 || lrevs[1].BodyMD != "" { // metadata-only list; two rows: baseline(old)+head(new)
+		t.Fatalf("legacy baseline seed: %+v", lrevs)
+	}
+	if b0, _ := st.GetRevision(ctx, "legacy", 0); b0.BodyMD != "old" {
+		t.Fatalf("legacy baseline body: %q", b0.BodyMD)
 	}
 }

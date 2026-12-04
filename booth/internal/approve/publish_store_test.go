@@ -56,6 +56,16 @@ type fakePublisher struct {
 		calls int
 	}
 	commentErr error
+
+	createIssue struct {
+		repo   string
+		title  string
+		body   string
+		labels []string
+		calls  int
+		url    string
+		err    error
+	}
 }
 
 func (p *fakePublisher) Publish(_ context.Context, repo string, in PublishInput) (PublishResult, error) {
@@ -75,6 +85,18 @@ func (p *fakePublisher) CommentIssue(_ context.Context, repo string, issue int, 
 		return "", p.commentErr
 	}
 	return "https://github.com/owner/src/issues/" + "comment", nil
+}
+
+func (p *fakePublisher) CreateIssue(_ context.Context, repo, title, body string, labels []string) (string, error) {
+	p.createIssue.repo, p.createIssue.title, p.createIssue.body, p.createIssue.labels = repo, title, body, labels
+	p.createIssue.calls++
+	if p.createIssue.err != nil {
+		return "", p.createIssue.err
+	}
+	if p.createIssue.url == "" {
+		return "https://github.com/owner/site/issues/99", nil
+	}
+	return p.createIssue.url, nil
 }
 
 func reviewedDraft() appcontent.Content {

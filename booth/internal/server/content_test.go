@@ -514,8 +514,8 @@ func TestContentRoutes_Revisions(t *testing.T) {
 		t.Fatalf("edit: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions", alice, "")
-	if json.Unmarshal(rec.Body.Bytes(), &revs); len(revs) != 2 || revs[0].RevisionNo != 1 {
-		t.Fatalf("after edit: %+v", revs)
+	if err := json.Unmarshal(rec.Body.Bytes(), &revs); err != nil || len(revs) != 2 || revs[0].RevisionNo != 1 {
+		t.Fatalf("after edit: %v %+v", err, revs)
 	}
 
 	// GET one snapshot carries its body.
@@ -537,8 +537,8 @@ func TestContentRoutes_Revisions(t *testing.T) {
 		t.Fatalf("restore: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = do(t, h, "GET", "/v1/content/"+created.ID+"/revisions", alice, "")
-	if json.Unmarshal(rec.Body.Bytes(), &revs); len(revs) != 3 || revs[0].RevisionNo != 2 {
-		t.Fatalf("after restore: %+v", revs)
+	if err := json.Unmarshal(rec.Body.Bytes(), &revs); err != nil || len(revs) != 3 || revs[0].RevisionNo != 2 {
+		t.Fatalf("after restore: %v %+v", err, revs)
 	}
 }
 

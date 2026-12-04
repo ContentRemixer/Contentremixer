@@ -135,6 +135,99 @@ func TestCloneOrRefresh_ClearsPartialCheckout(t *testing.T) {
 	}
 }
 
+// TestCloneOrRefresh_RecoversCorruptGitDir proves the self-heal (ISI-8170): a
+// present-but-corrupt .git (a prior go-git op interrupted mid-write) makes
+// refresh() error on every run; the next run must clear-and-reclone ONCE rather
+// than propagate the error (which would wedge the recycle source closed until
+// the pod restarts), and the failed refresh must be observable in metrics.
+func TestCloneOrRefresh_RecoversCorruptGitDir(t *testing.T) {
+	src, ref, _ := buildSourceRepo(t, "post.md", "v1\n")
+	r := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(r))
+	m, err := New(mp)
+	if err != nil {
+		t.Fatalf("New metrics: %v", err)
+	}
+	c := &Cloner{Metrics: m}
+	dir := filepath.Join(t.TempDir(), "octo", "demo")
+
+	// Seed a healthy checkout.
+	if _, err := c.cloneOrRefresh(context.Background(), dir, src, ref, nil); err != nil {
+		t.Fatalf("initial clone: %v", err)
+	}
+	// Corrupt .git in place: present (os.Stat succeeds) but unreadable by go-git
+	// (no HEAD), so refresh()'s PlainOpen errors — mimicking an interrupted write.
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.RemoveAll(gitDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "garbage"), []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next run must self-heal via reclone rather than propagate the refresh error.
+	op, err := c.cloneOrRefresh(context.Background(), dir, src, ref, nil)
+	if err != nil {
+		t.Fatalf("cloneOrRefresh over corrupt .git = %v, want self-heal", err)
+	}
+	if op != OpClone {
+		t.Fatalf("op = %q, want %q (reclone self-heal)", op, OpClone)
+	}
+	if got := readClone(t, dir, "post.md"); got != "v1\n" {
+		t.Fatalf("recovered body = %q, want v1", got)
+	}
+	// The healed checkout must be analyzer-readable again.
+	if _, err := (analyzer.LocalFS{Root: dir}).Commit(); err != nil {
+		t.Fatalf("analyzer Commit over healed clone: %v", err)
+	}
+
+	// The failed refresh that triggered the heal must be observable
+	// (op=refresh, outcome=error) so a wedged repo is not silently masked by the
+	// reclone's clone/ok (recorded by Prepare).
+	if got := totalCount(t, r, OpRefresh, OutcomeError); got != 1 {
+		t.Fatalf("refresh/error count = %d, want 1 (self-heal observable)", got)
+	}
+}
+
+// totalCount returns the MetricCloneTotal counter value for the given
+// operation/outcome labels (0 if no matching datapoint).
+func totalCount(t *testing.T, r sdkmetric.Reader, op Operation, outcome Outcome) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := r.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, md := range sm.Metrics {
+			if md.Name != MetricCloneTotal {
+				continue
+			}
+			sum, ok := md.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("clone total: unexpected shape %T", md.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				var gotOp, gotOutcome string
+				for _, kv := range dp.Attributes.ToSlice() {
+					switch kv.Key {
+					case attrOperation:
+						gotOp = kv.Value.AsString()
+					case attrOutcome:
+						gotOutcome = kv.Value.AsString()
+					}
+				}
+				if gotOp == string(op) && gotOutcome == string(outcome) {
+					return dp.Value
+				}
+			}
+		}
+	}
+	return 0
+}
+
 // TestPrepare_NoPerRepoIdentityIsNoop proves a malformed/empty repo identity is
 // a no-op (the resolver then falls back to Base, the single-repo path) and
 // records nothing.

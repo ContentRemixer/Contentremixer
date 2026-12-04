@@ -2,7 +2,7 @@
 title: "ISI-8190 WS2 — Source onboarding + delivery routes (isItObservable publishing)"
 issue: ISI-8190
 parent: ISI-8178
-status: design-complete-pending-confirmation
+status: decision-B-confirmed (2026-12-04); aligned to WS1 (ISI-8189, PR #193); decision-C open
 author: Winston (Architect)
 date: 2026-12-04
 depends_on: [ISI-8188 (WS0 field contract), ISI-8059, ISI-8066, ISI-7887]
@@ -26,9 +26,9 @@ publish adapter and the WS3/WS4 content routines consume.
   `PathTemplate` / `BranchPrefix` / `BaseBranch` are **inert** and must be left empty.
 - The two routing knobs Option B actually needs — **content-type label** and
   **category** — are **per-item**, not per-source-repo, so they do **not** go on
-  `DeliveryRoute`. Content-type derives from the draft's output `Origin.Format`;
-  category varies per blog episode (fixed per news stream). This keeps the CRD
-  unchanged (no schema churn for WS2).
+  `DeliveryRoute`. Both are declared on the draft's front-matter (`contentType`,
+  `category`) consumed by WS1's adapter; category varies per blog episode (fixed
+  per news stream). This keeps the CRD unchanged (no schema churn for WS2).
 - **Decision B** is adopted as **route 1 (ContentRemixer-as-generator)** per the
   WS0 recommendation and the ISI-8178 plan — the news repos are *not* onboarded as
   webhook sources; the weekly routine (WS4) generates and publishes via the news
@@ -68,10 +68,11 @@ per-item rather than per-route.
 Content-type and category are the live routing knobs, but neither is a stable
 property of a *source repo*:
 
-- **content-type** (`content:article` vs `content:news`) is a function of the
-  draft's **output format**. The draft already carries `Origin.Format`
-  (`app/content/types.go`, added ISI-8124). WS1's adapter maps
-  `blog|article → content:article`, `news → content:news`. No route field needed.
+- **content-type** (`content:article` vs `content:news`) is declared **per-item on
+  the draft** via a `contentType:` front-matter key, read by WS1's adapter
+  (`booth/internal/approve/issueform.go`, ISI-8189). No route field needed.
+  *(Supersedes an earlier guess that it derives from `Origin.Format`; WS1 as-built
+  reads an explicit `contentType` front-matter value — see §5.)*
 - **category** (`k8s|otel|cloudnative|otelnews|security`) is **fixed per news
   stream** but **varies per blog episode** (an episode may be Kubernetes, OTel, or
   Security). A per-source-repo constant cannot express the blog case, so category
@@ -183,26 +184,68 @@ isitobservable-website`, satisfying the ISI-8190 acceptance ("routes resolve per
 (owner, persona, sourceRepo) to the website repo"). Unmatched sources still fall
 back to same-repo (never fails closed), so adding routes is safe and additive.
 
-## 5. WS1 adapter contract (what ISI-8189 must consume)
+## 5. Upstream draft front-matter contract (as-built in WS1, ISI-8189)
 
-So the two workstreams line up, WS1's Option-B issue adapter must:
+WS1 shipped the adapter (`booth/internal/approve/issueform.go`, PR #193) and its
+as-built contract **confirms this design**: the destination repo is chosen by the
+`DeliveryRoute`, and the publish **mechanism + content-type + category are declared
+per-item on the draft** via a leading front-matter block. The adapter is
+self-describing — a draft *without* `publishMode: issue-form` is published the
+legacy direct-file-PR way, so it is fully backward compatible.
 
-1. Target `DestinationRepo` from the resolved route (fall back to draft's own repo
-   if unmatched, per existing semantics).
-2. Set labels `publish` + (`content:article` if `Origin.Format ∈ {blog,article}`,
-   else `content:news`). **Never** `recycle:*`.
-3. Serialize the issue body as `### <label>\n\n<value>` blocks using the **exact**
-   field labels in WS0 §3a (blog) / §3b (news); `_No response_` for empty optionals.
-4. Source `category` **per-item** from the draft (news: fixed per stream as in §3;
-   blog: per-episode), emitting the human label for the article form.
-5. Ignore `PathTemplate`/`BranchPrefix`/`BaseBranch` (inert under Option B).
+**This is the glue WS2 owns:** the upstream content workstreams
+([ISI-8191](/ISI/issues/ISI-8191) teleprompter→blog, [ISI-8192](/ISI/issues/ISI-8192)
+weekly news, [ISI-8193](/ISI/issues/ISI-8193) newsletter) must author each draft's
+`BodyMD` with exactly these keys so `issueform.go` emits a schema-correct issue:
+
+```yaml
+---
+publishMode: issue-form        # REQUIRED to select Option B (else legacy file PR)
+contentType: article           # article | news  → sets the content:<type> label
+title: Tracing with OpenTelemetry   # optional; defaults to the draft Title
+# --- article (content:article) only ---
+category: OpenTelemetry        # Kubernetes | OpenTelemetry | CloudNative News | OTel News | Security
+youtubeId: dQw4w9WgXcQ         # optional, bare id
+tags: tracing, metrics         # optional, comma-separated
+publishDate: 2026-12-04        # optional, YYYY-MM-DD
+description: One paragraph for the card + OG preview.
+featured: yes                  # optional, yes/no
+# --- news (content:news) only ---
+newsStream: OTel News          # CloudNative News | OTel News (selects the collection)
+issueNumber: 42
+sourceUrl: https://…           # canonical source (required for news)
+---
+<markdown body — the article/news content>
+```
+
+Adapter behaviour (verified in `issueform.go`):
+
+1. **Destination repo** = resolved `DeliveryRoute.DestinationRepo` (ISI-8059); the
+   adapter's own doc-comment states the destination repo is chosen by the
+   DevRelPersona DeliveryRoute, the mechanism and form fields by the draft itself.
+2. Labels `publish` + `content:article`/`content:news` from `contentType`; it
+   deliberately does **not** set `recycle:*`.
+3. Body serialized as `### <label>\n\n<value>` blocks using the exact WS0 §3a/§3b
+   labels (constants `fTitle`, `fCategory`, `fNewsStream`, …).
+4. `category` / `newsStream` validated against the live dropdowns (`validCategories`,
+   `validNewsStreams`) — an out-of-set value is rejected in booth before it can fail
+   the website build.
+5. `PathTemplate`/`BranchPrefix`/`BaseBranch` unused (inert), as designed.
+
+So WS2's category map in §3 is enforced at two points: the per-item front-matter the
+content workstreams emit, and the adapter's dropdown validation. The route carries
+only the destination.
 
 ## 6. Open items / dispositions
 
-- **Decision B** — adopted here as route 1; board confirmation requested on
-  ISI-8190 (so route 2 isn't silently assumed). Non-blocking for the design.
+- **Decision B** — **CONFIRMED by the board 2026-12-04** (`confirmation:ISI-8190:design:v1`
+  accepted). Route 1 (ContentRemixer-as-generator) is the adopted path; the news
+  repos are not onboarded as webhook sources.
 - **Decision C** — teleprompter/episode source location. **The one open input**
-  that fixes the blog `sourceRepo` and unblocks that onboarding (and WS3). Owner:
-  board / Henrik on parent ISI-8178.
+  that fixes the blog `sourceRepo` and unblocks its onboarding (and WS3). The board
+  accepted the design confirmation but the acceptance channel carried no free text,
+  so C is still unanswered → asked via a structured `ask_user_questions` on ISI-8190.
+  Owner: board / Henrik.
 - **Live CR creation** is a go-live step (WS6, [ISI-8194](/ISI/issues/ISI-8194)) /
-  onboarding run once WS1 ships — not applied from this repo.
+  onboarding run — not applied from this repo. WS1 (ISI-8189) is merged/in-review
+  (PR #193), so the consumer exists.

@@ -72,6 +72,13 @@ CREATE INDEX IF NOT EXISTS comments_content_idx ON booth.comments (content_id);
 -- keep NULL (read back as an empty slice).
 ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS mentions JSONB;
 
+-- ISI-8180 (S2): the anchor-remapping engine flags a comment whose quoted span
+-- a body edit deleted/rewrote so the UI can show it as orphaned. Added
+-- forward-only; existing rows read back false (anchor still placed). Finding
+-- anchors carry the same flag inside the scrub_findings JSONB, which round-trips
+-- the new struct field with no migration.
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS anchor_stale BOOLEAN NOT NULL DEFAULT false;
+
 -- Peer-review threads and their messages.
 CREATE TABLE IF NOT EXISTS booth.review_threads (
     id         TEXT        PRIMARY KEY,

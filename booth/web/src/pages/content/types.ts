@@ -52,6 +52,12 @@ export interface Anchor {
   start: number;
   end: number;
   quote?: string;
+  /**
+   * Set when a body edit detached this anchor — the quoted span was deleted or
+   * rewritten and the remapping engine could not relocate it (ISI-8180 S2). The
+   * thread/finding is kept; render it as orphaned rather than at a wrong offset.
+   */
+  stale?: boolean;
 }
 
 /** Where a recycled draft came from (nil for manual drafts); set at ingest. */

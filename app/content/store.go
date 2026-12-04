@@ -236,7 +236,8 @@ func (s *Store) UpdateContent(ctx context.Context, id string, patch ContentPatch
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var oldBody, owner string
-	err = tx.QueryRow(ctx, `SELECT body_md, owner_subject FROM booth.contents WHERE id = $1 FOR UPDATE`, id).Scan(&oldBody, &owner)
+	var oldFindingsJSON []byte
+	err = tx.QueryRow(ctx, `SELECT body_md, owner_subject, scrub_findings FROM booth.contents WHERE id = $1 FOR UPDATE`, id).Scan(&oldBody, &owner, &oldFindingsJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Content{}, ErrNotFound
 	}
@@ -260,6 +261,21 @@ func (s *Store) UpdateContent(ctx context.Context, id string, patch ContentPatch
 	// Capture a snapshot only when the body actually changed — a no-op save (or
 	// a patch that never set BodyMD) records nothing.
 	if patch.BodyMD != nil && *patch.BodyMD != oldBody {
+		// Keep comment + finding anchors attached across the edit (ISI-8180 S2),
+		// in the SAME transaction as the body + revision write so an anchor can
+		// never point into a body the row never committed.
+		remap := newAnchorRemap(oldBody, *patch.BodyMD)
+		if err := remapCommentAnchors(ctx, tx, id, remap); err != nil {
+			return Content{}, err
+		}
+		// Only remap the STORED findings; a patch that supplies ScrubFindings
+		// alongside a body edit (a C2 re-scrub) already anchored them against the
+		// new body, so the main UPDATE above wrote the authoritative set.
+		if patch.ScrubFindings == nil {
+			if err := remapFindingAnchors(ctx, tx, id, oldFindingsJSON, remap); err != nil {
+				return Content{}, err
+			}
+		}
 		// A pre-ISI-8179 draft has no baseline yet; seed rev 0 from the pre-edit
 		// body before recording the new head, so its history starts from origin.
 		hasRev, err := revisionExists(ctx, tx, id)
@@ -336,7 +352,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
 // structured @mention spans attached.
 func (s *Store) ListComments(ctx context.Context, contentID string) ([]Comment, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, resolved, created_at
+SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, anchor_stale, mentions, resolved, created_at
   FROM booth.comments WHERE content_id = $1 ORDER BY created_at ASC`, contentID)
 	if err != nil {
 		return nil, fmt.Errorf("content: list comments: %w", err)
@@ -347,7 +363,7 @@ SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_qu
 		var c Comment
 		var mentions []byte
 		if err := rows.Scan(&c.ID, &c.ContentID, &c.AuthorSubject, &c.Body,
-			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &mentions, &c.Resolved, &c.CreatedAt); err != nil {
+			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Anchor.Stale, &mentions, &c.Resolved, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("content: scan comment: %w", err)
 		}
 		if len(mentions) > 0 {
@@ -369,9 +385,9 @@ func (s *Store) SetCommentResolved(ctx context.Context, id, contentID string, re
 	err := s.pool.QueryRow(ctx, `
 UPDATE booth.comments SET resolved = $3
  WHERE id = $1 AND content_id = $2
- RETURNING id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, resolved, created_at`,
+ RETURNING id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, anchor_stale, resolved, created_at`,
 		id, contentID, resolved).Scan(&c.ID, &c.ContentID, &c.AuthorSubject, &c.Body,
-		&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Resolved, &c.CreatedAt)
+		&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Anchor.Stale, &c.Resolved, &c.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Comment{}, ErrNotFound
 	}

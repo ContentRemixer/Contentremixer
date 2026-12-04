@@ -328,6 +328,12 @@ type Anchor struct {
 	Start int    `json:"start"`
 	End   int    `json:"end"`
 	Quote string `json:"quote,omitempty"`
+	// Stale marks an anchor the remapping engine could no longer place after a
+	// body edit — the quoted span was deleted or rewritten (ISI-8180 S2). The
+	// thread/finding is kept (never deleted) but flagged so the UI shows it as
+	// orphaned instead of pointing at the wrong text. A later edit that
+	// reintroduces the quote clears the flag.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // MentionKind distinguishes the two directory namespaces a mention can target

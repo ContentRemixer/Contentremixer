@@ -1,0 +1,151 @@
+// card.mjs — pure, deterministic illustration synthesis for the `graphic` skill.
+//
+// The walking-skeleton Graphic Designer (ISI-8152, confirmed semantics with the
+// Graphic Designer agent): a design-kind review request carries a free-text
+// brief + optional anchored span (WORKORDER_NOTES), and the deliverable is an
+// ILLUSTRATION posted as a markdown image into the review thread. Until a real
+// generative-image backend is wired (S5 / MEDIA_IMAGE_MODEL), the skill renders
+// a brand "captioned card" keyed on the brief — a legible, on-brand placeholder
+// that proves the whole capture→emit→report→render path end to end WITHOUT any
+// model credentials.
+//
+// Everything here is a PURE string function (no browser, no network, no fs) so
+// generate.test.mjs can assert the SVG contract without Chromium. Rasterization
+// (SVG → PNG) and delivery live behind injectable stages in generate.mjs.
+
+// OG-image geometry: 1200x630 is the de-facto social/illustration canvas and
+// renders crisply inline in the review thread.
+export const CARD = { width: 1200, height: 630 };
+
+// escapeXml makes arbitrary brief text safe to embed in SVG/XML text nodes. The
+// five predefined XML entities — &<>"' — are the only characters that can break
+// out of a text node or attribute, so escaping them is sufficient and total.
+export function escapeXml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+// parseBrief splits WORKORDER_NOTES back into {brief, anchor} using the exact
+// separator MediaFulfiller.mediaBrief writes ("\n\nAnchored span: "). An
+// unanchored request has no separator → the whole string is the brief and
+// anchor is "". Blank/undefined notes → both empty (the caller fails closed).
+export function parseBrief(notes) {
+  const raw = String(notes ?? "").trim();
+  const sep = "\n\nAnchored span: ";
+  const i = raw.indexOf(sep);
+  if (i === -1) return { brief: raw, anchor: "" };
+  return { brief: raw.slice(0, i).trim(), anchor: raw.slice(i + sep.length).trim() };
+}
+
+// wrapText greedily packs words into lines of at most maxChars, hard-breaking a
+// single word longer than maxChars so one runaway token can never overflow the
+// canvas. Returns at most maxLines lines; the last is ellipsized when truncated.
+export function wrapText(text, maxChars, maxLines = Infinity) {
+  const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  const push = () => {
+    if (line) lines.push(line);
+    line = "";
+  };
+  for (let w of words) {
+    while (w.length > maxChars) {
+      push();
+      lines.push(w.slice(0, maxChars));
+      w = w.slice(maxChars);
+    }
+    const next = line ? line + " " + w : w;
+    if (next.length > maxChars) {
+      push();
+      line = w;
+    } else {
+      line = next;
+    }
+  }
+  push();
+  if (lines.length <= maxLines) return lines;
+  const kept = lines.slice(0, maxLines);
+  kept[maxLines - 1] = kept[maxLines - 1].replace(/.{1}$/, "…");
+  return kept;
+}
+
+// deriveTitle pulls a short headline from the brief: its first sentence/line,
+// capped so it stays a single wrapped block. Empty brief → a neutral default.
+export function deriveTitle(brief) {
+  const first = String(brief ?? "").trim().split(/[\n.]/, 1)[0].trim();
+  if (!first) return "Illustration";
+  return first.length > 120 ? first.slice(0, 119).trimEnd() + "…" : first;
+}
+
+// buildCardSvg renders the deterministic illustration card as a standalone SVG
+// string. Same inputs → byte-identical output (no clocks, no randomness), which
+// is what makes the smoke + unit tests honest. The layout: a kicker label, the
+// derived title, the brief body, an optional anchored-span quote, and a brand
+// footer. Text is escaped and wrapped so any brief renders inside the canvas.
+export function buildCardSvg({ brief, anchor } = {}) {
+  const { width: W, height: H } = CARD;
+  const title = deriveTitle(brief);
+  const titleLines = wrapText(title, 34, 3);
+  const anchorLines = anchor ? wrapText(anchor, 72, 2) : [];
+
+  const titleStartY = 196;
+  const titleLineH = 64;
+  const bodyStartY = titleStartY + titleLines.length * titleLineH + 40;
+  const bodyLineH = 40;
+
+  // Self-balancing body: fit the body to the vertical space above whatever sits
+  // below it — the anchored-span box (top H-190) when a span is present, else the
+  // footer (kept clear above H-72) — minus a 16px breathing gap. A tall (3-line)
+  // title shrinks the budget; this guarantees the last body baseline always lands
+  // above the anchor box / footer for ANY brief length, so body text can never be
+  // painted over by the later-drawn anchor block. See ISI-8166.
+  const bodyFloorY = anchorLines.length ? H - 190 : H - 72;
+  const bodyMax = Math.max(1, Math.floor((bodyFloorY - bodyStartY - 16) / bodyLineH));
+  const bodyLines = wrapText(brief, 68, bodyMax);
+
+  const tspans = (lines, x, startY, lineH) =>
+    lines
+      .map((ln, i) => `<tspan x="${x}" y="${startY + i * lineH}">${escapeXml(ln)}</tspan>`)
+      .join("");
+
+  const anchorBlock = anchorLines.length
+    ? `
+    <rect x="80" y="${H - 190}" width="${W - 160}" height="96" rx="12" fill="#161b2e" stroke="#2b3350"/>
+    <text x="104" y="${H - 156}" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="20" fill="#7c86a8">ANCHORED SPAN</text>
+    <text font-family="Georgia, 'Times New Roman', serif" font-size="24" font-style="italic" fill="#c6cde3">${tspans(
+        anchorLines,
+        104,
+        H - 120,
+        30,
+      )}</text>`
+    : "";
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0e1a"/>
+      <stop offset="1" stop-color="#141a30"/>
+    </linearGradient>
+  </defs>
+  <rect width="${W}" height="${H}" fill="url(#bg)"/>
+  <rect x="0" y="0" width="${W}" height="8" fill="#5b7cfa"/>
+  <text x="80" y="120" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" letter-spacing="4" fill="#5b7cfa">ILLUSTRATION</text>
+  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="52" font-weight="700" fill="#f2f4fb">${tspans(
+    titleLines,
+    80,
+    titleStartY,
+    titleLineH,
+  )}</text>
+  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="28" fill="#aeb6d4">${tspans(
+    bodyLines,
+    80,
+    bodyStartY,
+    bodyLineH,
+  )}</text>${anchorBlock}
+  <text x="80" y="${H - 44}" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" fill="#7c86a8">ContentRemixer · Graphic Designer</text>
+</svg>`;
+}

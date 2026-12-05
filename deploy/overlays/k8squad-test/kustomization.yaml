@@ -540,7 +540,21 @@ images:
     # digest sha256:1123443ef9713025de5641947542b68041b4cb5d0d89054735d2a3837c610a67
     # (verified present in GHCR before apply). Live rollout verified: pod on
     # sha-ecc479fc6587, 0 restarts, "booth listening" (registry init clean).
-    newTag: sha-ecc479fc6587
+    #
+    # ISI-8212 (2026-12-05, deploy ISI-8208 media asset-field rollout): bumped
+    # ecc479fc6587 -> 967585605cd7 (main HEAD, PR #203 merge) in LOCKSTEP with
+    # the operator below. This pin ships ISI-8207 (booth design-asset model:
+    # booth.attachments blob + GET /v1/attachments/{id} + asset_* cols on
+    # illustration_requests) and the ISI-8208 shared appcontent.BuildAsset
+    # refactor. Booth self-migrates the asset_* columns + attachments table on
+    # boot (idempotent). PRE-EXISTING DRIFT reconciled: the LIVE booth was
+    # bumped to e4b75cf9f1ba (ISI-8205 #200, @mention fix) directly on the
+    # cluster and never persisted here; 967585605cd7 is strictly newer (carries
+    # e4b75cf) and SUPERSEDES it, so this single bump both closes the drift and
+    # ships the asset model. booth-image-publish.yml run for 967585605cd7
+    # completed success; image verified present in GHCR. Live rollout verified:
+    # pod on sha-967585605cd7, 1/1, "booth listening" clean.
+    newTag: sha-967585605cd7
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -645,7 +659,29 @@ images:
     # is operator-side. image-publish.yml run 47222118080 for c19a0a9 publishes
     # the sha-c19a0a9af090 tag (build+push precedes cosign); verified present
     # in GHCR before apply.
-    newTag: sha-c19a0a9af090
+    #
+    # ISI-8212 (2026-12-05, deploy ISI-8208 media asset-field rollout): bumped
+    # c19a0a9af090 -> 967585605cd7 (main HEAD, PR #203 merge) in LOCKSTEP with
+    # booth above. c19a0a9 PREDATES the ISI-8208 consumer wiring: on the old
+    # image the automated media-actor path writes the illustration only as a
+    # `![illustration](url)` markdown comment and never populates the first-
+    # class asset field. This image carries the consumer `storeDesignAsset`
+    # (app/.../consumer.go) that calls the shared appcontent.BuildAsset to
+    # populate asset_url/asset_mime on the illustration_request row (data:URL ->
+    # booth.attachments blob + /v1/attachments/{id}; external URL -> direct
+    # stamp), fail-closed on ErrNoAsset. REQUIRED to activate the asset field on
+    # the automated path; the SUBSTRATE_ENDPOINT/MEDIA_ACTOR_IMAGE env wiring
+    # (ISI-8148/8201) is already present so no env change here. NO new CRD/
+    # webhook/CRD-schema (booth owns the asset schema), but bumped in lockstep
+    # with booth so the consumer and the attachments store/route ship together.
+    # image-publish.yml run 47503564067 for 967585605cd7 completed success;
+    # multi-arch image (amd64+arm64) digest
+    # sha256:b1fc13ac005713ece799a40ea247f90d7fb8eff67643c97784077b0f630e904b
+    # verified present in GHCR before apply. Live rollout verified: operator pod
+    # on sha-967585605cd7, 1/1, 0 restarts, leader lease acquired + controllers
+    # started clean. Applied operator-only (`kubectl set image`), NOT a broad
+    # apply -k (ISI-8171 etcd-overload caution).
+    newTag: sha-967585605cd7
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

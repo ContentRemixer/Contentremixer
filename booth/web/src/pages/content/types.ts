@@ -263,6 +263,15 @@ export interface AgentRequest {
   /** Set when the request was raised from a mention in a review thread; the
    * agent's deliverable posts back into this thread. */
   threadId?: string;
+  /** First-class delivered-design asset (ISI-8207/8208 BE; ISI-8209 render).
+   * Populated when a design was delivered (status delivered/accepted): the
+   * generated image is a stored blob served by URL (assetUrl →
+   * GET /v1/attachments/{id}), NOT base64 inlined in a thread comment. Empty
+   * for text-only deliverables and legacy pre-ISI-8207 rows (back-compat). */
+  assetUrl?: string;
+  assetMime?: string;
+  assetWidth?: number;
+  assetHeight?: number;
   createdAt: string;
   updatedAt: string;
 }

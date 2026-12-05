@@ -25,11 +25,9 @@ package content
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -1045,51 +1043,22 @@ func (s *Store) GetAttachment(ctx context.Context, sess auth.Session, id string)
 
 // AttachmentURL is the served path for a stored asset. The FE renders the asset
 // from this URL (GET /v1/attachments/{id}); the bytes are never base64-inlined.
-func AttachmentURL(id string) string { return "/v1/attachments/" + id }
-
-// attachmentIDForRequest derives the deterministic blob id for a request's
-// delivered asset. Keyed on the request so a retried delivery UPSERTs the same
-// row (InsertAttachment is ON CONFLICT) rather than leaking duplicate blobs.
-func attachmentIDForRequest(reqID string) string { return "asset-" + reqID }
-
-// b64whitespace strips the newlines some MIME base64 encoders wrap at — the
-// base64 alphabet never contains whitespace, so this only removes framing.
-var b64whitespace = strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "")
+// It delegates to the shared app/content helper so the agent-delivery gate and
+// the automated media-actor path (ISI-8208) mint identical URLs.
+func AttachmentURL(id string) string { return appcontent.AttachmentURL(id) }
 
 // buildAsset decodes an AssetUpload into the blob to store and the reference to
-// stamp onto the request (ISI-8207). Data is base64; a "data:<mime>;base64,"
-// data-URL envelope is accepted and its mime adopted when the payload leaves
-// Mime empty. The mime is sniffed from the bytes as a last resort so a delivered
-// asset always carries a servable content type. Empty/undecodable bytes are a
-// 400 — a design delivery must carry a real image.
+// stamp onto the request (ISI-8207). The decode/sniff/id logic is the shared
+// appcontent.BuildAsset — the single source of truth both this agent-delivery
+// gate and the automated consumer (ISI-8208) use so a delivered design lands
+// byte-identically regardless of path. A decode failure is a 400 here (an agent
+// upload must carry a real image); the consumer treats the same error as a
+// transient fulfillment failure instead.
 func buildAsset(r appcontent.IllustrationRequest, up AssetUpload) (appcontent.Attachment, appcontent.AssetRef, error) {
-	data := strings.TrimSpace(up.Data)
-	mime := strings.TrimSpace(up.Mime)
-	if strings.HasPrefix(data, "data:") {
-		if comma := strings.IndexByte(data, ','); comma >= 0 {
-			meta := data[len("data:"):comma]
-			data = data[comma+1:]
-			if mime == "" {
-				mime = meta
-				if semi := strings.IndexByte(meta, ';'); semi >= 0 {
-					mime = meta[:semi]
-				}
-			}
-		}
-	}
-	raw, err := base64.StdEncoding.DecodeString(b64whitespace.Replace(data))
+	att, ref, err := appcontent.BuildAsset(r.ID, r.ContentID, up.Data, up.Mime, up.Width, up.Height)
 	if err != nil {
-		return appcontent.Attachment{}, appcontent.AssetRef{}, fmt.Errorf("%w: asset data is not valid base64: %v", ErrBadRequest, err)
+		return appcontent.Attachment{}, appcontent.AssetRef{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	if len(raw) == 0 {
-		return appcontent.Attachment{}, appcontent.AssetRef{}, fmt.Errorf("%w: asset carries no bytes", ErrBadRequest)
-	}
-	if mime == "" {
-		mime = http.DetectContentType(raw)
-	}
-	id := attachmentIDForRequest(r.ID)
-	att := appcontent.Attachment{ID: id, ContentID: r.ContentID, Mime: mime, Width: up.Width, Height: up.Height, Bytes: raw}
-	ref := appcontent.AssetRef{URL: AttachmentURL(id), Mime: mime, Width: up.Width, Height: up.Height}
 	return att, ref, nil
 }
 

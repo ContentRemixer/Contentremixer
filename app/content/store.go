@@ -2,9 +2,11 @@ package content
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -822,4 +824,66 @@ SELECT id, content_id, mime, width, height, bytes, created_at
 		a.ContentID = *contentID
 	}
 	return a, nil
+}
+
+// AttachmentURL is the served path for a stored asset. The FE renders the asset
+// from this URL (GET /v1/attachments/{id}); the bytes are never base64-inlined.
+func AttachmentURL(id string) string { return "/v1/attachments/" + id }
+
+// AttachmentIDForRequest derives the deterministic blob id for a request's
+// delivered asset. Keyed on the request so a retried delivery UPSERTs the same
+// row (InsertAttachment is ON CONFLICT) rather than leaking duplicate blobs.
+func AttachmentIDForRequest(reqID string) string { return "asset-" + reqID }
+
+// b64whitespace strips the newlines some MIME base64 encoders wrap at — the
+// base64 alphabet never contains whitespace, so this only removes framing.
+var b64whitespace = strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "")
+
+// BuildAsset decodes an inline image payload into the blob to store and the
+// reference to stamp onto a request (ISI-8207 / ISI-8208). It is the single
+// source of truth shared by the agent-delivery gate (booth) and the automated
+// media-actor path (fulfill consumer) so both land byte-identical assets.
+//
+// data is base64; a "data:<mime>;base64,<payload>" data-URL envelope is accepted
+// and its mime adopted when the mime argument is empty. The mime is sniffed from
+// the bytes as a last resort so a delivered asset always carries a servable
+// content type. Empty/undecodable bytes are an ErrBadRequest — a design delivery
+// must carry a real image. The returned Attachment id and AssetRef URL are
+// derived deterministically from reqID.
+//
+// It returns PLAIN errors (no sentinel): the decode failure classification is
+// each caller's concern — the agent-delivery gate wraps it as ErrBadRequest
+// (→HTTP 400), the automated consumer treats it as a transient fulfillment
+// failure (→requeue). BuildAsset handles ONLY inline bytes; a caller holding an
+// already-fetchable external URL (e.g. a non-default media-actor ASSET_SINK)
+// must stamp that URL onto the asset field directly rather than routing it here.
+func BuildAsset(reqID, contentID, data, mime string, width, height int) (Attachment, AssetRef, error) {
+	data = strings.TrimSpace(data)
+	mime = strings.TrimSpace(mime)
+	if strings.HasPrefix(data, "data:") {
+		if comma := strings.IndexByte(data, ','); comma >= 0 {
+			meta := data[len("data:"):comma]
+			data = data[comma+1:]
+			if mime == "" {
+				mime = meta
+				if semi := strings.IndexByte(meta, ';'); semi >= 0 {
+					mime = meta[:semi]
+				}
+			}
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64whitespace.Replace(data))
+	if err != nil {
+		return Attachment{}, AssetRef{}, fmt.Errorf("asset data is not valid base64: %w", err)
+	}
+	if len(raw) == 0 {
+		return Attachment{}, AssetRef{}, errors.New("asset carries no bytes")
+	}
+	if mime == "" {
+		mime = http.DetectContentType(raw)
+	}
+	id := AttachmentIDForRequest(reqID)
+	att := Attachment{ID: id, ContentID: contentID, Mime: mime, Width: width, Height: height, Bytes: raw}
+	ref := AssetRef{URL: AttachmentURL(id), Mime: mime, Width: width, Height: height}
+	return att, ref, nil
 }

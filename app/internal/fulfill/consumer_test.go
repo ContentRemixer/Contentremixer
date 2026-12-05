@@ -24,6 +24,10 @@ type fakeStore struct {
 	messages []appcontent.ReviewMessage
 	// getThreadErr, when set for an id, is returned by GetThread.
 	getThreadErr map[string]error
+	// attachments / assetRefs record the first-class design-asset writes (ISI-8208)
+	// so a test can assert the automated path lands the asset on the request row.
+	attachments map[string]appcontent.Attachment
+	assetRefs   map[string]appcontent.AssetRef
 }
 
 func newFakeStore() *fakeStore {
@@ -31,6 +35,8 @@ func newFakeStore() *fakeStore {
 		rows:         map[string]*appcontent.IllustrationRequest{},
 		threads:      map[string]appcontent.ReviewThread{},
 		getThreadErr: map[string]error{},
+		attachments:  map[string]appcontent.Attachment{},
+		assetRefs:    map[string]appcontent.AssetRef{},
 	}
 }
 
@@ -114,6 +120,25 @@ func (s *fakeStore) InsertMessage(_ context.Context, m appcontent.ReviewMessage)
 		}
 	}
 	s.messages = append(s.messages, m)
+	return nil
+}
+
+func (s *fakeStore) InsertAttachment(_ context.Context, a appcontent.Attachment) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attachments[a.ID] = a // ON CONFLICT upsert: last write wins, same as the store
+	return nil
+}
+
+func (s *fakeStore) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[id]
+	if !ok {
+		return appcontent.ErrNotFound
+	}
+	r.AssetURL, r.AssetMime, r.AssetWidth, r.AssetHeight = a.URL, a.Mime, a.Width, a.Height
+	s.assetRefs[id] = a
 	return nil
 }
 
@@ -359,6 +384,58 @@ func TestPollOnce_DesignFulfilledViaMedia(t *testing.T) {
 	}
 	if m.Body != "![illustration](https://cdn/x/banner.png)" {
 		t.Errorf("design deliverable body = %q, want a markdown image referencing the asset", m.Body)
+	}
+	// ISI-8208: an already-fetchable (non-data:) sink URL is stamped onto the
+	// request's first-class asset field directly, with no inline blob stored.
+	if got := s.assetRefs["req-d"].URL; got != "https://cdn/x/banner.png" {
+		t.Errorf("stamped asset URL = %q, want the external sink URL", got)
+	}
+	if s.rows["req-d"].AssetURL != "https://cdn/x/banner.png" {
+		t.Errorf("request row AssetURL = %q, want the external sink URL", s.rows["req-d"].AssetURL)
+	}
+	if len(s.attachments) != 0 {
+		t.Errorf("external sink URL must store no blob, got %d attachment(s)", len(s.attachments))
+	}
+}
+
+// TestPollOnce_DesignDataURLStoredAsBlob proves the ISI-8208 default path: the
+// media actor's inline data: URL is decoded to a first-class blob (served by
+// GET /v1/attachments/{id}) and stamped onto the request's asset field — the
+// SAME field an agent-delivered design lands on (ISI-8207) — and the thread
+// markdown image references the STABLE served URL, not the raw data URL.
+func TestPollOnce_DesignDataURLStoredAsBlob(t *testing.T) {
+	s := newFakeStore()
+	s.threads["thread-9"] = appcontent.ReviewThread{ID: "thread-9", ContentID: "content-99"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-x", ContentID: "content-99", ThreadID: "thread-9",
+		Kind: appcontent.KindDesign, AssignedAgent: "Graphic Designer",
+		Brief: "A hero banner.", Status: appcontent.IllustrationRequested,
+	})
+	// A valid 1x1 PNG as the default inline sink emits it.
+	const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	media := &fakeFulfiller{deliverable: dispatch.Deliverable{AssetURL: "data:image/png;base64," + png1x1}}
+	c := &Consumer{Store: s, Fulfiller: &fakeFulfiller{}, MediaFulfiller: media, MaxRetries: 3, Log: logr.Discard()}
+
+	c.pollOnce(context.Background())
+
+	if got := s.status("req-x"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+	att, ok := s.attachments["asset-req-x"]
+	if !ok {
+		t.Fatalf("want a stored blob keyed asset-req-x, got %v", s.attachments)
+	}
+	if att.ContentID != "content-99" || att.Mime != "image/png" || len(att.Bytes) == 0 {
+		t.Errorf("stored attachment mismatch: %+v (bytes=%d)", att, len(att.Bytes))
+	}
+	if got := s.rows["req-x"].AssetURL; got != "/v1/attachments/asset-req-x" {
+		t.Errorf("request row AssetURL = %q, want the served attachment URL", got)
+	}
+	if s.rows["req-x"].AssetMime != "image/png" {
+		t.Errorf("request row AssetMime = %q, want image/png", s.rows["req-x"].AssetMime)
+	}
+	if len(s.messages) != 1 || s.messages[0].Body != "![illustration](/v1/attachments/asset-req-x)" {
+		t.Errorf("thread body must reference the served URL, got %+v", s.messages)
 	}
 }
 

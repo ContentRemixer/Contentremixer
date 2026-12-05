@@ -61,6 +61,10 @@ export interface MockData {
   scrapeJobCreateStatus: string;
   /** status GET /v1/scrape-jobs/{id} reports when the wizard polls a running job. */
   scrapeJobPollStatus: string;
+  /** GET /v1/mention-directory (ISI-7819 P2): the @mention composer source.
+   * null → 500 so the FE's "directory unavailable" notice can be exercised
+   * (ISI-8205 — a failed load must not look identical to "no matches"). */
+  mentionDirectory: { agents: Record<string, unknown>[]; people: Record<string, unknown>[] } | null;
 }
 
 export function defaults(overrides: Partial<MockData> = {}): MockData {
@@ -85,6 +89,15 @@ export function defaults(overrides: Partial<MockData> = {}): MockData {
     promote: null,
     scrapeJobCreateStatus: "succeeded",
     scrapeJobPollStatus: "succeeded",
+    mentionDirectory: {
+      agents: [
+        { id: "graphic-designer", name: "Graphic Designer", role: "Agent", isAgent: true },
+        { id: "content-writer", name: "Content Writer", role: "Agent", isAgent: true },
+        { id: "video-creator", name: "Video Creator", role: "Agent", isAgent: true },
+        { id: "code-reviewer", name: "Code Reviewer", role: "Agent", isAgent: true },
+      ],
+      people: [],
+    },
     ...overrides,
   };
 }
@@ -185,6 +198,11 @@ export async function installApi(page: Page, data: MockData): Promise<MockData> 
     if (comments && method === "GET") return json(route, 200, data.contentDetail[comments[1]]?.comments ?? []);
     const reviews = p.match(/^\/v1\/content\/([^/]+)\/reviews$/);
     if (reviews && method === "GET") return json(route, 200, data.contentDetail[reviews[1]]?.reviews ?? []);
+    if (p === "/v1/mention-directory" && method === "GET") {
+      return data.mentionDirectory
+        ? json(route, 200, data.mentionDirectory)
+        : json(route, 500, { error: "internal error" });
+    }
     if (p === "/v1/illustration-requests" && method === "GET") {
       const all = Object.values(data.contentDetail).flatMap((d) => d.illustrations);
       return json(route, 200, all);

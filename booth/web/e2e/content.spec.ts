@@ -127,4 +127,49 @@ test.describe("B3 content", () => {
     await selectParagraph(page, "This has");
     await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
   });
+
+  // ISI-8205 regression: typing `@` in a document-review composer must offer the
+  // agent directory. The review-note and thread-reply composers were rendered
+  // WITHOUT the mentionables prop, so `@` there silently offered nothing — the
+  // reported "no agents suggested". The review-note composer is the smallest
+  // check that fails if the directory stops being threaded through.
+  test("typing @ in the review-note composer offers agents", async ({ page }) => {
+    const d = doc();
+    await installApi(
+      page,
+      defaults({
+        session: DEVREL,
+        content: [d],
+        contentDetail: { "doc-1": { doc: d, comments: [], reviews: [], illustrations: [] } },
+      }),
+    );
+    await openReader(page);
+    await page.getByRole("tab", { name: /Review/ }).click();
+    const note = page.getByPlaceholder("Leave a review note…");
+    await note.click();
+    await note.pressSequentially("@");
+    // The agent half of the directory is offered (board-approved personas).
+    await expect(page.getByText("Graphic Designer")).toBeVisible();
+    await expect(page.getByText("Content Writer")).toBeVisible();
+  });
+
+  // ISI-8205 regression: a failed directory load must be observable, not
+  // silently swallowed — otherwise an empty popover looks identical whether the
+  // fetch failed or the directory is genuinely empty. mentionDirectory:null →
+  // the fixture 500s the endpoint; the page must surface the notice + a retry.
+  test("a directory-load failure surfaces an observable notice", async ({ page }) => {
+    const d = doc();
+    await installApi(
+      page,
+      defaults({
+        session: DEVREL,
+        content: [d],
+        contentDetail: { "doc-1": { doc: d, comments: [], reviews: [], illustrations: [] } },
+        mentionDirectory: null,
+      }),
+    );
+    await openReader(page);
+    await expect(page.getByText(/@mention autocomplete is unavailable/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
 });

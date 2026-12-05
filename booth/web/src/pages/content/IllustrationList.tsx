@@ -1,4 +1,4 @@
-import { Avatar, Badge, Button } from "../../ui";
+import { Avatar, AssetTile, Badge, Button } from "../../ui";
 import type { BadgeTone } from "../../ui";
 import { PlusIcon } from "../../components/icons";
 import { timeAgo } from "./time";
@@ -17,6 +17,15 @@ const statusMeta: Record<IllustrationStatus, { label: string; tone: BadgeTone }>
   cancelled: { label: "Cancelled", tone: "neutral" },
   failed: { label: "Failed", tone: "warning" },
 };
+
+// Preview meta line below the tile (UX spec §1): "PNG · 1024×768". Segments are
+// omitted when unknown; byteSize is not carried by the BE asset contract today.
+function assetMeta(r: IllustrationRequest): string {
+  const parts: string[] = [];
+  if (r.assetMime) parts.push(r.assetMime.replace(/^image\//, "").toUpperCase());
+  if (r.assetWidth && r.assetHeight) parts.push(`${r.assetWidth}×${r.assetHeight}`);
+  return parts.join(" · ");
+}
 
 export interface IllustrationListProps {
   requests: IllustrationRequest[];
@@ -67,6 +76,21 @@ export function IllustrationList({
                 <p className="line-clamp-2 border-l-2 border-accent/40 pl-2 text-xs italic text-text-muted">
                   “{r.anchor.quote}”
                 </p>
+              ) : null}
+
+              {r.assetUrl ? (
+                <>
+                  <AssetTile
+                    url={r.assetUrl}
+                    alt={r.brief}
+                    width={r.assetWidth}
+                    height={r.assetHeight}
+                    className="mt-1"
+                  />
+                  {assetMeta(r) ? (
+                    <p className="text-[11px] text-text-muted">{assetMeta(r)}</p>
+                  ) : null}
+                </>
               ) : null}
 
               <div className="flex items-center justify-between gap-2">

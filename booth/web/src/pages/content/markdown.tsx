@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import type { ReactNode } from "react";
-import { CommentMark } from "../../ui";
+import { AssetTile, CommentMark } from "../../ui";
 
 // Minimal, dependency-free markdown reader for the B3 content-detail view, with
 // Google-Docs-style inline-comment highlighting. The W4 Anchor model pins a
@@ -34,6 +34,10 @@ interface RenderOpts {
 // then bold, then italic.
 const INLINE = [
   { re: /`([^`]+)`/, kind: "code" as const },
+  // Image before link: `![alt](url)` starts at the `!`, one char before the
+  // link's `[`, so it always wins the earliest-match race and `[…](…)` inside
+  // it never matches as a bare link (ISI-8209, UX spec §3.3).
+  { re: /!\[([^\]]*)\]\(([^)\s]+)\)/, kind: "image" as const },
   { re: /\[([^\]]+)\]\(([^)\s]+)\)/, kind: "link" as const },
   { re: /\*\*([^*]+)\*\*/, kind: "bold" as const },
   { re: /(?:\*([^*]+)\*|_([^_]+)_)/, kind: "italic" as const },
@@ -67,6 +71,18 @@ function formatInline(text: string, abs: number, keyBase: string): ReactNode[] {
           >
             {m[1]}
           </code>
+        );
+        break;
+      case "image":
+        // ![alt](url) — atomic: ONE data-off at the token's first char (the
+        // "!"). No per-char data-off inside, so a selection landing in the image
+        // resolves to the token start and never splits it — the whole span maps
+        // to one bodyMd offset, preserving the W4 anchor contract (like code/
+        // link collapsing their markers). AssetTile guards oversize data: URLs.
+        node = (
+          <span key={key} data-off={at} className="my-3 block">
+            <AssetTile url={m[2]} alt={m[1] || m[2]} />
+          </span>
         );
         break;
       case "link":

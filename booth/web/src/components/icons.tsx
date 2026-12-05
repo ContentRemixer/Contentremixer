@@ -201,3 +201,18 @@ export const CopyIcon = (p: IconProps) => (
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </svg>
 );
+
+// Diagonal-arrows "expand to lightbox" affordance (ISI-8209, UX spec §1 ⤢).
+export const ExpandIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
+  </svg>
+);
+
+// Broken / unavailable image glyph for the failed-to-load fallback tile (§4).
+export const ImageOffIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M3 3l18 18M21 15l-5-5M3 5v14a2 2 0 0 0 2 2h14M21 17V5a2 2 0 0 0-2-2H7" />
+    <circle cx="9" cy="9" r="1.5" />
+  </svg>
+);

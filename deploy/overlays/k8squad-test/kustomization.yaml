@@ -540,7 +540,14 @@ images:
     # digest sha256:1123443ef9713025de5641947542b68041b4cb5d0d89054735d2a3837c610a67
     # (verified present in GHCR before apply). Live rollout verified: pod on
     # sha-ecc479fc6587, 0 restarts, "booth listening" (registry init clean).
-    newTag: sha-ecc479fc6587
+    #
+    # ISI-8205 bump: @mention autocomplete fix (agents now offered in all review
+    # composers + observable directory-load failure). Merged PR #200 → main
+    # (e4b75cf). Image built + CI-green. Live rollout verified on k8squad-test:
+    # pod on sha-e4b75cf9f1ba, /v1/mention-directory serves 401, SPA bundle
+    # index-aWL-iKrZ.js. Carries ISI-8207's dormant additive schema (nothing
+    # consumes it until ISI-8208's consumer wiring, which is NOT in this image).
+    newTag: sha-e4b75cf9f1ba
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

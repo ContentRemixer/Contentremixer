@@ -554,7 +554,18 @@ images:
     # ships the asset model. booth-image-publish.yml run for 967585605cd7
     # completed success; image verified present in GHCR. Live rollout verified:
     # pod on sha-967585605cd7, 1/1, "booth listening" clean.
-    newTag: sha-967585605cd7
+    #
+    # ISI-8211 (2026-12-05, deploy Q2 status-gate fix): bumped 967585605cd7 ->
+    # b3b0d26dd0bf (main HEAD, PR #204 merge). Booth-only change (no app/ touch,
+    # so the operator pin below stays at 967585605cd7 — not a lockstep bump).
+    # Ships the server-side draft/in_review body lock: requireBodyEditable
+    # rejects a body-changing UpdateContent + any RestoreRevision with 400 once
+    # the draft is approved/published (IsPRHandoff), closing the Q2 gap where the
+    # lock was FE-only (ISI-8183 finding). Carries the embedded web rebuild
+    # (HistoryRail Restore hidden when locked). No schema change. Strictly newer
+    # than 967585 (carries it). booth-image-publish.yml tag sha-b3b0d26dd0bf
+    # verified present in GHCR (digest sha256:f36da1c4…213405ab) before this pin.
+    newTag: sha-b3b0d26dd0bf
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

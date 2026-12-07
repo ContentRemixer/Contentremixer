@@ -565,7 +565,20 @@ images:
     # (HistoryRail Restore hidden when locked). No schema change. Strictly newer
     # than 967585 (carries it). booth-image-publish.yml tag sha-b3b0d26dd0bf
     # verified present in GHCR (digest sha256:f36da1c4…213405ab) before this pin.
-    newTag: sha-b3b0d26dd0bf
+    #
+    # ISI-8219 (2026-12-07, deploy ISI-8209 FE design render): bumped
+    # b3b0d26dd0bf -> 2f3e5ce008a0 (main HEAD, PR #206 merge). Booth-only change
+    # (booth/web/dist/** rebuild only, go:embed'd into the booth image; no app/
+    # touch, so the operator pin below stays at 967585605cd7 — NOT a lockstep
+    # bump; no CRD/webhook/schema change). Ships ISI-8209 Phase-2 FE render of
+    # delivered designs: the ui/AssetTile component (tile + lightbox + data:URL
+    # guard), art-rail preview, anchor-safe markdown ![](url) image token, and
+    # thread-comment image rendering (renderCommentBody). b3b0d26 shipped the
+    # server-side body lock but PREDATES #206, so delivered illustrations still
+    # did not render for the user until this pin. Strictly newer than b3b0d26
+    # (carries it). booth-image-publish.yml tag sha-2f3e5ce008a0 verified present
+    # in GHCR (multi-arch amd64+arm64 index, 200) before this pin.
+    newTag: sha-2f3e5ce008a0
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

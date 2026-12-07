@@ -578,7 +578,21 @@ images:
     # did not render for the user until this pin. Strictly newer than b3b0d26
     # (carries it). booth-image-publish.yml tag sha-2f3e5ce008a0 verified present
     # in GHCR (multi-arch amd64+arm64 index, 200) before this pin.
-    newTag: sha-2f3e5ce008a0
+    #
+    # ISI-8220 (2026-12-07, deploy publish asset copy+rewrite): bumped
+    # 2f3e5ce008a0 -> aa34705b150b (main HEAD, PR #211 merge aa34705). Booth-only
+    # change in booth/internal/approve (no app/ touch, so the operator pin below
+    # stays at 967585605cd7 — NOT a lockstep bump; no CRD/webhook/schema change).
+    # Ships ISI-8220 C3 publish-time asset handling: DraftGate.PublishDraft now
+    # rewrites booth-internal ![alt](/v1/attachments/{id}) image tokens to repo-
+    # relative paths and commits the attachment bytes under assets/ in the same
+    # PR, so an inserted design renders in published GitHub output (no booth-auth
+    # 404). This pin ALSO carries the ISI-8210 FE insert-into-draft UI (PR #210
+    # merge 18e880f, booth/web/dist go:embed rebuild) which lands between 2f3e5ce
+    # and aa34705. Strictly newer than 2f3e5ce (carries it). booth-image-publish
+    # .yml run for aa34705b150b completed success; tag sha-aa34705b150b verified
+    # present in GHCR (multi-arch index, manifest HTTP 200) before this pin.
+    newTag: sha-aa34705b150b
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

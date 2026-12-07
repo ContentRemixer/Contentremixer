@@ -21,6 +21,7 @@ type pubStub struct {
 	failComment500  bool // POST /issues/{n}/comments → 500
 
 	treeEntries   []treeEntry // entries seen on POST /git/trees
+	blobEncodings []string    // "encoding" field seen on each POST /git/blobs
 	commentBodies []string    // bodies seen on POST /issues/{n}/comments
 	commentCalls  int
 }
@@ -43,6 +44,12 @@ func (s *pubStub) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]any{"sha": "basetree"}})
 	})
 	mux.HandleFunc("POST /repos/{owner}/{repo}/git/blobs", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var in struct {
+			Encoding string `json:"encoding"`
+		}
+		_ = json.Unmarshal(body, &in)
+		s.blobEncodings = append(s.blobEncodings, in.Encoding)
 		_ = json.NewEncoder(w).Encode(map[string]any{"sha": "blobsha"})
 	})
 	mux.HandleFunc("POST /repos/{owner}/{repo}/git/trees", func(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +142,30 @@ func TestPublishHappyPath(t *testing.T) {
 	// Publish commits + opens the PR only — it must NOT comment on any issue.
 	if s.commentCalls != 0 {
 		t.Fatalf("Publish must not comment on an issue, got %d comment calls", s.commentCalls)
+	}
+}
+
+// TestPublishCommitsAssetsInSameTree proves ISI-8220 at the publisher layer: a
+// PublishInput carrying binary assets commits them alongside the article in one
+// tree (one commit, one PR), and binary assets go up base64-encoded while the
+// article body stays utf-8.
+func TestPublishCommitsAssetsInSameTree(t *testing.T) {
+	s := &pubStub{}
+	p := newStubPublisher(t, s)
+	in := sampleInput()
+	in.Assets = []PublishAsset{{Path: "content/blog/assets/asset-x.png", Data: []byte{0x89, 'P', 'N', 'G'}}}
+	if _, err := p.Publish(context.Background(), "o/r", in); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if len(s.treeEntries) != 2 {
+		t.Fatalf("tree entries = %+v, want article + one asset", s.treeEntries)
+	}
+	if s.treeEntries[0].Path != "content/blog/my-post.md" || s.treeEntries[1].Path != "content/blog/assets/asset-x.png" {
+		t.Fatalf("unexpected tree paths: %+v", s.treeEntries)
+	}
+	// Article blob is utf-8; the asset blob is base64 (binary-safe).
+	if len(s.blobEncodings) != 2 || s.blobEncodings[0] != "utf-8" || s.blobEncodings[1] != "base64" {
+		t.Fatalf("blob encodings = %+v, want [utf-8 base64]", s.blobEncodings)
 	}
 }
 

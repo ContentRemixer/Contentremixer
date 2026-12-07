@@ -30,6 +30,11 @@ const (
 type draftStore interface {
 	GetContent(ctx context.Context, sess auth.Session, id string) (appcontent.Content, error)
 	Backfill(ctx context.Context, id string, req bcontent.BackfillRequest) (appcontent.Content, error)
+	// GetAttachment fetches a stored design asset's bytes+mime for the publish
+	// URL-rewrite (ISI-8220). It is §6.3-gated on the owning draft; the same
+	// session that just passed GetContent for the draft is authorized for the
+	// draft's own attachments.
+	GetAttachment(ctx context.Context, sess auth.Session, id string) (appcontent.Attachment, error)
 }
 
 // DraftGate is the §6.3-gated approval→publish terminal action (ISI-7970 C3):
@@ -130,9 +135,28 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 	}
 
 	// 4b. Direct-PR path: commit the body to the target path and open one PR.
+	//
+	// First rewrite any booth-internal design-asset image URLs (ISI-8220): the
+	// FE insert path (ISI-8210) embeds `/v1/attachments/{id}` into the body,
+	// which is auth-gated and unreachable from a published article. Copy the
+	// bytes into the repo (as extra tree entries in the same PR) and point the
+	// body at the repo-relative path. A referenced asset that cannot be resolved
+	// fails CLOSED rather than shipping a dangling link that 404s.
+	body, assets, err := rewriteAttachmentImages(c.BodyMD, path, func(aid string) (appcontent.Attachment, error) {
+		return g.drafts.GetAttachment(ctx, sess, aid)
+	})
+	if err != nil {
+		g.audit(ctx, sess, id, false)
+		if errors.Is(err, bcontent.ErrNotFound) || errors.Is(err, bcontent.ErrForbidden) || errors.Is(err, bcontent.ErrBadRequest) {
+			return PublishDraftResult{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+		}
+		return PublishDraftResult{}, fmt.Errorf("%w: copying design assets failed: %v", ErrReflect, err)
+	}
+
 	in := PublishInput{
 		Path:   path,
-		Body:   c.BodyMD,
+		Body:   body,
+		Assets: assets,
 		Title:  publishTitle(c),
 		PRBody: publishBody(c),
 		// Route-stamped publish branch config (ISI-8066); empty keeps the

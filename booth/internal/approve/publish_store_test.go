@@ -3,6 +3,7 @@ package approve
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
@@ -14,10 +15,12 @@ import (
 // seeded error), Backfill records the patch and applies status/prUrl so a
 // second GetContent reflects a published draft.
 type fakeDrafts struct {
-	draft    appcontent.Content
-	getErr   error
-	backfill *bcontent.BackfillRequest
-	backErr  error
+	draft     appcontent.Content
+	getErr    error
+	backfill  *bcontent.BackfillRequest
+	backErr   error
+	attach    map[string]appcontent.Attachment // id -> attachment for GetAttachment
+	attachErr error
 }
 
 func (f *fakeDrafts) GetContent(_ context.Context, _ auth.Session, _ string) (appcontent.Content, error) {
@@ -25,6 +28,17 @@ func (f *fakeDrafts) GetContent(_ context.Context, _ auth.Session, _ string) (ap
 		return appcontent.Content{}, f.getErr
 	}
 	return f.draft, nil
+}
+
+func (f *fakeDrafts) GetAttachment(_ context.Context, _ auth.Session, id string) (appcontent.Attachment, error) {
+	if f.attachErr != nil {
+		return appcontent.Attachment{}, f.attachErr
+	}
+	a, ok := f.attach[id]
+	if !ok {
+		return appcontent.Attachment{}, bcontent.ErrNotFound
+	}
+	return a, nil
 }
 
 func (f *fakeDrafts) Backfill(_ context.Context, _ string, req bcontent.BackfillRequest) (appcontent.Content, error) {
@@ -164,6 +178,57 @@ func TestPublishDraft_RouteBranchConfig(t *testing.T) {
 	}
 	if pub.lastInput.BranchPrefix != "devrel/" || pub.lastInput.BaseBranch != "develop" {
 		t.Fatalf("branch config not threaded: prefix=%q base=%q", pub.lastInput.BranchPrefix, pub.lastInput.BaseBranch)
+	}
+}
+
+// TestPublishDraft_CopiesAndRewritesAttachments proves ISI-8220: a draft whose
+// body embeds a booth-internal attachment URL ships with the bytes copied into
+// the repo and the body rewritten to the repo-relative path, in the same PR.
+func TestPublishDraft_CopiesAndRewritesAttachments(t *testing.T) {
+	d := reviewedDraft() // TargetPath = content/blog/my-post.md
+	d.BodyMD = "# Hello\n\n![a diagram](/v1/attachments/asset-x)\n\n![public](https://cdn/ok.png)\n"
+	drafts := &fakeDrafts{
+		draft:  d,
+		attach: map[string]appcontent.Attachment{"asset-x": {ID: "asset-x", ContentID: "c-1", Mime: "image/png", Bytes: []byte{0x89, 'P', 'N', 'G'}}},
+	}
+	pub := &fakePublisher{pubResult: PublishResult{PRURL: "u", PRNumber: 1}}
+	if _, err := NewDraftGate(drafts, pub, &capAudit{}).PublishDraft(context.Background(), sess(), "c-1"); err != nil {
+		t.Fatalf("PublishDraft: %v", err)
+	}
+	// Body rewritten to a path relative to the article's directory; the public
+	// http URL is untouched.
+	if !strings.Contains(pub.lastInput.Body, "![a diagram](assets/asset-x.png)") {
+		t.Fatalf("attachment token not rewritten: %q", pub.lastInput.Body)
+	}
+	if !strings.Contains(pub.lastInput.Body, "![public](https://cdn/ok.png)") {
+		t.Fatalf("public image URL must pass through unchanged: %q", pub.lastInput.Body)
+	}
+	// The bytes are copied as one asset, co-located beside the article.
+	if len(pub.lastInput.Assets) != 1 {
+		t.Fatalf("want 1 copied asset, got %d", len(pub.lastInput.Assets))
+	}
+	if pub.lastInput.Assets[0].Path != "content/blog/assets/asset-x.png" {
+		t.Fatalf("asset repo path = %q", pub.lastInput.Assets[0].Path)
+	}
+	if string(pub.lastInput.Assets[0].Data) != string([]byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("asset bytes not carried through")
+	}
+}
+
+// TestPublishDraft_MissingAttachmentFailsClosed proves the fail-closed branch:
+// a body that references an unresolvable attachment must 400 rather than ship a
+// dangling booth URL.
+func TestPublishDraft_MissingAttachmentFailsClosed(t *testing.T) {
+	d := reviewedDraft()
+	d.BodyMD = "![gone](/v1/attachments/asset-missing)\n"
+	drafts := &fakeDrafts{draft: d, attach: map[string]appcontent.Attachment{}}
+	pub := &fakePublisher{}
+	_, err := NewDraftGate(drafts, pub, &capAudit{}).PublishDraft(context.Background(), sess(), "c-1")
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("want ErrBadRequest for missing attachment, got %v", err)
+	}
+	if pub.pubCalls != 0 {
+		t.Fatal("must not publish with a dangling attachment reference")
 	}
 }
 

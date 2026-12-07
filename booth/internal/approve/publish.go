@@ -3,6 +3,7 @@ package approve
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,21 @@ type PublishInput struct {
 	BranchPrefix  string // head-branch prefix, default "content/" when empty.
 	BaseBranch    string // base branch, default "main" when empty.
 	OriginIssue   int    // origin issue number woven into the branch name for a stable, idempotent head; 0 = omitted.
+	// Assets are extra binary files (copied design attachments, ISI-8220)
+	// committed in the SAME tree/commit/PR as the article body. The action layer
+	// fills these from booth-internal attachment references found in Body, having
+	// already rewritten the body's image URLs to the repo-relative Paths below.
+	// Empty for text-only drafts.
+	Assets []PublishAsset
+}
+
+// PublishAsset is one extra binary file committed alongside the article body
+// (ISI-8220): the bytes of a delivered design whose booth-internal URL
+// (/v1/attachments/{id}) was rewritten to the repo-relative Path, so the
+// published article renders the image with no booth-auth dependency.
+type PublishAsset struct {
+	Path string // repo-relative path, e.g. "content/blog/assets/asset-x.png".
+	Data []byte // raw bytes; committed base64-encoded (binary-safe).
 }
 
 // PublishResult reports what the publisher did.
@@ -157,7 +173,18 @@ func (g *GitHubPublisher) Publish(ctx context.Context, repo string, in PublishIn
 	if err != nil {
 		return PublishResult{}, fmt.Errorf("publish: creating blob for %q: %w", in.Path, err)
 	}
-	newTree, err := g.createTree(ctx, repo, tree, []treeEntry{{Path: in.Path, Mode: "100644", Type: "blob", SHA: blobSHA}})
+	// The article plus any copied design assets land in ONE tree → one commit →
+	// one PR. Re-publishing writes the same deterministic asset paths with the
+	// same bytes, so GitHub dedups the blobs and the branch is reused (ISI-8220).
+	entries := []treeEntry{{Path: in.Path, Mode: "100644", Type: "blob", SHA: blobSHA}}
+	for _, a := range in.Assets {
+		assetSHA, err := g.createBinaryBlob(ctx, repo, a.Data)
+		if err != nil {
+			return PublishResult{}, fmt.Errorf("publish: creating blob for asset %q: %w", a.Path, err)
+		}
+		entries = append(entries, treeEntry{Path: a.Path, Mode: "100644", Type: "blob", SHA: assetSHA})
+	}
+	newTree, err := g.createTree(ctx, repo, tree, entries)
 	if err != nil {
 		return PublishResult{}, fmt.Errorf("publish: creating tree for %q: %w", in.Path, err)
 	}
@@ -312,6 +339,20 @@ func (g *GitHubPublisher) createBlob(ctx context.Context, repo, content string) 
 		SHA string `json:"sha"`
 	}
 	body := map[string]any{"content": content, "encoding": "utf-8"}
+	if _, err := g.call(ctx, http.MethodPost, "repos/"+repo+"/git/blobs", body, &out); err != nil {
+		return "", err
+	}
+	return out.SHA, nil
+}
+
+// createBinaryBlob uploads raw bytes (POST /git/blobs) base64-encoded and
+// returns the blob SHA. Design assets (PNGs, etc.) are binary and cannot go
+// through the "utf-8" encoding createBlob uses for the article markdown.
+func (g *GitHubPublisher) createBinaryBlob(ctx context.Context, repo string, data []byte) (string, error) {
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString(data), "encoding": "base64"}
 	if _, err := g.call(ctx, http.MethodPost, "repos/"+repo+"/git/blobs", body, &out); err != nil {
 		return "", err
 	}

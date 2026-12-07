@@ -58,7 +58,7 @@ URL — the seam for when an external, linkable asset is preferred.
 |-----|--------|-----|
 | `ACTOR_ID` | runtime.go | asset path + correlation |
 | `ACTOR_SKILL` | runtime.go | `graphic` (dispatched by the image entrypoint) |
-| `WORKORDER_NOTES` | runtime.go | brief + `Anchored span: …` |
+| `WORKORDER_NOTES` | runtime.go | brief + `Anchored span: …` + `Revision feedback: …` (rework, ISI-8232) |
 | `SUBSTRATE_RESULT_ENDPOINT` | ISI-8151 | full `/v1/actors/{id}/result` URL to POST |
 | `SUBSTRATE_RESULT_TOKEN` | ISI-8151 | shared bearer for the result POST |
 | `ASSET_SINK` | operator (opt) | `data` (default) \| `git` |

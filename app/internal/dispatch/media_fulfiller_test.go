@@ -90,6 +90,43 @@ func TestMediaFulfiller_SpawnBodyMapping(t *testing.T) {
 	}
 }
 
+// TestMediaFulfiller_ThreadsReworkFeedback (ISI-8232 / WS2) proves a design
+// order carrying owner request-changes feedback (ISI-8230 RevisionNotes) folds
+// that critique into the actor's work-order notes AFTER the brief+anchor, so the
+// Graphic Designer skill regenerates against it. The round-0 case (no notes)
+// emits no feedback section, keeping the pre-WS2 notes byte-for-byte.
+func TestMediaFulfiller_ThreadsReworkFeedback(t *testing.T) {
+	s := &subServer{states: []actorState{stateSucceeded}, assetURL: "https://cdn/a.png"}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+
+	o := designOrder()
+	o.RevisionNotes = []appcontent.RevisionNote{
+		{Note: "Make it blue", By: "owner"},
+		{Note: "  "}, // blank note is dropped
+		{Note: "Bigger flames", By: "owner"},
+	}
+	if _, err := newMediaFulfiller(srv.URL).Fulfill(context.Background(), o); err != nil {
+		t.Fatalf("Fulfill() = %v", err)
+	}
+	notes := s.spawnDecode.WorkOrder.Inputs.Notes
+	want := "A hero banner for the launch post.\n\nAnchored span: launch\n\nRevision feedback:\nMake it blue\nBigger flames"
+	if notes != want {
+		t.Errorf("rework notes =\n%q\nwant\n%q", notes, want)
+	}
+
+	// Round 0 (no revision notes) emits no feedback section.
+	s0 := &subServer{states: []actorState{stateSucceeded}, assetURL: "https://cdn/a.png"}
+	srv0 := httptest.NewServer(s0.handler())
+	defer srv0.Close()
+	if _, err := newMediaFulfiller(srv0.URL).Fulfill(context.Background(), designOrder()); err != nil {
+		t.Fatalf("Fulfill() round-0 = %v", err)
+	}
+	if strings.Contains(s0.spawnDecode.WorkOrder.Inputs.Notes, "Revision feedback:") {
+		t.Errorf("round-0 notes must carry no feedback section, got %q", s0.spawnDecode.WorkOrder.Inputs.Notes)
+	}
+}
+
 // TestMediaFulfiller_RejectsNonDesign is AC5: a non-design kind is rejected with
 // ErrNotDesignKind so the consumer routes it to the ContentFulfiller instead of
 // requeuing.

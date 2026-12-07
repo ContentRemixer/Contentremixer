@@ -126,15 +126,41 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 	return Deliverable{AssetURL: url}, nil
 }
 
-// mediaBrief folds the anchor quote into the brief so the media actor receives
-// both the free-text instruction AND the inline span the mention was anchored to
-// (design §"Feed the P1 fulfillment work-order (brief + anchor) into the
-// actor"). An unanchored request carries the brief alone.
+// mediaBrief folds the anchor quote AND any rework feedback into the brief so
+// the media actor receives the free-text instruction, the inline span the
+// mention was anchored to (design §"Feed the P1 fulfillment work-order (brief +
+// anchor) into the actor"), and — on a rework run — the reviewer's requested
+// changes (ISI-8232 / WS2). The three sections use fixed separators the graphic
+// skill's parseBrief (tools/graphic-designer/lib/card.mjs) splits back out, in
+// the SAME order they are appended here: brief, then "Anchored span:", then
+// "Revision feedback:". An unanchored, never-reworked request carries the brief
+// alone (back-compat with round-0 fulfillment).
 func mediaBrief(order FulfillmentOrder) string {
+	b := order.Brief
 	if order.Anchor != nil {
 		if quote := strings.TrimSpace(order.Anchor.Quote); quote != "" {
-			return order.Brief + "\n\nAnchored span: " + quote
+			b += "\n\nAnchored span: " + quote
 		}
 	}
-	return order.Brief
+	if fb := revisionFeedback(order.RevisionNotes); fb != "" {
+		// Append the critique LAST so the actor regenerates against it (not from
+		// scratch). parseBrief strips this trailing section before deriving the
+		// card title from the original brief.
+		b += "\n\nRevision feedback:\n" + fb
+	}
+	return b
+}
+
+// revisionFeedback flattens the append-only rework history into newline-joined
+// feedback text (oldest-first, matching the stored order so the latest critique
+// reads last). Blank notes are dropped. Empty history => "" (round-0 request,
+// no feedback section is emitted).
+func revisionFeedback(notes []appcontent.RevisionNote) string {
+	lines := make([]string, 0, len(notes))
+	for _, n := range notes {
+		if note := strings.TrimSpace(n.Note); note != "" {
+			lines = append(lines, note)
+		}
+	}
+	return strings.Join(lines, "\n")
 }

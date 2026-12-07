@@ -22,10 +22,28 @@ test("parseBrief splits the MediaFulfiller notes format", () => {
   assert.deepEqual(parseBrief("Draw a rocket\n\nAnchored span: the launch pad"), {
     brief: "Draw a rocket",
     anchor: "the launch pad",
+    feedback: "",
   });
-  assert.deepEqual(parseBrief("Just a brief"), { brief: "Just a brief", anchor: "" });
-  assert.deepEqual(parseBrief(""), { brief: "", anchor: "" });
-  assert.deepEqual(parseBrief(undefined), { brief: "", anchor: "" });
+  assert.deepEqual(parseBrief("Just a brief"), { brief: "Just a brief", anchor: "", feedback: "" });
+  assert.deepEqual(parseBrief(""), { brief: "", anchor: "", feedback: "" });
+  assert.deepEqual(parseBrief(undefined), { brief: "", anchor: "", feedback: "" });
+});
+
+test("parseBrief peels off the WS2 rework feedback section (ISI-8232)", () => {
+  // brief + anchor + feedback — all three sections round-trip, and the feedback
+  // (strictly trailing) is stripped so it never leaks into brief or anchor.
+  assert.deepEqual(
+    parseBrief(
+      "Draw a rocket\n\nAnchored span: the launch pad\n\nRevision feedback:\nMake it blue\nBigger flames",
+    ),
+    { brief: "Draw a rocket", anchor: "the launch pad", feedback: "Make it blue\nBigger flames" },
+  );
+  // feedback with NO anchor: brief + feedback, anchor empty.
+  assert.deepEqual(parseBrief("Draw a rocket\n\nRevision feedback:\nMake it blue"), {
+    brief: "Draw a rocket",
+    anchor: "",
+    feedback: "Make it blue",
+  });
 });
 
 test("wrapText respects maxChars, hard-breaks long words, caps + ellipsizes", () => {
@@ -82,6 +100,15 @@ test("buildCardSvg keeps body text clear of the anchor box (ISI-8166)", () => {
     Math.max(...baselines) < anchorTop,
     `last body baseline ${Math.max(...baselines)} must sit above anchor box top ${anchorTop}`,
   );
+});
+
+test("buildCardSvg flips the kicker to REVISION on a rework round (ISI-8232)", () => {
+  const base = buildCardSvg({ brief: "Draw a rocket", anchor: "" });
+  assert.ok(base.includes(">ILLUSTRATION<"), "round-0 card carries the plain kicker");
+  assert.ok(!base.includes("REVISION"));
+  const rework = buildCardSvg({ brief: "Draw a rocket", anchor: "", revision: true });
+  assert.ok(rework.includes("ILLUSTRATION · REVISION"), "rework card flags itself a revision");
+  assert.notEqual(base, rework, "a rework card is visibly distinct from round-0");
 });
 
 test("renderSize bounds width to RENDER_MAX_WIDTH and preserves aspect ratio (ISI-8177)", () => {
@@ -179,6 +206,33 @@ test("run: happy path generates → rasterizes → publishes → reports exactly
   );
   assert.deepEqual(calls, ["rasterize", "publish", "report"]);
   assert.equal(res.status, 200);
+});
+
+test("run: a rework round folds the critique into the card and flags it a revision (ISI-8232)", async () => {
+  let rendered;
+  const res = await run(
+    {
+      actorId: "act_2",
+      notes: "Draw a rocket\n\nAnchored span: the pad\n\nRevision feedback:\nMake it blue",
+      sink: "data",
+      endpoint: "http://cp",
+      token: "t",
+    },
+    {
+      rasterize: async (svg) => {
+        rendered = svg;
+        return Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]);
+      },
+      publish: async () => "data:image/png;base64,AAAA",
+      report: async () => 200,
+      log: () => {},
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.ok(rendered.includes("ILLUSTRATION · REVISION"), "the regenerated card flags the rework");
+  assert.ok(rendered.includes("Requested changes:"), "the critique is folded into the brief body");
+  assert.ok(rendered.includes("Make it blue"), "the reviewer feedback reaches the card");
+  assert.ok(rendered.includes("ANCHORED SPAN"), "the original anchor still renders alongside the critique");
 });
 
 test("run: fails closed on empty brief and NEVER reports", async () => {

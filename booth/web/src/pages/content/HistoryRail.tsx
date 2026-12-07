@@ -24,9 +24,14 @@ export interface HistoryRailProps {
   /** Called with the updated draft after a successful restore so the page can
    * refresh the editor body, comment anchors, and revision list. */
   onRestored: (updated: Content) => void;
+  /** Q2 status gate (ISI-8211): restore rewrites the body, so it is offered only
+   * while the draft is editable (draft/in_review). On an approved/published
+   * draft the body is locked server-side; this hides the button so the UI
+   * mirrors that gate instead of letting a reviewer click into a 400. */
+  editable: boolean;
 }
 
-export function HistoryRail({ contentId, revisions, headRevisionNo, onRestored }: HistoryRailProps) {
+export function HistoryRail({ contentId, revisions, headRevisionNo, onRestored, editable }: HistoryRailProps) {
   const { toast } = useToast();
   const [selectedNo, setSelectedNo] = useState<number | null>(null);
   const [snapshot, setSnapshot] = useState<Revision | null>(null);
@@ -209,7 +214,9 @@ export function HistoryRail({ contentId, revisions, headRevisionNo, onRestored }
                 )}
               </div>
 
-              {snapshot.revisionNo !== headRevisionNo ? (
+              {snapshot.revisionNo === headRevisionNo ? (
+                <p className="mt-3 text-right text-xs text-text-muted">This is the current version.</p>
+              ) : editable ? (
                 <div className="mt-3 flex justify-end">
                   <Button
                     variant="secondary"
@@ -221,7 +228,9 @@ export function HistoryRail({ contentId, revisions, headRevisionNo, onRestored }
                   </Button>
                 </div>
               ) : (
-                <p className="mt-3 text-right text-xs text-text-muted">This is the current version.</p>
+                <p className="mt-3 text-right text-xs text-text-muted">
+                  This draft is locked for review; restore is available only while it is a draft or in review.
+                </p>
               )}
             </>
           ) : null}

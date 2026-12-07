@@ -309,6 +309,23 @@ func (s *Store) ListRuns(ctx context.Context, sess auth.Session) ([]appcontent.R
 	return out, nil
 }
 
+// requireBodyEditable enforces plan decision Q2 (ISI-8211): a draft body is
+// editable only while the draft is in draft/in_review. Once it is approved or
+// published the body LOCKS, so an in-flight PR's content can't drift from what
+// the draft shipped. This is the authoritative server gate: it backs both the
+// interactive PUT /v1/content/{id} (UpdateContent) and the restore path
+// (RestoreRevision), so a direct API call is rejected regardless of client. The
+// FE mirrors it by hiding the edit toggle and the "Restore this version" button
+// on a locked draft, but the lock does not depend on the client enforcing it.
+// Only the BODY is locked — status transitions (e.g. approved→published) and
+// other metadata patches stay allowed.
+func requireBodyEditable(cur appcontent.Content) error {
+	if appcontent.IsPRHandoff(cur.Status) {
+		return fmt.Errorf("%w: a %s draft is locked; its body cannot be edited or restored (move it back to draft or in_review first)", ErrBadRequest, cur.Status)
+	}
+	return nil
+}
+
 // UpdateContent patches a document the caller owns (or is Admin over). The
 // owner field is not patchable — tenancy never moves.
 func (s *Store) UpdateContent(ctx context.Context, sess auth.Session, id string, req UpdateContentRequest) (appcontent.Content, error) {
@@ -322,6 +339,15 @@ func (s *Store) UpdateContent(ctx context.Context, sess auth.Session, id string,
 	}
 	if req.Status != nil && !appcontent.ValidContentStatus(*req.Status) {
 		return appcontent.Content{}, fmt.Errorf("%w: unknown content status %q", ErrBadRequest, *req.Status)
+	}
+	// Q2 status gate (ISI-8211): a body-changing patch is rejected on an
+	// approved/published draft. Keyed on the CURRENT status, so the lock applies
+	// only once the draft has already left the editable states.
+	if req.BodyMD != nil {
+		if err := requireBodyEditable(cur); err != nil {
+			s.audit(ctx, sess, verbUpdate, kindContent, id, false)
+			return appcontent.Content{}, err
+		}
 	}
 	// PR-eligibility invariant (ISI-7971) — the interactive write path. A draft
 	// with no target "remains editable but is not PR-eligible": the edit
@@ -473,7 +499,14 @@ func (s *Store) GetRevision(ctx context.Context, sess auth.Session, contentID st
 // be §6.3-authorized to edit the document, and the restore is attributed to the
 // session with a summary noting which revision it came from.
 func (s *Store) RestoreRevision(ctx context.Context, sess auth.Session, contentID string, revisionNo int) (appcontent.Content, error) {
-	if _, err := s.authorizedContent(ctx, sess, contentID, verbCreate, kindRevision); err != nil {
+	cur, err := s.authorizedContent(ctx, sess, contentID, verbCreate, kindRevision)
+	if err != nil {
+		return appcontent.Content{}, err
+	}
+	// Q2 status gate (ISI-8211): restore rewrites body_md, so it obeys the same
+	// lock as a direct edit — rejected on an approved/published draft.
+	if err := requireBodyEditable(cur); err != nil {
+		s.audit(ctx, sess, verbCreate, kindRevision, contentID, false)
 		return appcontent.Content{}, err
 	}
 	rev, err := s.db.GetRevision(ctx, contentID, revisionNo)

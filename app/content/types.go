@@ -467,12 +467,31 @@ type AgentRequest struct {
 	// the pixel dimensions when known. All empty/zero for text-only deliverables
 	// and pre-ISI-8207 rows (back-compat). Serializing these into the content
 	// read API + wiring the media actor to populate them is the sibling story.
-	AssetURL    string    `json:"assetUrl,omitempty"`
-	AssetMime   string    `json:"assetMime,omitempty"`
-	AssetWidth  int       `json:"assetWidth,omitempty"`
-	AssetHeight int       `json:"assetHeight,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	AssetURL    string `json:"assetUrl,omitempty"`
+	AssetMime   string `json:"assetMime,omitempty"`
+	AssetWidth  int    `json:"assetWidth,omitempty"`
+	AssetHeight int    `json:"assetHeight,omitempty"`
+	// RevisionNotes is the APPEND-ONLY history of owner request-changes rounds
+	// (ISI-8230): each time the owner sends a delivered design back for rework
+	// (delivered → requested) the feedback is appended here, so successive rework
+	// rounds stay visible rather than overwriting one another. Empty for requests
+	// that were never sent back. Oldest-first (append order). The same feedback is
+	// also posted into the linked review thread for the human conversation; this
+	// field is the request-scoped history the FE renders (WS3) without re-reading
+	// the thread.
+	RevisionNotes []RevisionNote `json:"revisionNotes,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+}
+
+// RevisionNote is one owner request-changes round on a delivered design
+// (ISI-8230). Note is the reviewer's feedback; By is the owner subject that
+// asked for the change; At is when. Appended to AgentRequest.RevisionNotes —
+// never overwritten — so the rework history reads oldest-first.
+type RevisionNote struct {
+	Note string    `json:"note"`
+	By   string    `json:"by"`
+	At   time.Time `json:"at"`
 }
 
 // Attachment is one stored binary asset served by URL (ISI-8207, Phase 1 BE):

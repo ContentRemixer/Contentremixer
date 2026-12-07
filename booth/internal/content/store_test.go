@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -368,6 +369,25 @@ func (f *fakeRepo) UpdateIllustrationRequest(_ context.Context, id string, statu
 	}
 	f.requests[id] = r
 	return r, nil
+}
+
+func (f *fakeRepo) RequestChanges(_ context.Context, id string, note appcontent.RevisionNote) (bool, error) {
+	if f.fail {
+		return false, errRepo
+	}
+	r, ok := f.requests[id]
+	if !ok {
+		return false, appcontent.ErrNotFound
+	}
+	// Mirror the store's status-guarded single statement: only a `delivered` row
+	// transitions, so a retry after the flip is a no-op (fired=false).
+	if r.Status != appcontent.IllustrationDelivered {
+		return false, nil
+	}
+	r.RevisionNotes = append(r.RevisionNotes, note)
+	r.Status = appcontent.IllustrationRequested
+	f.requests[id] = r
+	return true, nil
 }
 
 func (f *fakeRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
@@ -1115,6 +1135,133 @@ func TestGate_AgentRequestKindAndDelivery(t *testing.T) {
 			t.Fatalf("redelivery double-posted: want 1 agent message, got %d", agentMsgs)
 		}
 	}
+}
+
+// TestGate_RequestChanges covers ISI-8230 WS1: the owner sends a DELIVERED
+// design back for rework (delivered → requested) carrying feedback. It asserts
+// the owner-only / from-delivered guard, the required-feedback + linked-thread
+// guards, the APPEND (not overwrite) revision history across rework rounds, and
+// the feedback posted as an isAgent=false message with an @mention of the agent.
+func TestGate_RequestChanges(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	alice := devrel("alice")
+	doc := mustCreate(t, s, alice, "hero")
+	gd := devrel(appcontent.DefaultAssigneeAgent)
+	delivered := appcontent.IllustrationDelivered
+	requested := appcontent.IllustrationRequested
+
+	// A request linked to a review thread, delivered by the agent.
+	thread, _ := s.CreateReview(ctx, alice, doc.ID, CreateReviewRequest{Subject: "design", Body: "please draw"})
+	req, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "hero", ThreadID: thread.ID})
+	if err != nil {
+		t.Fatalf("create request: %v", err)
+	}
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, req.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "v1"}); err != nil {
+		t.Fatalf("deliver v1: %v", err)
+	}
+
+	// Feedback on a non-request-changes transition is rejected (delivery-only rule).
+	if _, err := s.UpdateIllustrationRequest(ctx, alice, req.ID, UpdateIllustrationRequestPayload{Feedback: "stray"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("stray feedback: want ErrBadRequest, got %v", err)
+	}
+	// Owner-only: the assigned agent cannot send its own work back to requested.
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, req.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "more blue"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("agent request-changes: want ErrBadRequest, got %v", err)
+	}
+	// Request-changes with empty feedback is rejected.
+	if _, err := s.UpdateIllustrationRequest(ctx, alice, req.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "   "}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("empty feedback: want ErrBadRequest, got %v", err)
+	}
+
+	// Happy path: the owner requests changes. The row returns to `requested`, the
+	// note is appended, and the feedback posts as an isAgent=false thread message
+	// with an @mention of the assigned agent.
+	out, err := s.UpdateIllustrationRequest(ctx, alice, req.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "make it blue"})
+	if err != nil {
+		t.Fatalf("request changes: %v", err)
+	}
+	if out.Status != appcontent.IllustrationRequested {
+		t.Fatalf("status: want requested, got %q", out.Status)
+	}
+	if len(out.RevisionNotes) != 1 || out.RevisionNotes[0].Note != "make it blue" || out.RevisionNotes[0].By != "alice" {
+		t.Fatalf("revision note not appended: %+v", out.RevisionNotes)
+	}
+	feedbackMsg := lastThreadMessage(t, s, alice, doc.ID, thread.ID)
+	if feedbackMsg.IsAgent || feedbackMsg.AuthorSubject != "alice" {
+		t.Fatalf("feedback message authorship wrong: %+v", feedbackMsg)
+	}
+	wantMention := "[@" + appcontent.DefaultAssigneeAgent + "](agent://graphic-designer)"
+	if !strings.Contains(feedbackMsg.Body, "make it blue") || !strings.Contains(feedbackMsg.Body, wantMention) {
+		t.Fatalf("feedback message body missing feedback or mention: %q", feedbackMsg.Body)
+	}
+
+	// Rework round 2: the agent re-delivers (requested → delivered), the owner
+	// requests changes again. The second note APPENDS (history preserved), and a
+	// DISTINCT feedback message is posted (round-keyed id, not swallowed).
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, req.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "v2"}); err != nil {
+		t.Fatalf("deliver v2: %v", err)
+	}
+	out2, err := s.UpdateIllustrationRequest(ctx, alice, req.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "too dark"})
+	if err != nil {
+		t.Fatalf("request changes round 2: %v", err)
+	}
+	if len(out2.RevisionNotes) != 2 || out2.RevisionNotes[1].Note != "too dark" {
+		t.Fatalf("round 2 note not appended (history lost?): %+v", out2.RevisionNotes)
+	}
+	humanMsgs := 0
+	for _, th := range mustThreads(t, s, alice, doc.ID) {
+		if th.ID != thread.ID {
+			continue
+		}
+		for _, m := range th.Messages {
+			if !m.IsAgent && strings.Contains(m.Body, "agent://") {
+				humanMsgs++
+			}
+		}
+	}
+	if humanMsgs != 2 {
+		t.Fatalf("want 2 distinct feedback messages across rework rounds, got %d", humanMsgs)
+	}
+
+	// The linked-thread guard: a delivered request with NO thread cannot accept
+	// request-changes (there is nowhere to post the feedback).
+	noThread, _ := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "threadless"})
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, noThread.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "d"}); err != nil {
+		// a design request with no thread may still deliver an asset, but a text
+		// deliverable needs a thread; use an asset-free delivery path via admin.
+		if _, err := s.UpdateIllustrationRequest(ctx, admin("root"), noThread.ID, UpdateIllustrationRequestPayload{Status: &delivered}); err != nil {
+			t.Fatalf("deliver threadless: %v", err)
+		}
+	}
+	if _, err := s.UpdateIllustrationRequest(ctx, alice, noThread.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "x"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("request-changes without thread: want ErrBadRequest, got %v", err)
+	}
+}
+
+// lastThreadMessage returns the most recent message in the named thread.
+func lastThreadMessage(t *testing.T, s *Store, sess auth.Session, contentID, threadID string) appcontent.ReviewMessage {
+	t.Helper()
+	for _, th := range mustThreads(t, s, sess, contentID) {
+		if th.ID == threadID {
+			if len(th.Messages) == 0 {
+				t.Fatalf("thread %s has no messages", threadID)
+			}
+			return th.Messages[len(th.Messages)-1]
+		}
+	}
+	t.Fatalf("thread %s not found", threadID)
+	return appcontent.ReviewMessage{}
+}
+
+// mustThreads lists a document's review threads or fails the test.
+func mustThreads(t *testing.T, s *Store, sess auth.Session, contentID string) []appcontent.ReviewThread {
+	t.Helper()
+	threads, err := s.ListReviewThreads(context.Background(), sess, contentID)
+	if err != nil {
+		t.Fatalf("list threads: %v", err)
+	}
+	return threads
 }
 
 // TestGate_DeliverDesignAsset covers ISI-8207 Phase 1 BE: a delivered design

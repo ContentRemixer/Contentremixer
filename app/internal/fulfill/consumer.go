@@ -307,11 +307,16 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 			return fmt.Errorf("tenancy refusal: thread %q belongs to content %q but request %q targets content %q",
 				req.ThreadID, thread.ContentID, req.ID, req.ContentID)
 		}
-		// Deterministic id keyed on the request makes the post idempotent: if
-		// InsertMessage succeeds but MarkDelivered then fails and the row is
-		// re-fulfilled, the ON CONFLICT (id) DO NOTHING insert never double-posts.
+		// Deterministic id keyed on the request AND the rework round (count of
+		// owner request-changes notes, ISI-8230) makes the post idempotent WITHIN a
+		// round — if InsertMessage succeeds but MarkDelivered then fails and the row
+		// is re-fulfilled, the ON CONFLICT (id) DO NOTHING insert never double-posts
+		// — while a RE-delivery after a send-back (delivered → requested → …) posts a
+		// FRESH message rather than being swallowed as a duplicate of round 0. A
+		// re-claim of the SAME round (transient requeue, no new feedback) keeps the
+		// same round index, so it stays idempotent.
 		msg := appcontent.ReviewMessage{
-			ID:            "fulfill-" + req.ID,
+			ID:            fmt.Sprintf("fulfill-%s-%d", req.ID, len(req.RevisionNotes)),
 			ThreadID:      req.ThreadID,
 			AuthorSubject: req.AssignedAgent,
 			Body:          deliverableBody(d, assetURL),

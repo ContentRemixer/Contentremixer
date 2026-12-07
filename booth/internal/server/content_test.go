@@ -295,6 +295,20 @@ func (f *memRepo) UpdateIllustrationRequest(_ context.Context, id string, status
 	return r, nil
 }
 
+func (f *memRepo) RequestChanges(_ context.Context, id string, note appcontent.RevisionNote) (bool, error) {
+	r, ok := f.requests[id]
+	if !ok {
+		return false, appcontent.ErrNotFound
+	}
+	if r.Status != appcontent.IllustrationDelivered {
+		return false, nil
+	}
+	r.RevisionNotes = append(r.RevisionNotes, note)
+	r.Status = appcontent.IllustrationRequested
+	f.requests[id] = r
+	return true, nil
+}
+
 func (f *memRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
 	r, ok := f.requests[id]
 	if !ok {

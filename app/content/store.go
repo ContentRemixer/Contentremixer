@@ -584,13 +584,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())`,
 // GetIllustrationRequest returns one row by id, or ErrNotFound.
 func (s *Store) GetIllustrationRequest(ctx context.Context, id string) (IllustrationRequest, error) {
 	return s.scanRequest(s.pool.QueryRow(ctx, `
-SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, created_at, updated_at
+SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
   FROM booth.illustration_requests WHERE id = $1`, id))
 }
 
 // ListIllustrationRequests returns rows matching the filter, newest-first.
 func (s *Store) ListIllustrationRequests(ctx context.Context, f RequestFilter) ([]IllustrationRequest, error) {
-	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, created_at, updated_at
+	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
   FROM booth.illustration_requests`
 	var conds []string
 	var args []any
@@ -638,9 +638,9 @@ type scanner interface{ Scan(dest ...any) error }
 func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	var r IllustrationRequest
 	var kind, status string
-	var anchor []byte
+	var anchor, revisionNotes []byte
 	var threadID, lastError *string
-	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.AssetURL, &r.AssetMime, &r.AssetWidth, &r.AssetHeight, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.AssetURL, &r.AssetMime, &r.AssetWidth, &r.AssetHeight, &revisionNotes, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IllustrationRequest{}, ErrNotFound
 		}
@@ -653,6 +653,11 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	}
 	if lastError != nil {
 		r.LastError = *lastError
+	}
+	if revisionNotes != nil {
+		if err := json.Unmarshal(revisionNotes, &r.RevisionNotes); err != nil {
+			return IllustrationRequest{}, fmt.Errorf("content: unmarshal revision notes: %w", err)
+		}
 	}
 	if anchor != nil {
 		var a Anchor
@@ -754,6 +759,38 @@ UPDATE booth.illustration_requests
  WHERE id = $1 AND status = 'in_progress'`, id)
 	if err != nil {
 		return false, fmt.Errorf("content: mark delivered: %w", err)
+	}
+	return ct.RowsAffected() == 1, nil
+}
+
+// RequestChanges is the owner's "send this delivered design back for rework"
+// transition (ISI-8230): in ONE status-guarded statement it APPENDS the
+// feedback note to the request's revision_notes history AND moves the row
+// delivered → requested, so the fulfillment consumer (which polls `requested`)
+// re-claims it and re-runs the designer with no new operator code. It reports
+// whether THIS call fired the transition.
+//
+// Idempotency is by the status predicate, exactly like ClaimRequest/MarkDelivered:
+// after a successful call the row is `requested`, so a retried call matches 0
+// rows (fired=false) and neither re-appends the note nor re-flips the status — a
+// partially-applied request-changes (e.g. the thread post committed but the HTTP
+// response was lost) is safe to retry. A row not in `delivered` (already
+// re-requested, cancelled, accepted) likewise matches 0 rows and is never
+// clobbered. The append uses `||` on a COALESCEd array so the first note on a
+// pre-ISI-8230 (NULL) row starts a fresh `[]`.
+func (s *Store) RequestChanges(ctx context.Context, id string, note RevisionNote) (bool, error) {
+	b, err := json.Marshal([]RevisionNote{note})
+	if err != nil {
+		return false, fmt.Errorf("content: marshal revision note: %w", err)
+	}
+	ct, err := s.pool.Exec(ctx, `
+UPDATE booth.illustration_requests
+   SET revision_notes = COALESCE(revision_notes, '[]'::jsonb) || $2::jsonb,
+       status         = 'requested',
+       updated_at     = now()
+ WHERE id = $1 AND status = 'delivered'`, id, b)
+	if err != nil {
+		return false, fmt.Errorf("content: request changes: %w", err)
 	}
 	return ct.RowsAffected() == 1, nil
 }

@@ -142,6 +142,11 @@ ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_url    TE
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_mime   TEXT NOT NULL DEFAULT '';
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_width  INT  NOT NULL DEFAULT 0;
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_height INT  NOT NULL DEFAULT 0;
+-- ISI-8230: owner request-changes feedback on a delivered design. Each rework
+-- round (delivered -> requested) APPENDS one {note,by,at} object to this JSONB
+-- array so successive rounds stay visible rather than overwriting. Additive +
+-- idempotent; pre-ISI-8230 rows read back NULL (an empty slice in the model).
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS revision_notes JSONB;
 CREATE INDEX IF NOT EXISTS illustration_requests_assignee_idx
     ON booth.illustration_requests (assigned_agent, status);
 CREATE INDEX IF NOT EXISTS illustration_requests_owner_idx

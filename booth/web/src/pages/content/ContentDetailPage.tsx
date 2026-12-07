@@ -46,6 +46,9 @@ import { ReviewThreadList } from "./ReviewThreadList";
 import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
+import { InsertDesignDialog } from "./InsertDesignDialog";
+import type { InsertPlacement } from "./InsertDesignDialog";
+import { insertImageIntoBody } from "./insertImage";
 import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
@@ -136,6 +139,10 @@ export function ContentDetailPage() {
   const [busyThreadId, setBusyThreadId] = useState<string | null>(null);
   const [reviewCreating, setReviewCreating] = useState(false);
   const [illusBusyId, setIllusBusyId] = useState<string | null>(null);
+  // Insert-into-draft (ISI-8210): the design being embedded (null = dialog
+  // closed) and the in-flight save flag for its CAS write.
+  const [insertReq, setInsertReq] = useState<IllustrationRequest | null>(null);
+  const [insertBusy, setInsertBusy] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
   const [waiveBusyIndex, setWaiveBusyIndex] = useState<number | null>(null);
   const [publishBusy, setPublishBusy] = useState(false);
@@ -456,6 +463,59 @@ export function ContentDetailPage() {
       toast({ tone: "warning", title: "Could not update request", description: errMsg(err) });
     } finally {
       setIllusBusyId(null);
+    }
+  }
+
+  // Insert-into-draft (ISI-8210, spec §2.3): embed an accepted/delivered design
+  // as a markdown image block in bodyMd. Placement "anchor" lands the image at
+  // the end of the line containing the request's anchor.end; "end" appends.
+  async function doInsert(alt: string, placement: InsertPlacement) {
+    if (!content || !insertReq?.assetUrl) return;
+    const req = insertReq;
+    const assetUrl = insertReq.assetUrl;
+    // Offset to anchor at: the request anchor's end for "anchor" placement (only
+    // offered for a live anchor), else null = append at end of draft.
+    const at =
+      placement === "anchor" && req.anchor && req.anchor.stale !== true ? req.anchor.end : null;
+
+    // Mid-edit: fold the image into the editor's unsaved text so the author's
+    // edits and the image both persist on their next Save — never clobber them.
+    if (editing) {
+      setDraftBody((prev) => insertImageIntoBody(prev, alt, assetUrl, at));
+      setInsertReq(null);
+      toast({ tone: "success", title: "Image added — save the draft to keep it." });
+      return;
+    }
+
+    setInsertBusy(true);
+    try {
+      const nextBody = insertImageIntoBody(content.bodyMd, alt, assetUrl, at);
+      // Same CAS path as saveBody (ISI-8181): echo updatedAt so a concurrent
+      // writer gets 409, not a silent clobber. The write remaps comment/finding
+      // anchors past the insertion point in the same tx (ISI-8180 S2).
+      const updated = await contentApi.update(id, {
+        bodyMd: nextBody,
+        expectUpdatedAt: content.updatedAt,
+      });
+      setContent(updated);
+      const [cs, rv] = await Promise.all([
+        contentApi.listComments(id).catch(() => comments),
+        contentApi.listRevisions(id).catch(() => revisions),
+      ]);
+      setComments(cs);
+      setRevisions(rv);
+      setInsertReq(null);
+      toast({ tone: "success", title: "Image inserted into draft." });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        // Row moved under us — close the insert dialog and reuse the reload prompt.
+        setInsertReq(null);
+        setConflict(true);
+      } else {
+        toast({ tone: "warning", title: "Could not insert image", description: errMsg(err) });
+      }
+    } finally {
+      setInsertBusy(false);
     }
   }
 
@@ -1052,11 +1112,13 @@ export function ContentDetailPage() {
               <IllustrationList
                 requests={illustrations}
                 busyId={illusBusyId}
+                editable={editable}
                 onUpdateStatus={updateIllustration}
                 onRequestNew={() => {
                   setIllusAnchor(undefined);
                   setIllusOpen(true);
                 }}
+                onInsert={(req) => setInsertReq(req)}
               />
             </TabsContent>
 
@@ -1084,6 +1146,15 @@ export function ContentDetailPage() {
           setIllustrations((prev) => [...prev, req]);
           setTab("art");
         }}
+      />
+
+      {/* Insert-into-draft dialog (ISI-8210): captures alt text + placement for
+          embedding an accepted design; the CAS body write is done by doInsert. */}
+      <InsertDesignDialog
+        request={insertReq}
+        busy={insertBusy}
+        onOpenChange={(open) => !open && setInsertReq(null)}
+        onConfirm={(alt, placement) => void doInsert(alt, placement)}
       />
 
       {/* CAS-conflict reload prompt (ISI-8181 S3). A 409 on save means another

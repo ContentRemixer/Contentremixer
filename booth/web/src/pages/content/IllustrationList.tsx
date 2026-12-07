@@ -1,6 +1,6 @@
-import { Avatar, AssetTile, Badge, Button } from "../../ui";
+import { Avatar, AssetTile, Badge, Button, Tooltip } from "../../ui";
 import type { BadgeTone } from "../../ui";
-import { PlusIcon } from "../../components/icons";
+import { PlusIcon, LayersIcon } from "../../components/icons";
 import { timeAgo } from "./time";
 import type { IllustrationRequest, IllustrationStatus } from "./types";
 
@@ -30,15 +30,22 @@ function assetMeta(r: IllustrationRequest): string {
 export interface IllustrationListProps {
   requests: IllustrationRequest[];
   busyId: string | null;
+  /** Whether the draft body accepts edits (ISI-8181 gate). Insert embeds into
+   * bodyMd, so it is disabled when the draft is locked (approved/published). */
+  editable: boolean;
   onUpdateStatus: (id: string, status: IllustrationStatus) => void;
   onRequestNew: () => void;
+  /** Open the insert-into-draft dialog for a delivered/accepted design (ISI-8210). */
+  onInsert: (req: IllustrationRequest) => void;
 }
 
 export function IllustrationList({
   requests,
   busyId,
+  editable,
   onUpdateStatus,
   onRequestNew,
+  onInsert,
 }: IllustrationListProps) {
   return (
     <div className="flex flex-col gap-3">
@@ -102,6 +109,31 @@ export function IllustrationList({
                 </span>
 
                 <div className="flex items-center gap-2">
+                  {/* Insert into draft (ISI-8210, spec §2.1): offered once a
+                      design exists — secondary next to Accept while delivered,
+                      and the primary action once accepted (re-insertable into a
+                      later revision). Gated on the draft being editable; when
+                      locked the button is disabled with a tooltip. */}
+                  {(r.status === "delivered" || r.status === "accepted") && r.assetUrl ? (
+                    editable ? (
+                      <Button
+                        variant={r.status === "accepted" ? "primary" : "secondary"}
+                        size="sm"
+                        iconLeft={<LayersIcon size={14} />}
+                        onClick={() => onInsert(r)}
+                      >
+                        Insert
+                      </Button>
+                    ) : (
+                      <Tooltip content="Draft is locked — open an editable revision to insert.">
+                        <span>
+                          <Button variant="secondary" size="sm" iconLeft={<LayersIcon size={14} />} disabled>
+                            Insert
+                          </Button>
+                        </span>
+                      </Tooltip>
+                    )
+                  ) : null}
                   {r.status === "delivered" ? (
                     <Button
                       size="sm"

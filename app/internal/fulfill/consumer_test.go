@@ -439,6 +439,82 @@ func TestPollOnce_DesignDataURLStoredAsBlob(t *testing.T) {
 	}
 }
 
+// reworkFulfiller returns a different asset URL on each call, modeling a
+// designer that re-runs with the owner's feedback and produces a new image.
+type reworkFulfiller struct {
+	mu   sync.Mutex
+	urls []string
+}
+
+func (f *reworkFulfiller) Fulfill(_ context.Context, _ dispatch.FulfillmentOrder) (dispatch.Deliverable, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	url := f.urls[0]
+	if len(f.urls) > 1 {
+		f.urls = f.urls[1:]
+	}
+	return dispatch.Deliverable{AssetURL: url}, nil
+}
+
+// TestPollOnce_RequestChangesReworkRoundTrip is the ISI-8230 WS1 KEY RISK: after
+// an owner sends a DELIVERED design back for rework (delivered → requested, the
+// store's RequestChanges), the fulfillment consumer must RE-CLAIM the row
+// (atomic requested → in_progress, ClaimRequest's status guard) and the stale
+// asset from the prior round must be OVERWRITTEN on re-delivery. It also proves
+// the round-keyed message id posts a FRESH thread message per round rather than
+// swallowing round 2 as a duplicate of round 0.
+func TestPollOnce_RequestChangesReworkRoundTrip(t *testing.T) {
+	s := newFakeStore()
+	s.threads["thread-r"] = appcontent.ReviewThread{ID: "thread-r", ContentID: "content-rr"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-rw", ContentID: "content-rr", ThreadID: "thread-r",
+		Kind: appcontent.KindDesign, AssignedAgent: "Graphic Designer",
+		Brief: "A hero banner.", Status: appcontent.IllustrationRequested,
+	})
+	media := &reworkFulfiller{urls: []string{"https://cdn/x/v1.png", "https://cdn/x/v2.png"}}
+	c := &Consumer{Store: s, Fulfiller: &fakeFulfiller{}, MediaFulfiller: media, MaxRetries: 3, Log: logr.Discard()}
+
+	// Round 1: the designer delivers v1.
+	c.pollOnce(context.Background())
+	if got := s.status("req-rw"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("round 1 status = %q, want delivered", got)
+	}
+	if got := s.rows["req-rw"].AssetURL; got != "https://cdn/x/v1.png" {
+		t.Fatalf("round 1 asset = %q, want v1", got)
+	}
+	if len(s.messages) != 1 {
+		t.Fatalf("round 1: want 1 thread message, got %d", len(s.messages))
+	}
+
+	// The owner requests changes: send the delivered row back to `requested` with
+	// a feedback note (what the booth gate's RequestChanges does atomically).
+	s.mu.Lock()
+	r := s.rows["req-rw"]
+	r.Status = appcontent.IllustrationRequested
+	r.RevisionNotes = append(r.RevisionNotes, appcontent.RevisionNote{Note: "make it blue", By: "alice"})
+	s.mu.Unlock()
+
+	// Round 2: the consumer must re-claim the re-requested row and re-deliver.
+	c.pollOnce(context.Background())
+	if got := s.status("req-rw"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("round 2 status = %q, want delivered (row must be re-claimed)", got)
+	}
+	// The stale v1 asset is OVERWRITTEN by the rework's v2 asset.
+	if got := s.rows["req-rw"].AssetURL; got != "https://cdn/x/v2.png" {
+		t.Fatalf("round 2 asset = %q, want v2 (stale asset not overwritten)", got)
+	}
+	// A FRESH thread message for round 2 (round-keyed id), not swallowed as a dup.
+	if len(s.messages) != 2 {
+		t.Fatalf("round 2: want a 2nd distinct thread message, got %d", len(s.messages))
+	}
+	if s.messages[0].ID == s.messages[1].ID {
+		t.Fatalf("round 2 message id collided with round 1: %q", s.messages[1].ID)
+	}
+	if s.messages[1].Body != "![illustration](https://cdn/x/v2.png)" {
+		t.Fatalf("round 2 body = %q, want the v2 image", s.messages[1].Body)
+	}
+}
+
 // TestPollOnce_DoubleClaimGuard proves AC1: a row already in_progress (claimed
 // by a prior tick / another replica) is not re-dispatched — ClaimRequest's
 // status predicate is the whole guard, no lock.

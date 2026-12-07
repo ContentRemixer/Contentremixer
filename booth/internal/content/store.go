@@ -103,6 +103,11 @@ type Repository interface {
 	GetIllustrationRequest(ctx context.Context, id string) (appcontent.IllustrationRequest, error)
 	ListIllustrationRequests(ctx context.Context, f appcontent.RequestFilter) ([]appcontent.IllustrationRequest, error)
 	UpdateIllustrationRequest(ctx context.Context, id string, status *appcontent.IllustrationStatus, assignedAgent *string) (appcontent.IllustrationRequest, error)
+	// RequestChanges (ISI-8230) is the owner send-back: it appends a feedback note
+	// to the request's revision history and atomically moves it delivered →
+	// requested (status-guarded, so a retry is a no-op). It reports whether this
+	// call fired the transition.
+	RequestChanges(ctx context.Context, id string, note appcontent.RevisionNote) (bool, error)
 	// ISI-8207 Phase 1 BE: first-class design asset. InsertAttachment stores the
 	// delivered image's bytes as a blob served by URL; SetRequestAsset stamps the
 	// served URL + metadata onto the request; GetAttachment reads the blob back.
@@ -222,6 +227,13 @@ type UpdateIllustrationRequestPayload struct {
 	// replacing) the legacy text Deliverable. Only meaningful on delivery (same
 	// rule as Deliverable); a stray Asset on any other transition is rejected.
 	Asset *AssetUpload `json:"asset,omitempty"`
+	// Feedback is the owner's request-changes note (ISI-8230): it is REQUIRED on,
+	// and only meaningful for, the delivered → requested transition — sending a
+	// delivered design back for rework. It is appended to the request's revision
+	// history AND posted into the linked review thread with an @mention of the
+	// assigned agent. A stray Feedback on any other transition is rejected (mirror
+	// of the Deliverable/Asset "delivery-only" rule).
+	Feedback string `json:"feedback"`
 }
 
 // AssetUpload carries a delivered design's image on the delivery transition
@@ -966,6 +978,57 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 		s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
 		return appcontent.IllustrationRequest{}, fmt.Errorf("%w: cannot move agent request from %s to %s", ErrBadRequest, r.Status, *req.Status)
 	}
+	// ISI-8230 request-changes: the owner sends a DELIVERED design back for rework.
+	// Feedback is REQUIRED on, and only meaningful for, this one transition — a
+	// stray Feedback on any other move is rejected (mirror of the deliverable/asset
+	// "delivery-only" rule). The feedback is appended to the request's revision
+	// history AND posted into the linked thread; the row re-enters `requested` so
+	// the fulfillment consumer re-runs the designer with no new operator code.
+	requestingChanges := req.Status != nil && *req.Status == appcontent.IllustrationRequested && r.Status == appcontent.IllustrationDelivered
+	if req.Feedback != "" && !requestingChanges {
+		return appcontent.IllustrationRequest{}, fmt.Errorf("%w: feedback may only accompany a request-changes transition (delivered → requested)", ErrBadRequest)
+	}
+	if requestingChanges {
+		if strings.TrimSpace(req.Feedback) == "" {
+			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: a request-changes transition requires feedback", ErrBadRequest)
+		}
+		if r.ThreadID == "" {
+			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: request %s has no linked thread to post feedback into", ErrBadRequest, id)
+		}
+		// Post the feedback into the thread FIRST (fail-closed: no send-back without
+		// its recorded feedback). isAgent=false — this is the human reviewer talking,
+		// not an agent deliverable. The id is keyed on the request AND the round
+		// index (len of prior notes) so a retry of the SAME round is idempotent
+		// (ON CONFLICT DO NOTHING) while a later rework round posts a fresh message.
+		round := len(r.RevisionNotes)
+		msg := appcontent.ReviewMessage{
+			ID:            fmt.Sprintf("feedback-%s-%d", r.ID, round),
+			ThreadID:      r.ThreadID,
+			AuthorSubject: sess.Subject,
+			Body:          req.Feedback + "\n\n" + agentMention(r.AssignedAgent),
+			IsAgent:       false,
+		}
+		if err := s.db.InsertMessage(ctx, msg); err != nil {
+			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+			return appcontent.IllustrationRequest{}, err
+		}
+		// Append the note + flip delivered → requested atomically (status-guarded,
+		// so a retry after the message committed is a no-op — see RequestChanges).
+		note := appcontent.RevisionNote{Note: req.Feedback, By: sess.Subject, At: time.Now().UTC()}
+		fired, err := s.db.RequestChanges(ctx, id, note)
+		if err != nil {
+			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+			return appcontent.IllustrationRequest{}, err
+		}
+		if !fired {
+			// The row moved out of `delivered` between our read and the write (a
+			// concurrent accept/cancel/send-back). Not ours to transition.
+			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: request %s is no longer delivered", ErrBadRequest, id)
+		}
+		s.audit(ctx, sess, verbUpdate, kindIllustration, id, true)
+		return s.db.GetIllustrationRequest(ctx, id)
+	}
 	// Result callback (ISI-7820): a deliverable is only meaningful on the move
 	// to "delivered" and needs a linked thread to post into. Validate both
 	// BEFORE transitioning so a stray deliverable can never silently vanish.
@@ -1031,6 +1094,25 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 	return out, nil
 }
 
+// agentMention renders the structured @mention markdown for an agent persona
+// (ISI-8230), the machine form `[@Label](agent://ref)` the review UI renders and
+// the mention directory (plan §6 P2) recognizes. ref is resolved from the
+// DefaultAgentDirectory by label so it matches the first-`@` directory; an agent
+// not in the directory falls back to mentioning by its own label as the ref.
+// This is a thread-MESSAGE mention (display/notify only) — it is never re-parsed
+// into a new AgentRequest (only CreateComment resolves mentions), so it cannot
+// double-dispatch the rework the status flip already drives.
+func agentMention(label string) string {
+	ref := label
+	for _, a := range appcontent.DefaultAgentDirectory() {
+		if a.Label == label {
+			ref = a.Ref
+			break
+		}
+	}
+	return fmt.Sprintf("[@%s](agent://%s)", label, ref)
+}
+
 // allowedTransition encodes the UpdateIllustrationRequest rights table.
 func allowedTransition(isAdmin, isOwner, isAssignee bool, from, to appcontent.IllustrationStatus) bool {
 	if isAdmin {
@@ -1043,9 +1125,14 @@ func allowedTransition(isAdmin, isOwner, isAssignee bool, from, to appcontent.Il
 		return isAssignee && (from == appcontent.IllustrationRequested || from == appcontent.IllustrationInProgress)
 	case appcontent.IllustrationAccepted:
 		return isOwner && from == appcontent.IllustrationDelivered
+	case appcontent.IllustrationRequested:
+		// ISI-8230: the owner may send a DELIVERED design back for rework,
+		// re-entering `requested` so the fulfillment consumer re-runs the designer.
+		// Only from delivered, owner-only — never a free "reset" of an in-flight row.
+		return isOwner && from == appcontent.IllustrationDelivered
 	case appcontent.IllustrationCancelled:
 		return isOwner
-	default: // no path back to "requested" for non-admins
+	default:
 		return false
 	}
 }

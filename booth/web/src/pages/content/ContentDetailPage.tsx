@@ -48,6 +48,7 @@ import { IllustrationList } from "./IllustrationList";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
 import { InsertDesignDialog } from "./InsertDesignDialog";
 import type { InsertPlacement } from "./InsertDesignDialog";
+import { RequestChangesDialog } from "./RequestChangesDialog";
 import { insertImageIntoBody } from "./insertImage";
 import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
@@ -143,6 +144,10 @@ export function ContentDetailPage() {
   // closed) and the in-flight save flag for its CAS write.
   const [insertReq, setInsertReq] = useState<IllustrationRequest | null>(null);
   const [insertBusy, setInsertBusy] = useState(false);
+  // Request-changes (ISI-8233 WS3): the delivered design being sent back for
+  // rework (null = dialog closed). The in-flight flag reuses illusBusyId so the
+  // card's actions disable together while the PATCH is in flight.
+  const [changesReq, setChangesReq] = useState<IllustrationRequest | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
   const [waiveBusyIndex, setWaiveBusyIndex] = useState<number | null>(null);
   const [publishBusy, setPublishBusy] = useState(false);
@@ -461,6 +466,27 @@ export function ContentDetailPage() {
       setIllustrations((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
     } catch (err) {
       toast({ tone: "warning", title: "Could not update request", description: errMsg(err) });
+    } finally {
+      setIllusBusyId(null);
+    }
+  }
+
+  // Request-changes (ISI-8233 WS3): send a delivered design back for rework.
+  // PATCH delivered→requested carrying the feedback note (ISI-8230 WS1); the
+  // fulfillment consumer re-claims the request and the agent re-delivers. Owner-
+  // only is enforced server-side (mirrors Accept/Cancel). On error the toast
+  // fires and the dialog stays open so the note is not lost.
+  async function requestChanges(reqId: string, feedback: string) {
+    setIllusBusyId(reqId);
+    try {
+      const updated = await contentApi.updateIllustration(reqId, {
+        status: "requested",
+        feedback,
+      });
+      setIllustrations((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setChangesReq(null);
+    } catch (err) {
+      toast({ tone: "warning", title: "Could not request changes", description: errMsg(err) });
     } finally {
       setIllusBusyId(null);
     }
@@ -1119,6 +1145,7 @@ export function ContentDetailPage() {
                   setIllusOpen(true);
                 }}
                 onInsert={(req) => setInsertReq(req)}
+                onRequestChanges={(req) => setChangesReq(req)}
               />
             </TabsContent>
 
@@ -1155,6 +1182,19 @@ export function ContentDetailPage() {
         busy={insertBusy}
         onOpenChange={(open) => !open && setInsertReq(null)}
         onConfirm={(alt, placement) => void doInsert(alt, placement)}
+      />
+
+      {/* Request-changes dialog (ISI-8233 WS3): captures the owner's rework
+          feedback; requestChanges owns the delivered→requested PATCH. busy ties
+          to the card's illusBusyId so the dialog button and card actions share
+          one in-flight state. */}
+      <RequestChangesDialog
+        request={changesReq}
+        busy={changesReq ? illusBusyId === changesReq.id : false}
+        onOpenChange={(open) => !open && setChangesReq(null)}
+        onConfirm={(feedback) => {
+          if (changesReq) void requestChanges(changesReq.id, feedback);
+        }}
       />
 
       {/* CAS-conflict reload prompt (ISI-8181 S3). A 409 on save means another

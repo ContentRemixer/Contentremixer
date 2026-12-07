@@ -37,6 +37,8 @@ export interface IllustrationListProps {
   onRequestNew: () => void;
   /** Open the insert-into-draft dialog for a delivered/accepted design (ISI-8210). */
   onInsert: (req: IllustrationRequest) => void;
+  /** Open the request-changes dialog for a delivered design (ISI-8233 WS3). */
+  onRequestChanges: (req: IllustrationRequest) => void;
 }
 
 export function IllustrationList({
@@ -46,6 +48,7 @@ export function IllustrationList({
   onUpdateStatus,
   onRequestNew,
   onInsert,
+  onRequestChanges,
 }: IllustrationListProps) {
   return (
     <div className="flex flex-col gap-3">
@@ -67,6 +70,13 @@ export function IllustrationList({
         requests.map((r) => {
           const meta = statusMeta[r.status];
           const open = r.status === "requested" || r.status === "in_progress";
+          const notes = r.revisionNotes ?? [];
+          // "Reworking": the owner sent the design back and the agent has not
+          // re-delivered yet (status is back at requested/in_progress AND at
+          // least one request-changes round exists). The status enum has no
+          // dedicated rework state (ISI-8230 reuses "requested"), so this is a
+          // display-only overlay driven by the revision-notes history.
+          const reworking = notes.length > 0 && open;
           return (
             <div
               key={r.id}
@@ -74,10 +84,23 @@ export function IllustrationList({
             >
               <div className="flex items-start justify-between gap-2">
                 <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm text-text">{r.brief}</p>
-                <Badge tone={meta.tone} dot>
-                  {meta.label}
-                </Badge>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {notes.length > 0 ? <Badge tone="neutral">Round {notes.length + 1}</Badge> : null}
+                  <Badge tone={reworking ? "warning" : meta.tone} dot>
+                    {reworking
+                      ? r.status === "in_progress"
+                        ? "Reworking"
+                        : "Changes requested"
+                      : meta.label}
+                  </Badge>
+                </div>
               </div>
+
+              {reworking ? (
+                <p className="text-xs text-text-muted">
+                  Reworking — {r.assignedAgent} is revising.
+                </p>
+              ) : null}
 
               {r.anchor?.quote ? (
                 <p className="line-clamp-2 border-l-2 border-accent/40 pl-2 text-xs italic text-text-muted">
@@ -100,6 +123,31 @@ export function IllustrationList({
                 </>
               ) : null}
 
+              {/* Change-request history (ISI-8233 WS3, UX spec ISI-8231):
+                  collapsed by default; newest round first. Rendered whenever any
+                  rework round exists, regardless of current status, so an
+                  already-redelivered design still shows why it was reworked. */}
+              {notes.length > 0 ? (
+                <details className="text-xs">
+                  <summary className="cursor-pointer select-none text-text-muted hover:text-text">
+                    Change requests ({notes.length})
+                  </summary>
+                  <ul className="mt-2 flex flex-col gap-2">
+                    {notes
+                      .map((n, i) => ({ n, i }))
+                      .reverse()
+                      .map(({ n, i }) => (
+                        <li key={i} className="border-l-2 border-border pl-2">
+                          <p className="whitespace-pre-wrap break-words text-text">{n.note}</p>
+                          <p className="mt-0.5 text-[11px] text-text-muted">
+                            {n.by} <span aria-hidden>·</span> {timeAgo(n.at)}
+                          </p>
+                        </li>
+                      ))}
+                  </ul>
+                </details>
+              ) : null}
+
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs text-text-muted">
                   <Avatar name={r.assignedAgent} size="sm" agent />
@@ -108,7 +156,22 @@ export function IllustrationList({
                   {timeAgo(r.createdAt)}
                 </span>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {/* Request changes (ISI-8233 WS3): send a delivered design back
+                      for rework (delivered→requested carrying feedback, ISI-8230).
+                      Ghost, left of Insert/Accept. Editable-gated — reworking a
+                      design is pointless once the draft is locked. Owner-only is
+                      enforced server-side, mirroring Accept/Cancel. */}
+                  {r.status === "delivered" && editable ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={busyId === r.id}
+                      onClick={() => onRequestChanges(r)}
+                    >
+                      Request changes
+                    </Button>
+                  ) : null}
                   {/* Insert into draft (ISI-8210, spec §2.1): offered once a
                       design exists — secondary next to Accept while delivered,
                       and the primary action once accepted (re-insertable into a
@@ -120,6 +183,7 @@ export function IllustrationList({
                         variant={r.status === "accepted" ? "primary" : "secondary"}
                         size="sm"
                         iconLeft={<LayersIcon size={14} />}
+                        disabled={busyId === r.id}
                         onClick={() => onInsert(r)}
                       >
                         Insert

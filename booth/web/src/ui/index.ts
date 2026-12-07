@@ -79,6 +79,7 @@ export {
   CommentComposer,
   parseMentions,
   renderMentionBody,
+  renderCommentBody,
 } from "./InlineComment";
 export type {
   InlineCommentItem,
@@ -95,3 +96,7 @@ export type { ReviewPanelProps, ReviewEntry, ReviewVerdict } from "./ReviewPanel
 
 export { AssignAgent } from "./AssignAgent";
 export type { AssignAgentProps, Assignee } from "./AssignAgent";
+
+// Delivered-design preview tile + lightbox (ISI-8209)
+export { AssetTile } from "./AssetTile";
+export type { AssetTileProps } from "./AssetTile";

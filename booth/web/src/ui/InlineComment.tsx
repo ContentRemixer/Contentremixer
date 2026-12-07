@@ -7,6 +7,7 @@ import { Button } from "./Button";
 import { Textarea } from "./Field";
 import { Popover, PopoverAnchor, PopoverContent } from "./Popover";
 import { CommentIcon, SparkleIcon } from "../components/icons";
+import { AssetTile } from "./AssetTile";
 
 // --- @mentions (plan §6 P2, ISI-7819) ---------------------------------------
 
@@ -89,6 +90,36 @@ export function renderMentionBody(body: string): ReactNode {
   return out;
 }
 
+// The machine form a delivered design takes in a thread comment body today:
+// `![alt](url)` (ISI-8208 consumer posts the served /v1/attachments URL here).
+const COMMENT_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+
+/**
+ * Render a comment body with `![alt](url)` image deliverables shown as preview
+ * tiles (ISI-8209, UX spec §3) and `[@Label](kind://ref)` mentions as chips —
+ * instead of the raw `![…](…)` text (a stray `!` + link, or a broken box) the
+ * reader saw before. Image-free bodies fall straight through to
+ * renderMentionBody, so prose comments are unchanged.
+ */
+export function renderCommentBody(body: string): ReactNode {
+  COMMENT_IMAGE_RE.lastIndex = 0;
+  if (!COMMENT_IMAGE_RE.test(body)) return renderMentionBody(body);
+  COMMENT_IMAGE_RE.lastIndex = 0;
+  const out: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  let m: RegExpExecArray | null;
+  while ((m = COMMENT_IMAGE_RE.exec(body))) {
+    if (m.index > last)
+      out.push(<Fragment key={key++}>{renderMentionBody(body.slice(last, m.index))}</Fragment>);
+    out.push(<AssetTile key={key++} url={m[2]} alt={m[1] || m[2]} className="mt-1.5" />);
+    last = m.index + m[0].length;
+  }
+  if (last < body.length)
+    out.push(<Fragment key={key++}>{renderMentionBody(body.slice(last))}</Fragment>);
+  return out;
+}
+
 // Google-Docs-style anchored inline comments (B3). Presentational only — the
 // anchor range model + persistence land in W5 (POST /v1/content/{id}/comments);
 // these components take plain data + callbacks so the UI is review-ready now.
@@ -166,7 +197,7 @@ function CommentRow({ item }: { item: InlineCommentItem }) {
           {item.timeLabel ? <span className="text-[11px] text-text-muted">{item.timeLabel}</span> : null}
         </div>
         <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-text">
-          {renderMentionBody(item.body)}
+          {renderCommentBody(item.body)}
         </p>
       </div>
     </div>

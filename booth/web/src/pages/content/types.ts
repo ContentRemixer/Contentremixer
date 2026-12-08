@@ -272,8 +272,25 @@ export interface AgentRequest {
   assetMime?: string;
   assetWidth?: number;
   assetHeight?: number;
+  /** Append-only history of owner request-changes rounds (ISI-8230 WS1): each
+   * delivered→requested rework appends a note here, oldest-first. Empty for a
+   * request that was never sent back. The round count is revisionNotes.length,
+   * so the current round number is revisionNotes.length + 1. */
+  revisionNotes?: RevisionNote[];
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * RevisionNote is one owner request-changes round on a delivered design
+ * (ISI-8230 WS1; mirrors app/content.RevisionNote): note is the reviewer's
+ * feedback, by is the owner who asked for it, at is when. Appended — never
+ * overwritten — to AgentRequest.revisionNotes.
+ */
+export interface RevisionNote {
+  note: string;
+  by: string;
+  at: string;
 }
 
 export type IllustrationRequest = AgentRequest;
@@ -362,6 +379,11 @@ export interface UpdateIllustrationRequest {
   /** The agent's result, posted into the linked thread as an isAgent message.
    * Only valid alongside status:"delivered" on a request that has a threadId. */
   deliverable?: string;
+  /** Owner request-changes feedback (ISI-8230 WS1). REQUIRED on — and only
+   * valid for — the delivered→requested rework move; rejected on any other
+   * transition. Appended to the request's revisionNotes and posted into the
+   * linked thread as a note mentioning the assigned agent, who re-runs. */
+  feedback?: string;
 }
 
 export type UpdateAgentRequest = UpdateIllustrationRequest;

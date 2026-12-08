@@ -592,7 +592,27 @@ images:
     # and aa34705. Strictly newer than 2f3e5ce (carries it). booth-image-publish
     # .yml run for aa34705b150b completed success; tag sha-aa34705b150b verified
     # present in GHCR (multi-arch index, manifest HTTP 200) before this pin.
-    newTag: sha-aa34705b150b
+    #
+    # ISI-8234 (2026-12-08, deploy request-changes feature / WS5 of ISI-8229):
+    # bumped aa34705b150b -> 4086a14ff3ac (main HEAD, PR #215 merge 4086a14).
+    # Booth-only change (booth/** FE + BE; no app/ touch, so the operator pin
+    # below stays at 967585605cd7 — NOT a lockstep bump; no CRD/webhook/schema
+    # change). Ships the reject / request-changes-on-delivered-design feature:
+    #   - WS1 ISI-8230 (PR #213 a36c10c): owner-only delivered->requested rework
+    #     transition, RevisionNotes append (JSONB), status-guarded atomic
+    #     Store.RequestChanges, consumer re-run keyed on round.
+    #   - WS2 ISI-8232 (PR #214 248b4b9): FulfillmentOrder.RevisionNotes threaded
+    #     into mediaBrief ("Revision feedback:" section) + graphic skill folds the
+    #     critique + REVISION kicker (reused Notes->WORKORDER_NOTES channel, so NO
+    #     operator-side dispatch change — operator pin unaffected).
+    #   - WS3 ISI-8233 (PR #215 0064d67): art-rail Request-changes button + dialog
+    #     + Round chip / Reworking badge + collapsible feedback history; the
+    #     booth/web/dist go:embed rebuild (index-CrKkGl8h.js) carrying this UI was
+    #     committed in #215 and is already on this main HEAD — no extra rebuild.
+    # Strictly newer than aa34705 (carries it). booth-image-publish.yml ran on the
+    # #215 main push (touches booth/**); tag sha-4086a14ff3ac verified present in
+    # GHCR (multi-arch OCI index, manifest HTTP 200) before this pin.
+    newTag: sha-4086a14ff3ac
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

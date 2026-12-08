@@ -263,6 +263,11 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		AssignedAgent: req.AssignedAgent,
 		Brief:         req.Brief,
 		Anchor:        req.Anchor,
+		// ISI-8232 (WS2): thread the owner's rework feedback (ISI-8230) so a
+		// re-claimed delivered→requested row regenerates against the critique.
+		// Empty on the first fulfillment; populated once the owner has requested
+		// changes at least once.
+		RevisionNotes: req.RevisionNotes,
 	}
 	deliverable, err := fulfiller.Fulfill(ctx, order)
 	if err != nil {

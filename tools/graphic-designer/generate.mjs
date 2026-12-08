@@ -103,13 +103,21 @@ export const defaultDeps = {
 // run drives the full lifecycle. Returns { assetUrl, status } on success;
 // throws on ANY failure so the CLI exits non-zero without reporting.
 export async function run(cfg, deps = defaultDeps) {
-  const { brief, anchor } = parseBrief(cfg.notes);
+  const { brief, anchor, feedback } = parseBrief(cfg.notes);
   if (!brief) throw new Error("graphic: WORKORDER_NOTES carried no brief (fail closed)");
 
-  deps.log(`actor=${cfg.actorId} sink=${cfg.sink} brief="${brief.slice(0, 60)}"`);
+  // ISI-8232 (WS2): on a rework run the owner's requested changes ride in the
+  // notes. Fold them into the brief the card renders so the regenerated design
+  // reflects the critique (not a verbatim re-draw of the original), and flag the
+  // card as a revision so it reads as distinct from the round-0 deliverable.
+  const effectiveBrief = feedback ? `${brief}\n\nRequested changes: ${feedback}` : brief;
 
-  // 1. GENERATE — deterministic SVG card from brief + anchor.
-  const svg = buildCardSvg({ brief, anchor });
+  deps.log(
+    `actor=${cfg.actorId} sink=${cfg.sink} revision=${!!feedback} brief="${effectiveBrief.slice(0, 60)}"`,
+  );
+
+  // 1. GENERATE — deterministic SVG card from brief (+ anchor, + rework critique).
+  const svg = buildCardSvg({ brief: effectiveBrief, anchor, revision: !!feedback });
 
   // 2. RASTERIZE — SVG → PNG bytes.
   const png = await deps.rasterize(svg, CARD);

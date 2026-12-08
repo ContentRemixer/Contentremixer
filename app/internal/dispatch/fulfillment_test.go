@@ -168,7 +168,7 @@ func TestFulfillmentOrder_DistinctFromWorkOrder(t *testing.T) {
 		}
 	}
 	// And it carries the review-request fields it is supposed to.
-	for _, want := range []string{"RequestID", "ContentID", "ThreadID", "Kind", "AssignedAgent", "Brief", "Anchor"} {
+	for _, want := range []string{"RequestID", "ContentID", "ThreadID", "Kind", "AssignedAgent", "Brief", "Anchor", "RevisionNotes"} {
 		if _, ok := ty.FieldByName(want); !ok {
 			t.Fatalf("FulfillmentOrder missing expected field %q", want)
 		}

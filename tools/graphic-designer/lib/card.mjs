@@ -29,16 +29,28 @@ export function escapeXml(s) {
     .replaceAll("'", "&apos;");
 }
 
-// parseBrief splits WORKORDER_NOTES back into {brief, anchor} using the exact
-// separator MediaFulfiller.mediaBrief writes ("\n\nAnchored span: "). An
-// unanchored request has no separator → the whole string is the brief and
-// anchor is "". Blank/undefined notes → both empty (the caller fails closed).
+// parseBrief splits WORKORDER_NOTES back into {brief, anchor, feedback} using
+// the exact separators MediaFulfiller.mediaBrief writes, in the order it appends
+// them: the brief, then "\n\nAnchored span: " (ISI-8152), then
+// "\n\nRevision feedback:\n" (the owner's rework critique, ISI-8232 / WS2). The
+// feedback section is strictly trailing, so it is peeled off FIRST (before the
+// anchor) and the remainder is parsed exactly as before — a round-0 request with
+// no feedback is byte-for-byte the pre-WS2 brief/anchor split. An unanchored,
+// never-reworked request has neither separator → the whole string is the brief.
+// Blank/undefined notes → all empty (the caller fails closed).
 export function parseBrief(notes) {
-  const raw = String(notes ?? "").trim();
+  let raw = String(notes ?? "").trim();
+  const fbSep = "\n\nRevision feedback:\n";
+  let feedback = "";
+  const f = raw.indexOf(fbSep);
+  if (f !== -1) {
+    feedback = raw.slice(f + fbSep.length).trim();
+    raw = raw.slice(0, f).trim();
+  }
   const sep = "\n\nAnchored span: ";
   const i = raw.indexOf(sep);
-  if (i === -1) return { brief: raw, anchor: "" };
-  return { brief: raw.slice(0, i).trim(), anchor: raw.slice(i + sep.length).trim() };
+  if (i === -1) return { brief: raw, anchor: "", feedback };
+  return { brief: raw.slice(0, i).trim(), anchor: raw.slice(i + sep.length).trim(), feedback };
 }
 
 // wrapText greedily packs words into lines of at most maxChars, hard-breaking a
@@ -86,8 +98,13 @@ export function deriveTitle(brief) {
 // is what makes the smoke + unit tests honest. The layout: a kicker label, the
 // derived title, the brief body, an optional anchored-span quote, and a brand
 // footer. Text is escaped and wrapped so any brief renders inside the canvas.
-export function buildCardSvg({ brief, anchor } = {}) {
+export function buildCardSvg({ brief, anchor, revision } = {}) {
   const { width: W, height: H } = CARD;
+  // The kicker flips to signal a rework round (ISI-8232 / WS2) so a regenerated
+  // card is visibly distinct from its round-0 predecessor; the reviewer's
+  // requested changes themselves are folded into the brief body by the caller
+  // (generate.mjs run) so the card regenerates against the critique.
+  const kicker = revision ? "ILLUSTRATION · REVISION" : "ILLUSTRATION";
   const title = deriveTitle(brief);
   const titleLines = wrapText(title, 34, 3);
   const anchorLines = anchor ? wrapText(anchor, 72, 2) : [];
@@ -133,7 +150,7 @@ export function buildCardSvg({ brief, anchor } = {}) {
   </defs>
   <rect width="${W}" height="${H}" fill="url(#bg)"/>
   <rect x="0" y="0" width="${W}" height="8" fill="#5b7cfa"/>
-  <text x="80" y="120" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" letter-spacing="4" fill="#5b7cfa">ILLUSTRATION</text>
+  <text x="80" y="120" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" letter-spacing="4" fill="#5b7cfa">${escapeXml(kicker)}</text>
   <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="52" font-weight="700" fill="#f2f4fb">${tspans(
     titleLines,
     80,

@@ -55,6 +55,14 @@ type FulfillmentOrder struct {
 	// mention was anchored to a span. Its Quote is the inline content context
 	// the fulfiller threads to the writer WITHOUT loading the draft from the DB.
 	Anchor *appcontent.Anchor
+	// RevisionNotes is the append-only history of owner request-changes rounds
+	// on this request (ISI-8230 / WS1), threaded here so a rework run regenerates
+	// AGAINST the critique rather than from scratch (ISI-8232 / WS2). Empty on the
+	// first (round-0) fulfillment; oldest-first on each rework. The media
+	// fulfiller folds it into the actor's work-order notes (mediaBrief) so the
+	// Graphic Designer skill sees the reviewer feedback. The prose fulfiller
+	// ignores it (content rework is a separate concern).
+	RevisionNotes []appcontent.RevisionNote
 }
 
 // Deliverable is what a Fulfiller produced for one order — the value S3's

@@ -1,4 +1,15 @@
-import { Avatar, AssetTile, Badge, Button, Tooltip } from "../../ui";
+import { useState } from "react";
+import {
+  Avatar,
+  AssetTile,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogBody,
+  DialogFooter,
+  Tooltip,
+} from "../../ui";
 import type { BadgeTone } from "../../ui";
 import { PlusIcon, LayersIcon } from "../../components/icons";
 import { timeAgo } from "./time";
@@ -50,6 +61,11 @@ export function IllustrationList({
   onInsert,
   onRequestChanges,
 }: IllustrationListProps) {
+  // Confirm before rejecting a delivered design: cancelling discards the asset
+  // the agent produced, so it is the one illustration action we gate behind a
+  // prompt. Local state keeps the whole flow inside this rail (the PATCH itself
+  // is the same delivered→cancelled transition the parent already owns).
+  const [rejectTarget, setRejectTarget] = useState<IllustrationRequest | null>(null);
   return (
     <div className="flex flex-col gap-3">
       <Button
@@ -159,10 +175,12 @@ export function IllustrationList({
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   {/* Request changes (ISI-8233 WS3): send a delivered design back
                       for rework (delivered→requested carrying feedback, ISI-8230).
-                      Ghost, left of Insert/Accept. Editable-gated — reworking a
-                      design is pointless once the draft is locked. Owner-only is
-                      enforced server-side, mirroring Accept/Cancel. */}
-                  {r.status === "delivered" && editable ? (
+                      Ghost, left of Insert/Accept. Shown for any delivered design
+                      regardless of draft lock (ISI-8240) — the BE permits the
+                      owner transition on locked drafts and enforces owner-only
+                      (403 for others), mirroring Accept/Reject. Not editable-gated
+                      like Insert, which writes into the locked bodyMd. */}
+                  {r.status === "delivered" ? (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -170,6 +188,20 @@ export function IllustrationList({
                       onClick={() => onRequestChanges(r)}
                     >
                       Request changes
+                    </Button>
+                  ) : null}
+                  {/* Reject (ISI-8240): discard a delivered design (delivered→
+                      cancelled). Ghost in the row; the destructive confirm uses
+                      the danger button. Shown for delivered regardless of draft
+                      lock; owner-only is enforced server-side (403). */}
+                  {r.status === "delivered" ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={busyId === r.id}
+                      onClick={() => setRejectTarget(r)}
+                    >
+                      Reject
                     </Button>
                   ) : null}
                   {/* Insert into draft (ISI-8210, spec §2.1): offered once a
@@ -223,6 +255,46 @@ export function IllustrationList({
           );
         })
       )}
+
+      {/* Reject confirm (ISI-8240): a delivered design represents work the agent
+          produced, so discarding it (delivered→cancelled) is gated behind this
+          prompt. The PATCH is the same transition the parent owns via
+          onUpdateStatus; busy ties to the card's busyId. */}
+      <Dialog open={rejectTarget !== null} onOpenChange={(o) => !o && setRejectTarget(null)}>
+        <DialogContent
+          title="Reject this design?"
+          description={`This discards the delivered design from ${
+            rejectTarget?.assignedAgent ?? "the agent"
+          }. This cannot be undone — request changes instead to send it back for rework.`}
+        >
+          <DialogBody>
+            {rejectTarget?.assetUrl ? (
+              <AssetTile url={rejectTarget.assetUrl} alt={rejectTarget.brief} className="max-w-xs" />
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              disabled={rejectTarget ? busyId === rejectTarget.id : false}
+              onClick={() => setRejectTarget(null)}
+            >
+              Keep design
+            </Button>
+            <Button
+              variant="danger"
+              loading={rejectTarget ? busyId === rejectTarget.id : false}
+              onClick={() => {
+                if (rejectTarget) {
+                  onUpdateStatus(rejectTarget.id, "cancelled");
+                  setRejectTarget(null);
+                }
+              }}
+            >
+              Reject design
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

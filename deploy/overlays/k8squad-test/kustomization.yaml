@@ -612,7 +612,21 @@ images:
     # Strictly newer than aa34705 (carries it). booth-image-publish.yml ran on the
     # #215 main push (touches booth/**); tag sha-4086a14ff3ac verified present in
     # GHCR (multi-arch OCI index, manifest HTTP 200) before this pin.
-    newTag: sha-4086a14ff3ac
+    #
+    # ISI-8240 (2026-12-08, WS1/FE of ISI-8238 — show Request-changes + add Reject
+    # on delivered designs): bumped 4086a14ff3ac -> 694d2556f38c (main HEAD, PR
+    # #217 merge 694d255). Booth-only FE change in booth/web (IllustrationList.tsx
+    # + go:embed dist rebuild); no app/ touch, so the operator pin below stays at
+    # 967585605cd7 (NOT a lockstep bump; no CRD/webhook/schema change). Drops the
+    # editable gate on the art-rail "Request changes" action (now shown for any
+    # delivered design on locked approved/published drafts — owner-only stays
+    # server-enforced, 403 for non-owners) and adds a "Reject" action
+    # (delivered->cancelled) behind a confirm dialog. Strictly newer than 4086a14
+    # (carries it). booth-image-publish.yml ran on the #217 main push (touches
+    # booth/**) and completed success; tag sha-694d2556f38c verified present in
+    # GHCR (multi-arch OCI index linux/amd64+arm64, manifest HTTP 200) before this
+    # pin.
+    newTag: sha-694d2556f38c
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

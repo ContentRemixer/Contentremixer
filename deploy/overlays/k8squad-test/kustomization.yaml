@@ -626,7 +626,11 @@ images:
     # booth/**) and completed success; tag sha-694d2556f38c verified present in
     # GHCR (multi-arch OCI index linux/amd64+arm64, manifest HTTP 200) before this
     # pin.
-    newTag: sha-694d2556f38c
+    # ISI-8259 (2026-12-09): ship ISI-8256 threadless request-changes fix (PR #219
+    # squash 7a80811; BE-only booth/internal/content + app/content). Tag
+    # sha-7a808111b671 verified in GHCR before this pin; manual rollout to ns
+    # contentremixer applied (no GitOps). Operator pin unchanged.
+    newTag: sha-7a808111b671
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

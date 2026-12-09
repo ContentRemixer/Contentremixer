@@ -108,6 +108,10 @@ type Repository interface {
 	// requested (status-guarded, so a retry is a no-op). It reports whether this
 	// call fired the transition.
 	RequestChanges(ctx context.Context, id string, note appcontent.RevisionNote) (bool, error)
+	// SetIllustrationRequestThread (ISI-8256) links a review thread to an existing
+	// request row — used by request-changes when the request was created without
+	// one (standard UI flow) so feedback lands in a visible thread.
+	SetIllustrationRequestThread(ctx context.Context, id, threadID string) error
 	// ISI-8207 Phase 1 BE: first-class design asset. InsertAttachment stores the
 	// delivered image's bytes as a blob served by URL; SetRequestAsset stamps the
 	// served URL + metadata onto the request; GetAttachment reads the blob back.
@@ -992,9 +996,6 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 		if strings.TrimSpace(req.Feedback) == "" {
 			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: a request-changes transition requires feedback", ErrBadRequest)
 		}
-		if r.ThreadID == "" {
-			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: request %s has no linked thread to post feedback into", ErrBadRequest, id)
-		}
 		// Post the feedback into the thread FIRST (fail-closed: no send-back without
 		// its recorded feedback). isAgent=false — this is the human reviewer talking,
 		// not an agent deliverable. The id is keyed on the request AND the round
@@ -1008,7 +1009,34 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 			Body:          req.Feedback + "\n\n" + agentMention(r.AssignedAgent),
 			IsAgent:       false,
 		}
-		if err := s.db.InsertMessage(ctx, msg); err != nil {
+		if r.ThreadID == "" {
+			// ISI-8256: requests created via the standard UI flow carry no linked
+			// thread (the dialog never sends one), and a missing thread must never
+			// block a send-back — the revision notes, not the thread, drive the
+			// designer re-run (ISI-8232). Lazily open a thread on the request's
+			// content (mirroring CreateReview's new-thread branch) with this
+			// round's feedback as its first message, and link it to the request
+			// row so later rounds and deliveries find the same thread. A retry
+			// after a failed status write re-reads the row, finds the linked
+			// thread, and the round-keyed id keeps the plain path idempotent.
+			t := appcontent.ReviewThread{
+				ID:        newID(),
+				ContentID: r.ContentID,
+				Subject:   "Illustration rework: " + r.ID,
+				Status:    appcontent.ThreadOpen,
+				CreatedBy: sess.Subject,
+			}
+			msg.ThreadID = t.ID
+			if err := s.db.InsertThread(ctx, t, msg); err != nil {
+				s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+				return appcontent.IllustrationRequest{}, err
+			}
+			if err := s.db.SetIllustrationRequestThread(ctx, r.ID, t.ID); err != nil {
+				s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
+				return appcontent.IllustrationRequest{}, err
+			}
+			r.ThreadID = t.ID
+		} else if err := s.db.InsertMessage(ctx, msg); err != nil {
 			s.audit(ctx, sess, verbUpdate, kindIllustration, id, false)
 			return appcontent.IllustrationRequest{}, err
 		}

@@ -816,6 +816,23 @@ UPDATE booth.illustration_requests
 	return nil
 }
 
+// SetIllustrationRequestThread links a review thread to an existing request row
+// (ISI-8256). It is the persistence half of the request-changes lazy path: the
+// gate opens a thread for a threadless request (the standard UI flow never
+// sends one) and stamps it here so later rework rounds and deliveries find the
+// same thread. Like SetRequestAsset, the write is unconditional on status (the
+// gate has already validated the transition) and idempotent on retry.
+func (s *Store) SetIllustrationRequestThread(ctx context.Context, id, threadID string) error {
+	ct, err := s.pool.Exec(ctx, "UPDATE booth.illustration_requests SET thread_id = $2, updated_at = now() WHERE id = $1", id, threadID)
+	if err != nil {
+		return fmt.Errorf("content: set request thread: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // AssetRef is the stored asset's reference (URL + metadata) written onto a
 // request by SetRequestAsset.
 type AssetRef struct {

@@ -340,21 +340,48 @@ func (s *Store) InsertComment(ctx context.Context, c Comment) error {
 			return fmt.Errorf("content: marshal mentions: %w", err)
 		}
 	}
+	// Empty ParentID is a root comment → NULL parent (an empty string would
+	// violate the self-FK). Empty assignee columns read back as an unassigned
+	// (nil) Assignee.
+	var parent any
+	if c.ParentID != "" {
+		parent = c.ParentID
+	}
+	kind, ref, label := assigneeCols(c.Assignee)
 	_, err := s.pool.Exec(ctx, `
-INSERT INTO booth.comments (id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
-		c.ID, c.ContentID, c.AuthorSubject, c.Body, c.Anchor.Start, c.Anchor.End, c.Anchor.Quote, mentions)
+INSERT INTO booth.comments (id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, parent_comment_id, assignee_kind, assignee_ref, assignee_label, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())`,
+		c.ID, c.ContentID, c.AuthorSubject, c.Body, c.Anchor.Start, c.Anchor.End, c.Anchor.Quote, mentions, parent, kind, ref, label)
 	if err != nil {
 		return fmt.Errorf("content: insert comment: %w", err)
 	}
 	return nil
 }
 
+// assigneeCols flattens an Assignee (or nil) into the three comment columns;
+// nil → all empty (unassigned). scanAssignee is the inverse.
+func assigneeCols(a *Assignee) (kind, ref, label string) {
+	if a == nil {
+		return "", "", ""
+	}
+	return string(a.Kind), a.Ref, a.Label
+}
+
+// scanAssignee rebuilds an Assignee from the three columns; an empty kind means
+// unassigned (nil).
+func scanAssignee(kind, ref, label string) *Assignee {
+	if kind == "" {
+		return nil
+	}
+	return &Assignee{Kind: MentionKind(kind), Ref: ref, Label: label}
+}
+
 // ListComments returns one document's comments oldest-first, each with its
 // structured @mention spans attached.
 func (s *Store) ListComments(ctx context.Context, contentID string) ([]Comment, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, anchor_stale, mentions, resolved, created_at
+SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, anchor_stale, mentions, resolved, created_at,
+       COALESCE(parent_comment_id, ''), assignee_kind, assignee_ref, assignee_label
   FROM booth.comments WHERE content_id = $1 ORDER BY created_at ASC`, contentID)
 	if err != nil {
 		return nil, fmt.Errorf("content: list comments: %w", err)
@@ -364,10 +391,13 @@ SELECT id, content_id, author_subject, body, anchor_start, anchor_end, anchor_qu
 	for rows.Next() {
 		var c Comment
 		var mentions []byte
+		var aKind, aRef, aLabel string
 		if err := rows.Scan(&c.ID, &c.ContentID, &c.AuthorSubject, &c.Body,
-			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Anchor.Stale, &mentions, &c.Resolved, &c.CreatedAt); err != nil {
+			&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Anchor.Stale, &mentions, &c.Resolved, &c.CreatedAt,
+			&c.ParentID, &aKind, &aRef, &aLabel); err != nil {
 			return nil, fmt.Errorf("content: scan comment: %w", err)
 		}
+		c.Assignee = scanAssignee(aKind, aRef, aLabel)
 		if len(mentions) > 0 {
 			if err := json.Unmarshal(mentions, &c.Mentions); err != nil {
 				return nil, fmt.Errorf("content: unmarshal mentions: %w", err)
@@ -396,6 +426,37 @@ UPDATE booth.comments SET resolved = $3
 	if err != nil {
 		return Comment{}, fmt.Errorf("content: set comment resolved: %w", err)
 	}
+	return c, nil
+}
+
+// SetCommentAssignee sets (or, with a nil assignee, clears) the thread assignee
+// on one comment, scoped to its parent document. It returns the updated comment,
+// or ErrNotFound when no such comment exists under that document (ISI-8261 WS1).
+func (s *Store) SetCommentAssignee(ctx context.Context, id, contentID string, a *Assignee) (Comment, error) {
+	kind, ref, label := assigneeCols(a)
+	var c Comment
+	var mentions []byte
+	var aKind, aRef, aLabel string
+	err := s.pool.QueryRow(ctx, `
+UPDATE booth.comments SET assignee_kind = $3, assignee_ref = $4, assignee_label = $5
+ WHERE id = $1 AND content_id = $2
+ RETURNING id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, anchor_stale, mentions, resolved, created_at,
+           COALESCE(parent_comment_id, ''), assignee_kind, assignee_ref, assignee_label`,
+		id, contentID, kind, ref, label).Scan(&c.ID, &c.ContentID, &c.AuthorSubject, &c.Body,
+		&c.Anchor.Start, &c.Anchor.End, &c.Anchor.Quote, &c.Anchor.Stale, &mentions, &c.Resolved, &c.CreatedAt,
+		&c.ParentID, &aKind, &aRef, &aLabel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Comment{}, ErrNotFound
+	}
+	if err != nil {
+		return Comment{}, fmt.Errorf("content: set comment assignee: %w", err)
+	}
+	if len(mentions) > 0 {
+		if err := json.Unmarshal(mentions, &c.Mentions); err != nil {
+			return Comment{}, fmt.Errorf("content: unmarshal mentions: %w", err)
+		}
+	}
+	c.Assignee = scanAssignee(aKind, aRef, aLabel)
 	return c, nil
 }
 

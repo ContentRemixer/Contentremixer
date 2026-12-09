@@ -4,8 +4,11 @@
 
 import { api } from "../../app/api";
 import type {
+  Assignee,
+  AssignCommentRequest,
   Comment,
   Content,
+  Mention,
   PipelineRun,
   CreateCommentRequest,
   CreateIllustrationRequest,
@@ -75,10 +78,28 @@ export const contentApi = {
   addComment: (id: string, body: CreateCommentRequest) =>
     api.post<Comment>(`/v1/content/${encodeURIComponent(id)}/comments`, body),
 
+  // Reply to a root comment (ISI-8261 WS1). The server inherits the root's
+  // anchor, so the reply carries a zero anchor. mentions may ride along.
+  replyComment: (id: string, parentId: string, body: string, mentions?: Mention[]) =>
+    api.post<Comment>(`/v1/content/${encodeURIComponent(id)}/comments`, {
+      body,
+      anchor: { start: 0, end: 0 },
+      parentId,
+      mentions,
+    } satisfies CreateCommentRequest),
+
   resolveComment: (id: string, commentId: string, resolved: boolean) =>
     api.post<Comment>(
       `/v1/content/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/resolve`,
       { resolved },
+    ),
+
+  // Set (or, with a null assignee, clear) a comment thread's assignee (ISI-8261
+  // WS1). Only the thread owner or an admin may (re)assign; others get 403.
+  assignComment: (id: string, commentId: string, assignee: Assignee | null) =>
+    api.post<Comment>(
+      `/v1/content/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/assign`,
+      { assignee } satisfies AssignCommentRequest,
     ),
 
   listReviews: (id: string) =>

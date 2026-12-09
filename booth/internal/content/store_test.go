@@ -248,6 +248,19 @@ func (f *fakeRepo) SetCommentResolved(_ context.Context, id, contentID string, r
 	return c, nil
 }
 
+func (f *fakeRepo) SetCommentAssignee(_ context.Context, id, contentID string, a *appcontent.Assignee) (appcontent.Comment, error) {
+	if f.fail {
+		return appcontent.Comment{}, errRepo
+	}
+	c, ok := f.comments[id]
+	if !ok || c.ContentID != contentID {
+		return appcontent.Comment{}, ErrNotFound
+	}
+	c.Assignee = a
+	f.comments[id] = c
+	return c, nil
+}
+
 func (f *fakeRepo) InsertThread(_ context.Context, t appcontent.ReviewThread, first appcontent.ReviewMessage) error {
 	if f.fail {
 		return errRepo
@@ -875,6 +888,119 @@ func TestGate_CommentMentions(t *testing.T) {
 	// The spans round-trip through the repository.
 	if stored := repo.comments[c.ID]; len(stored.Mentions) != 2 {
 		t.Fatalf("mentions not persisted: %+v", stored.Mentions)
+	}
+}
+
+// TestGate_CommentReplies covers the ISI-8261 reply model: a reply links to its
+// root, inherits the root's (empty) anchor, threads stay one level deep, and the
+// list-with-replies view nests replies under their root.
+func TestGate_CommentReplies(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	mine := mustCreate(t, s, devrel("alice"), "A1")
+
+	root, err := s.CreateComment(ctx, devrel("alice"), mine.ID, CreateCommentRequest{
+		Body: "tighten the intro", Anchor: appcontent.Anchor{Start: 4, End: 10, Quote: "intro"},
+	})
+	if err != nil {
+		t.Fatalf("root: %v", err)
+	}
+
+	// Replying to a non-existent parent on this doc is rejected.
+	if _, err := s.CreateComment(ctx, devrel("alice"), mine.ID, CreateCommentRequest{Body: "x", ParentID: "nope"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("reply to missing parent: want ErrBadRequest, got %v", err)
+	}
+
+	// A reply links to the root and inherits the root's anchor (its own is ignored).
+	reply, err := s.CreateComment(ctx, devrel("alice"), mine.ID, CreateCommentRequest{
+		Body: "agreed", ParentID: root.ID, Anchor: appcontent.Anchor{Start: 99, End: 120},
+	})
+	if err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if reply.ParentID != root.ID {
+		t.Fatalf("reply not linked: %+v", reply)
+	}
+	if reply.Anchor != (appcontent.Anchor{}) {
+		t.Fatalf("reply should inherit empty anchor, got %+v", reply.Anchor)
+	}
+
+	// Threads are one level deep: replying to a reply is rejected.
+	if _, err := s.CreateComment(ctx, devrel("alice"), mine.ID, CreateCommentRequest{Body: "nested", ParentID: reply.ID}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("reply to a reply: want ErrBadRequest, got %v", err)
+	}
+
+	// list-with-replies: one root carrying its reply, nested.
+	got, err := s.ListComments(ctx, devrel("alice"), mine.ID)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want 1 root thread, got %d: %+v", len(got), got)
+	}
+	if got[0].ID != root.ID || len(got[0].Replies) != 1 || got[0].Replies[0].ID != reply.ID {
+		t.Fatalf("replies not nested under root: %+v", got[0])
+	}
+}
+
+// TestGate_AssignComment covers the ISI-8261 assignment model: validation, the
+// owner-or-admin ownership layer (mirroring UpdateIllustrationRequest), replies
+// not being assignable, set/clear round-trip, and cross-doc scoping.
+func TestGate_AssignComment(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	mine := mustCreate(t, s, devrel("alice"), "A1")
+	other := mustCreate(t, s, devrel("alice"), "A2")
+
+	// Admin authors the root thread, so the thread owner ("root") is distinct
+	// from the document owner (alice) — this isolates the ownership layer from the
+	// §6.3 document gate.
+	root, err := s.CreateComment(ctx, admin("root"), mine.ID, CreateCommentRequest{Body: "who owns this?"})
+	if err != nil {
+		t.Fatalf("root: %v", err)
+	}
+	agent := &appcontent.Assignee{Kind: appcontent.MentionAgent, Ref: "content-writer", Label: "Content Writer"}
+
+	// A stranger is stopped by the §6.3 document gate.
+	if _, err := s.AssignComment(ctx, devrel("bob"), mine.ID, root.ID, agent); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger assign: want ErrForbidden, got %v", err)
+	}
+	// The document owner is admitted by §6.3 but is NOT the thread owner nor an
+	// admin → the ownership layer rejects her.
+	if _, err := s.AssignComment(ctx, devrel("alice"), mine.ID, root.ID, agent); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-owner non-admin assign: want ErrForbidden, got %v", err)
+	}
+	// Unknown kind and empty ref are rejected (by the thread owner, past authz).
+	if _, err := s.AssignComment(ctx, admin("root"), mine.ID, root.ID, &appcontent.Assignee{Kind: "team", Ref: "x"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("bad kind: want ErrBadRequest, got %v", err)
+	}
+	if _, err := s.AssignComment(ctx, admin("root"), mine.ID, root.ID, &appcontent.Assignee{Kind: appcontent.MentionAgent}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("empty ref: want ErrBadRequest, got %v", err)
+	}
+	// The thread owner assigns an agent; it round-trips.
+	c, err := s.AssignComment(ctx, admin("root"), mine.ID, root.ID, agent)
+	if err != nil {
+		t.Fatalf("owner assign: %v", err)
+	}
+	if c.Assignee == nil || c.Assignee.Ref != "content-writer" || c.Assignee.Kind != appcontent.MentionAgent {
+		t.Fatalf("assignee not set: %+v", c.Assignee)
+	}
+	// A reply cannot be assigned — assign the root thread instead.
+	reply, err := s.CreateComment(ctx, admin("root"), mine.ID, CreateCommentRequest{Body: "re", ParentID: root.ID})
+	if err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if _, err := s.AssignComment(ctx, admin("root"), mine.ID, reply.ID, agent); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("assign a reply: want ErrBadRequest, got %v", err)
+	}
+	// Unassigning (nil) clears it.
+	c, err = s.AssignComment(ctx, admin("root"), mine.ID, root.ID, nil)
+	if err != nil || c.Assignee != nil {
+		t.Fatalf("unassign: %v %+v", err, c.Assignee)
+	}
+	// A comment can't be assigned through the wrong document id.
+	if _, err := s.AssignComment(ctx, admin("root"), other.ID, root.ID, agent); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-doc assign: want ErrNotFound, got %v", err)
 	}
 }
 

@@ -626,7 +626,19 @@ images:
     # booth/**) and completed success; tag sha-694d2556f38c verified present in
     # GHCR (multi-arch OCI index linux/amd64+arm64, manifest HTTP 200) before this
     # pin.
-    newTag: sha-694d2556f38c
+    #
+    # ISI-8259 (2026-12-09, deploy ISI-8256 lazy-thread fix): bumped
+    # 694d2556f38c -> 7a808111b671704a28eb8c68fc4acf3f393b00fe (main HEAD, PR
+    # #219 merge). Booth-only fix (booth/internal/content/store.go +
+    # app/content/store.go interface; no operator/CRD/webhook/schema change —
+    # NOT a lockstep bump; operator stays at 967585605cd7). Fixes ISI-8255/8256:
+    # UI illustration requests carry no threadId; RequestChanges lazily opens a
+    # review thread and persists it via Repository.SetIllustrationRequestThread
+    # (fake/memRepo/Postgres) before appending RevisionNotes + flipping
+    # delivered->requested. booth-image-publish.yml run 48276084855 for 7a808111
+    # completed success; tag sha-7a808111b671704a28eb8c68fc4acf3f393b00fe
+    # verified present in GHCR (multi-arch, HTTP 200) before this pin.
+    newTag: sha-7a808111b671704a28eb8c68fc4acf3f393b00fe
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

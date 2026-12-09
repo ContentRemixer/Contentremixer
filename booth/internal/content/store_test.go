@@ -390,6 +390,19 @@ func (f *fakeRepo) RequestChanges(_ context.Context, id string, note appcontent.
 	return true, nil
 }
 
+func (f *fakeRepo) SetIllustrationRequestThread(_ context.Context, id, threadID string) error {
+	if f.fail {
+		return errRepo
+	}
+	r, ok := f.requests[id]
+	if !ok {
+		return appcontent.ErrNotFound
+	}
+	r.ThreadID = threadID
+	f.requests[id] = r
+	return nil
+}
+
 func (f *fakeRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
 	if f.fail {
 		return errRepo
@@ -1224,8 +1237,9 @@ func TestGate_RequestChanges(t *testing.T) {
 		t.Fatalf("want 2 distinct feedback messages across rework rounds, got %d", humanMsgs)
 	}
 
-	// The linked-thread guard: a delivered request with NO thread cannot accept
-	// request-changes (there is nowhere to post the feedback).
+	// ISI-8256: a delivered request with NO thread now accepts request-changes —
+	// a thread is lazily opened on the content (feedback as first message) and
+	// linked to the request row; note appended, status flipped.
 	noThread, _ := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "threadless"})
 	if _, err := s.UpdateIllustrationRequest(ctx, gd, noThread.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "d"}); err != nil {
 		// a design request with no thread may still deliver an asset, but a text
@@ -1234,8 +1248,32 @@ func TestGate_RequestChanges(t *testing.T) {
 			t.Fatalf("deliver threadless: %v", err)
 		}
 	}
-	if _, err := s.UpdateIllustrationRequest(ctx, alice, noThread.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "x"}); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("request-changes without thread: want ErrBadRequest, got %v", err)
+	noThreadOut, err := s.UpdateIllustrationRequest(ctx, alice, noThread.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "lazily link me"})
+	if err != nil {
+		t.Fatalf("request-changes without thread (ISI-8256): %v", err)
+	}
+	if noThreadOut.Status != appcontent.IllustrationRequested || len(noThreadOut.RevisionNotes) != 1 || noThreadOut.RevisionNotes[0].Note != "lazily link me" {
+		t.Fatalf("threadless request-changes did not flip/append: status=%q notes=%+v", noThreadOut.Status, noThreadOut.RevisionNotes)
+	}
+	if noThreadOut.ThreadID == "" || noThreadOut.ThreadID == thread.ID {
+		t.Fatalf("threadless request-changes did not lazily link a fresh thread: %+v", noThreadOut)
+	}
+	lazyMsg := lastThreadMessage(t, s, alice, doc.ID, noThreadOut.ThreadID)
+	if lazyMsg.IsAgent || lazyMsg.AuthorSubject != "alice" || !strings.Contains(lazyMsg.Body, "lazily link me") {
+		t.Fatalf("lazy thread feedback message wrong: %+v", lazyMsg)
+	}
+	// Round 2 reuses the SAME lazily linked thread (no duplicate threads).
+	if _, err := s.UpdateIllustrationRequest(ctx, gd, noThread.ID, UpdateIllustrationRequestPayload{Status: &delivered, Deliverable: "d2"}); err != nil {
+		if _, err := s.UpdateIllustrationRequest(ctx, admin("root"), noThread.ID, UpdateIllustrationRequestPayload{Status: &delivered}); err != nil {
+			t.Fatalf("re-deliver threadless: %v", err)
+		}
+	}
+	noThread2, err := s.UpdateIllustrationRequest(ctx, alice, noThread.ID, UpdateIllustrationRequestPayload{Status: &requested, Feedback: "round two"})
+	if err != nil {
+		t.Fatalf("threadless request-changes round 2: %v", err)
+	}
+	if len(noThread2.RevisionNotes) != 2 || noThread2.ThreadID != noThreadOut.ThreadID {
+		t.Fatalf("round 2 did not reuse the lazily linked thread: notes=%+v thread=%q want %q", noThread2.RevisionNotes, noThread2.ThreadID, noThreadOut.ThreadID)
 	}
 }
 

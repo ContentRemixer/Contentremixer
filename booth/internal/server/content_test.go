@@ -309,6 +309,16 @@ func (f *memRepo) RequestChanges(_ context.Context, id string, note appcontent.R
 	return true, nil
 }
 
+func (f *memRepo) SetIllustrationRequestThread(_ context.Context, id, threadID string) error {
+	r, ok := f.requests[id]
+	if !ok {
+		return appcontent.ErrNotFound
+	}
+	r.ThreadID = threadID
+	f.requests[id] = r
+	return nil
+}
+
 func (f *memRepo) SetRequestAsset(_ context.Context, id string, a appcontent.AssetRef) error {
 	r, ok := f.requests[id]
 	if !ok {

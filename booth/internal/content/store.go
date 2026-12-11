@@ -92,6 +92,9 @@ type Repository interface {
 	InsertComment(ctx context.Context, c appcontent.Comment) error
 	ListComments(ctx context.Context, contentID string) ([]appcontent.Comment, error)
 	SetCommentResolved(ctx context.Context, id, contentID string, resolved bool) (appcontent.Comment, error)
+	// SetCommentAssignee (ISI-8261 WS1) sets or, with a nil assignee, clears the
+	// thread assignee on a comment, scoped to its document.
+	SetCommentAssignee(ctx context.Context, id, contentID string, a *appcontent.Assignee) (appcontent.Comment, error)
 
 	InsertThread(ctx context.Context, t appcontent.ReviewThread, first appcontent.ReviewMessage) error
 	GetThread(ctx context.Context, id string) (appcontent.ReviewThread, error)
@@ -182,6 +185,18 @@ type CreateCommentRequest struct {
 	Body     string               `json:"body"`
 	Anchor   appcontent.Anchor    `json:"anchor"`
 	Mentions []appcontent.Mention `json:"mentions"`
+	// ParentID, when set, makes this comment a reply to that root comment
+	// (ISI-8261 WS1, spec §2). A reply inherits the root's anchor (its own anchor
+	// is ignored); replying to a reply is rejected to keep threads one level deep.
+	ParentID string `json:"parentId"`
+}
+
+// AssignCommentRequest is the POST /v1/content/{id}/comments/{commentId}/assign
+// payload (ISI-8261 WS1). A nil Assignee clears the assignment (unassign); a set
+// Assignee hands the thread to that DevRel/Admin/Agent (spec §4). Only the thread
+// owner (root author) or an admin may (re)assign, mirroring UpdateIllustrationRequest.
+type AssignCommentRequest struct {
+	Assignee *appcontent.Assignee `json:"assignee"`
 }
 
 // ResolveCommentRequest is the POST /v1/content/{id}/comments/{commentId}/resolve
@@ -701,7 +716,38 @@ func (s *Store) ListComments(ctx context.Context, sess auth.Session, contentID s
 	if _, err := s.authorizedContent(ctx, sess, contentID, verbList, kindComment); err != nil {
 		return nil, err
 	}
-	return s.db.ListComments(ctx, contentID)
+	flat, err := s.db.ListComments(ctx, contentID)
+	if err != nil {
+		return nil, err
+	}
+	return nestComments(flat), nil
+}
+
+// nestComments turns the flat, oldest-first comment rows into the
+// list-with-replies view (ISI-8261 WS1): roots in order, each carrying its reply
+// chain in Replies (also oldest-first). A reply whose parent is missing (should
+// not happen under the ON DELETE CASCADE FK) is surfaced as a root so it is never
+// silently dropped.
+func nestComments(flat []appcontent.Comment) []appcontent.Comment {
+	roots := make([]appcontent.Comment, 0, len(flat))
+	idx := make(map[string]int, len(flat)) // comment id -> position in roots
+	for _, c := range flat {
+		if c.ParentID == "" {
+			idx[c.ID] = len(roots)
+			roots = append(roots, c)
+		}
+	}
+	for _, c := range flat {
+		if c.ParentID == "" {
+			continue
+		}
+		if i, ok := idx[c.ParentID]; ok {
+			roots[i].Replies = append(roots[i].Replies, c)
+		} else {
+			roots = append(roots, c) // orphaned reply — never drop it
+		}
+	}
+	return roots
 }
 
 // CreateComment adds an anchored inline comment. The author is stamped from
@@ -715,6 +761,29 @@ func (s *Store) CreateComment(ctx context.Context, sess auth.Session, contentID 
 	}
 	if req.Anchor.Start < 0 || req.Anchor.End < req.Anchor.Start {
 		return appcontent.Comment{}, fmt.Errorf("%w: anchor must satisfy 0 <= start <= end", ErrBadRequest)
+	}
+	// Reply path (ISI-8261 WS1): the parent must exist under this document and be
+	// a root — threads are one level deep (spec §2), so a reply-to-a-reply is
+	// rejected. A reply inherits the root's anchor; its own anchor field is ignored.
+	if req.ParentID != "" {
+		flat, err := s.db.ListComments(ctx, contentID)
+		if err != nil {
+			return appcontent.Comment{}, err
+		}
+		var parent *appcontent.Comment
+		for i := range flat {
+			if flat[i].ID == req.ParentID {
+				parent = &flat[i]
+				break
+			}
+		}
+		if parent == nil {
+			return appcontent.Comment{}, fmt.Errorf("%w: parent comment %s not found on this document", ErrBadRequest, req.ParentID)
+		}
+		if parent.ParentID != "" {
+			return appcontent.Comment{}, fmt.Errorf("%w: cannot reply to a reply; reply to the root comment %s", ErrBadRequest, parent.ParentID)
+		}
+		req.Anchor = appcontent.Anchor{}
 	}
 	for i, m := range req.Mentions {
 		if !appcontent.ValidMentionKind(m.Kind) {
@@ -737,6 +806,7 @@ func (s *Store) CreateComment(ctx context.Context, sess auth.Session, contentID 
 		Body:          req.Body,
 		Anchor:        req.Anchor,
 		Mentions:      req.Mentions,
+		ParentID:      req.ParentID,
 	}
 	if err := s.db.InsertComment(ctx, c); err != nil {
 		s.audit(ctx, sess, verbCreate, kindComment, c.ID, false)
@@ -754,6 +824,57 @@ func (s *Store) ResolveComment(ctx context.Context, sess auth.Session, contentID
 		return appcontent.Comment{}, err
 	}
 	c, err := s.db.SetCommentResolved(ctx, commentID, contentID, resolved)
+	if err != nil {
+		s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
+		return appcontent.Comment{}, err
+	}
+	s.audit(ctx, sess, verbUpdate, kindComment, commentID, true)
+	return c, nil
+}
+
+// AssignComment sets or clears the thread assignee on a root comment (ISI-8261
+// WS1, spec §4). It gates twice: the §6.3 document gate (anyone admitted to the
+// document) for visibility, then an ownership check mirroring
+// UpdateIllustrationRequest — only the thread owner (the root comment's author)
+// or an admin may (re)assign. Assignment lives on the root; assigning a reply is
+// rejected. A nil assignee unassigns; a set assignee must name a known mention
+// namespace (agent|person) and a non-empty ref.
+func (s *Store) AssignComment(ctx context.Context, sess auth.Session, contentID, commentID string, a *appcontent.Assignee) (appcontent.Comment, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbUpdate, kindComment); err != nil {
+		return appcontent.Comment{}, err
+	}
+	if a != nil {
+		if !appcontent.ValidMentionKind(a.Kind) {
+			return appcontent.Comment{}, fmt.Errorf("%w: unknown assignee kind %q", ErrBadRequest, a.Kind)
+		}
+		if a.Ref == "" {
+			return appcontent.Comment{}, fmt.Errorf("%w: assignee ref is required", ErrBadRequest)
+		}
+	}
+	flat, err := s.db.ListComments(ctx, contentID)
+	if err != nil {
+		return appcontent.Comment{}, err
+	}
+	var target *appcontent.Comment
+	for i := range flat {
+		if flat[i].ID == commentID {
+			target = &flat[i]
+			break
+		}
+	}
+	if target == nil {
+		return appcontent.Comment{}, ErrNotFound
+	}
+	if target.ParentID != "" {
+		return appcontent.Comment{}, fmt.Errorf("%w: a reply cannot be assigned; assign its root thread", ErrBadRequest)
+	}
+	isOwner := sess.Subject != "" && sess.Subject == target.AuthorSubject
+	isAdmin := sess.Role == auth.RoleAdmin
+	if !isOwner && !isAdmin {
+		s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
+		return appcontent.Comment{}, ErrForbidden
+	}
+	c, err := s.db.SetCommentAssignee(ctx, commentID, contentID, a)
 	if err != nil {
 		s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
 		return appcontent.Comment{}, err

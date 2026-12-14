@@ -1,30 +1,60 @@
-import { cx, CommentComposer, CommentThread, Button } from "../../ui";
+import { cx, CommentComposer, CommentThread, Button, Badge, AssignAgent } from "../../ui";
 import type { Mentionable, MentionSpan } from "../../ui";
+import { SparkleIcon } from "../../components/icons";
+import { toAssignee } from "./commentThreads";
 import { timeAgo } from "./time";
-import type { Comment, Anchor } from "./types";
+import type { Comment, Anchor, Assignee } from "./types";
 
-// Comments rail for the B3 reader: the list of anchored inline comments plus,
+// Comments rail for the B3 reader: the list of anchored comment threads plus,
 // when the reader has a live selection, a composer to file a new one against it.
-// Comments are standalone anchored notes (no replies — peer-review threads
-// cover discussion); each can be resolved/reopened individually (ISI-7821 P4).
+// Each comment is a thread (ISI-8264 WS4, spec §2): a root message with an
+// ordered reply chain, resolve/reopen, and a single assignee (DevRel / Admin /
+// Agent) set via the AssignAgent picker on the thread header (spec §4). When a
+// thread is handed to an agent the status chip names it (spec §5); the richer
+// working/replied lifecycle lights up once WS2 (ISI-8262) dispatches and links
+// an AgentRequest — the chip set is seam-ready for a per-thread status field.
 
 export interface CommentsRailProps {
+  /** Root comment threads (each with an ordered `replies` chain). */
   comments: Comment[];
   /** Pending selection the composer will anchor a new comment to. */
   pendingAnchor: Anchor | null;
   /** Seed text the composer opens with (e.g. a pre-filled @mention). */
   composerSeed?: string;
-  /** Agents + people the composer's `@` autocomplete offers (plan §6 P2). */
+  /** Agents + people the composers' `@` autocomplete and the assign picker
+   * offer (plan §6 P2 / spec §4). */
   mentionables?: Mentionable[];
   activeCommentId: string | null;
   busy: boolean;
   /** Comment currently awaiting a resolve/reopen round-trip. */
   busyCommentId: string | null;
+  /** Thread currently awaiting a reply post. */
+  replyBusyId?: string | null;
+  /** Thread currently awaiting an (un)assign round-trip. */
+  assignBusyId?: string | null;
   onFocus: (commentId: string) => void;
   onSubmit: (body: string, mentions: MentionSpan[]) => void;
   onCancelCompose: () => void;
   /** Toggle a comment's resolved flag (ISI-7821 P4). */
   onResolve: (commentId: string, resolved: boolean) => void;
+  /** Post a reply onto a root thread (ISI-8264 WS4). */
+  onReply: (commentId: string, body: string, mentions: MentionSpan[]) => void;
+  /** Set (or, with null, clear) the thread assignee (ISI-8264 WS4, spec §4). */
+  onAssign: (commentId: string, assignee: Assignee | null) => void;
+}
+
+// The assignee chip shown on a thread header: an agent is violet + sparkle (it
+// becomes a task), a person is a neutral routing flag. The lifecycle word is
+// kept minimal — "Assigned" — until WS2 surfaces a live AgentRequest status.
+function AssigneeChip({ assignee }: { assignee: Assignee }) {
+  if (assignee.kind === "agent") {
+    return (
+      <Badge tone="info" dot>
+        <SparkleIcon size={11} /> {assignee.label}
+      </Badge>
+    );
+  }
+  return <Badge tone="neutral">{assignee.label}</Badge>;
 }
 
 export function CommentsRail({
@@ -35,10 +65,14 @@ export function CommentsRail({
   activeCommentId,
   busy,
   busyCommentId,
+  replyBusyId,
+  assignBusyId,
   onFocus,
   onSubmit,
   onCancelCompose,
   onResolve,
+  onReply,
+  onAssign,
 }: CommentsRailProps) {
   return (
     <div className="flex flex-col gap-3">
@@ -66,7 +100,7 @@ export function CommentsRail({
 
       {comments.length === 0 && !pendingAnchor ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-text-muted">
-          No comments yet. Select text in the document to add one.
+          No comments yet. Select text in the document to comment on a passage, or add a general note below.
         </p>
       ) : null}
 
@@ -75,6 +109,21 @@ export function CommentsRail({
         // remap engine couldn't relocate it (ISI-8180 S2). The thread is kept but
         // no longer points anywhere in the body — mark it and drop "Jump to text".
         const stale = Boolean(c.anchor.stale);
+        // The thread = root message + its ordered reply chain (ISI-8264 WS4).
+        const items = [
+          {
+            id: c.id,
+            author: { name: c.author, isAgent: false },
+            body: c.body,
+            timeLabel: timeAgo(c.createdAt),
+          },
+          ...(c.replies ?? []).map((r) => ({
+            id: r.id,
+            author: { name: r.author, isAgent: false },
+            body: r.body,
+            timeLabel: timeAgo(r.createdAt),
+          })),
+        ];
         return (
           <div
             key={c.id}
@@ -91,16 +140,27 @@ export function CommentsRail({
             <CommentThread
               quote={c.anchor.quote}
               resolved={c.resolved}
-              busy={busyCommentId === c.id}
+              busy={replyBusyId === c.id || busyCommentId === c.id}
               className={cx("w-full", stale && "opacity-70")}
-              comments={[
-                {
-                  id: c.id,
-                  author: { name: c.author, isAgent: false },
-                  body: c.body,
-                  timeLabel: timeAgo(c.createdAt),
-                },
-              ]}
+              comments={items}
+              mentionables={mentionables}
+              statusChip={c.assignee ? <AssigneeChip assignee={c.assignee} /> : undefined}
+              // Re-assignment is allowed while a thread is open (spec §4); once
+              // resolved the picker is hidden to keep the closed card tidy.
+              assignControl={
+                c.resolved ? undefined : (
+                  <AssignAgent
+                    assignees={mentionables ?? []}
+                    selectedId={c.assignee?.ref}
+                    busy={assignBusyId === c.id}
+                    label="Assign"
+                    onAssign={(a) => onAssign(c.id, toAssignee(a))}
+                  />
+                )
+              }
+              onReply={
+                c.resolved ? undefined : (body, mentions) => onReply(c.id, body, mentions)
+              }
               onResolve={c.resolved ? undefined : () => onResolve(c.id, true)}
               onReopen={c.resolved ? () => onResolve(c.id, false) : undefined}
             />

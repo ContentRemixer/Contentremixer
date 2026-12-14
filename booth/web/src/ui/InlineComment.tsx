@@ -477,16 +477,24 @@ export interface CommentThreadProps {
   quote?: string;
   resolved?: boolean;
   busy?: boolean;
-  onReply?: (body: string) => void;
+  /** Reply handler. `mentions` are the structured spans parsed from the reply
+   * body (empty when no directory is supplied / nothing was mentioned). */
+  onReply?: (body: string, mentions: MentionSpan[]) => void;
   onResolve?: () => void;
   onReopen?: () => void;
   /** Agents + people the reply composer's `@` autocomplete offers (ISI-8205).
    * Omit to disable mentions in replies. */
   mentionables?: Mentionable[];
+  /** Thread-header status chip, e.g. the assignee / agent-lifecycle state
+   * (ISI-8264 WS4, spec §5). Rendered left of the assign control. */
+  statusChip?: ReactNode;
+  /** Thread-header assignment control (the AssignAgent picker, spec §4). */
+  assignControl?: ReactNode;
   className?: string;
 }
 
-/** A single comment thread card: quote + comments + reply composer + resolve. */
+/** A single comment thread card: header (status + assign) + quote + comments +
+ * reply composer + resolve. */
 export function CommentThread({
   comments,
   quote,
@@ -496,10 +504,18 @@ export function CommentThread({
   onResolve,
   onReopen,
   mentionables,
+  statusChip,
+  assignControl,
   className,
 }: CommentThreadProps) {
   return (
     <div className={cx("w-72 rounded-lg border border-border bg-surface-raised p-3 shadow-card", className)}>
+      {statusChip || assignControl ? (
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="min-w-0">{statusChip}</span>
+          {assignControl}
+        </div>
+      ) : null}
       {quote ? (
         <div className="mb-2 flex gap-2 border-l-2 border-accent/50 pl-2">
           <CommentIcon size={13} className="mt-0.5 shrink-0 text-accent" />

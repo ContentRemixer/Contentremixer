@@ -1,0 +1,64 @@
+// Runnable self-check for the Comments-rail thread merges (ISI-8264 WS4).
+// No test framework in this SPA, so this is a standalone assert script:
+//   npx tsx src/pages/content/commentThreads.selfcheck.ts
+// It fails loudly (throws) if reply-nesting, assignee mapping, or the
+// reply-preserving root update regresses.
+
+import { appendReply, applyRootUpdate, toAssignee } from "./commentThreads";
+import type { Comment } from "./types";
+
+function assert(ok: boolean, label: string) {
+  if (!ok) throw new Error(`FAIL: ${label}`);
+}
+
+const anchor = { start: 0, end: 0 };
+const root = (id: string, over: Partial<Comment> = {}): Comment => ({
+  id,
+  contentId: "c1",
+  author: "alice",
+  body: `body-${id}`,
+  anchor,
+  resolved: false,
+  createdAt: "2026-12-14T00:00:00Z",
+  ...over,
+});
+
+// toAssignee: agent vs person maps onto the @mention namespace.
+assert(
+  JSON.stringify(toAssignee({ id: "a1", name: "Content Writer", isAgent: true })) ===
+    JSON.stringify({ kind: "agent", ref: "a1", label: "Content Writer" }),
+  "toAssignee(agent)",
+);
+assert(
+  JSON.stringify(toAssignee({ id: "u1", name: "Priya" })) ===
+    JSON.stringify({ kind: "person", ref: "u1", label: "Priya" }),
+  "toAssignee(person, no isAgent)",
+);
+
+// appendReply: nests under the right root, appends in order, leaves others alone.
+const roots = [root("r1", { replies: [root("rep1")] }), root("r2")];
+const after = appendReply(roots, "r1", root("rep2"));
+assert(after[0].replies!.length === 2, "appendReply appends to existing chain");
+assert(after[0].replies![1].id === "rep2", "appendReply appends in order (oldest-first)");
+assert(after[1] === roots[1], "appendReply leaves other roots referentially untouched");
+const seeded = appendReply([root("r3")], "r3", root("rep3"));
+assert(seeded[0].replies!.length === 1 && seeded[0].replies![0].id === "rep3", "appendReply seeds an empty chain");
+
+// applyRootUpdate: the resolve/assign endpoints return the root WITHOUT replies;
+// the local reply chain must survive the merge.
+const before = [root("r1", { replies: [root("rep1"), root("rep2")] })];
+const resolved = applyRootUpdate(before, root("r1", { resolved: true, replies: undefined }));
+assert(resolved[0].resolved === true, "applyRootUpdate applies the server field (resolved)");
+assert(resolved[0].replies!.length === 2, "applyRootUpdate PRESERVES local replies when server omits them");
+// Assign carries a new assignee while replies are preserved.
+const assigned = applyRootUpdate(before, root("r1", {
+  assignee: { kind: "agent", ref: "a1", label: "SEO Optimizer" },
+  replies: undefined,
+}));
+assert(assigned[0].assignee?.ref === "a1", "applyRootUpdate applies the new assignee");
+assert(assigned[0].replies!.length === 2, "applyRootUpdate keeps replies through an assign");
+// When the root had no local replies, fall back to whatever the server sent.
+const fresh = applyRootUpdate([root("r9")], root("r9", { replies: [root("srv")] }));
+assert(fresh[0].replies!.length === 1 && fresh[0].replies![0].id === "srv", "applyRootUpdate falls back to server replies");
+
+console.log("commentThreads.selfcheck: all assertions passed");

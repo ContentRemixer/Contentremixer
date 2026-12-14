@@ -172,17 +172,26 @@ patches:
           #     sha-51e45bba92a4 / sha256:1350209e… (LLM→SVG via svggen). Digest-
           #     pinned so the dispatched actor Job is immutable; the multi-arch
           #     index was verified (anon manifest HTTP 200) before this pin.
-          #   - MEDIA_IMAGE_MODEL: ISI-8302 seam — the LiteLLM chat alias the
-          #     generator renders the SVG through. Set to `default` (the served
-          #     chat route). Empty keeps the skill on the captioned-card fallback,
-          #     so this is what activates the real graphic generator. LITELLM_*
-          #     are injected by the operator (ISI-8302) alongside it.
+          #   - MEDIA_IMAGE_MODEL: ISI-8302 seam — the LiteLLM alias the generator
+          #     renders the SVG through. Empty keeps the skill on the captioned-card
+          #     fallback, so a non-empty value is what activates the real graphic
+          #     generator; LITELLM_* are injected by the substrate-control-plane
+          #     (ISI-8302) alongside it. ISI-8305: set to `graphic-svg` (a DEDICATED
+          #     ModelProfile route -> qwen3-coder-next:latest, a fast non-reasoning
+          #     coder model on the homelab Ollama) — NOT `default`. `default` ->
+          #     deepseek-r1:70b is a *reasoning* model whose <think> preamble blew
+          #     svggen's 60s AbortController budget ("operation aborted" -> 3 retries
+          #     -> failed); and `default` is ALSO the prose writer's model, so
+          #     repointing it would swap the writer too. The isolated `graphic-svg`
+          #     alias completes a full SVG in ~24s and was live-E2E-verified (real
+          #     800x420 diagram, retry=0). See modelprofile-graphic-svg.yaml (the
+          #     CR is applied out-of-band like default-homelab/embed-homelab).
           - name: SUBSTRATE_ENDPOINT
             value: "http://substrate-control-plane.contentremixer.svc.cluster.local:8080"
           - name: MEDIA_ACTOR_IMAGE
             value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
           - name: MEDIA_IMAGE_MODEL
-            value: "default"
+            value: "graphic-svg"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go

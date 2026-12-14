@@ -521,9 +521,16 @@ func main() {
 				// posted back into the request's review thread — on our own substrate,
 				// reusing this already-open content store. Gated on the SAME content
 				// DSN as recycle-deposit (fail-safe: no DSN ⇒ no consumer). It runs the
-				// publish-free ContentFulfiller (S2) over the recycle writer; design
+				// publish-free ContentFulfiller (S2) over a PROSE writer; design
 				// rows run the substrate media actor when it is wired (S4 /
 				// ISI-8131, below) and stay parked otherwise.
+				//
+				// ISI-8277: the fulfiller MUST use writer.ProseWriter, NOT the recycle
+				// runWriter. The recycle writer is format-routed — it fails closed on an
+				// empty rc.OutputFormat (which fulfillRunContext never sets) and requires
+				// a ContentStyle guide — so wiring it here parked EVERY content/review/
+				// generic request before any prose was generated. ProseWriter reuses the
+				// same LiteLLM Generator but gates on none of that.
 				//
 				// Correctness rests on the ATOMIC claim (S1 ClaimRequest), not a lock:
 				// the loop is safe without leader election. Added as a manager Runnable
@@ -546,7 +553,7 @@ func main() {
 				}
 				consumer := &fulfill.Consumer{
 					Store:          contentStore,
-					Fulfiller:      dispatch.ContentFulfiller{Writer: runWriter},
+					Fulfiller:      dispatch.ContentFulfiller{Writer: &writer.ProseWriter{Generate: writer.LiteLLMGenerator(gatewayClient)}},
 					MediaFulfiller: mediaFulfiller,
 					PollInterval:   fulfillPollInterval,
 					MaxRetries:     fulfillMaxRetries,

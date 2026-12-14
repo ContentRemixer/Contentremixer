@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   Badge,
@@ -94,6 +101,7 @@ export function ContentDetailPage() {
   const { id = "" } = useParams();
   const { toast } = useToast();
   const readerRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
 
   const [content, setContent] = useState<Content | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
@@ -113,6 +121,16 @@ export function ContentDetailPage() {
   const [draftBody, setDraftBody] = useState("");
   const [saveBusy, setSaveBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
+
+  // ISI-8258: the edit-mode editor auto-grows to the document's height so the
+  // whole draft is visible at once (no cramped inner scrollbar). Keyed on
+  // draftBody and editing: fires when the editor mounts and on every keystroke.
+  useLayoutEffect(() => {
+    const el = editorRef.current;
+    if (!editing || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draftBody, editing]);
 
   const [tab, setTab] = useState("comments");
   // Source↔generated compare (ISI-8056/B2): off by default so the single-pane
@@ -962,12 +980,13 @@ export function ContentDetailPage() {
                 // from bodyMd — no annotation gestures while editing; comment and
                 // finding anchors re-attach to the saved body via S2's remap.
                 <Textarea
+                  ref={editorRef}
                   autoFocus
                   value={draftBody}
                   onChange={(e) => setDraftBody(e.target.value)}
                   disabled={saveBusy}
                   spellCheck={false}
-                  className="min-h-[24rem] w-full resize-y font-mono text-sm leading-relaxed"
+                  className="min-h-[24rem] w-full resize-none overflow-hidden font-mono text-sm leading-relaxed"
                   aria-label="Draft markdown"
                 />
               ) : (

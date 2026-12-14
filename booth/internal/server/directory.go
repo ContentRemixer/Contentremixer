@@ -23,6 +23,10 @@ type mentionEntry struct {
 	Name    string `json:"name"`
 	Role    string `json:"role,omitempty"`
 	IsAgent bool   `json:"isAgent"`
+	// Produces (ISI-8287) is what an agent persona emits ("text"/"media"); the
+	// composer disables media personas since a comment assignment can only be
+	// fulfilled with prose. Empty for people.
+	Produces string `json:"produces,omitempty"`
 }
 
 // mentionDirectoryResponse is the GET /v1/mention-directory body: the two
@@ -44,7 +48,7 @@ func (s *Server) mentionDirectory(w http.ResponseWriter, r *http.Request) {
 		People: []mentionEntry{},
 	}
 	for _, a := range agents {
-		out.Agents = append(out.Agents, mentionEntry{ID: a.Ref, Name: a.Label, Role: "Agent", IsAgent: true})
+		out.Agents = append(out.Agents, mentionEntry{ID: a.Ref, Name: a.Label, Role: "Agent", IsAgent: true, Produces: string(a.Produces)})
 	}
 
 	// The agent half is static and independent of the user store, so a people

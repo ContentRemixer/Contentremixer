@@ -798,8 +798,11 @@ export function ContentDetailPage() {
   // table but belong to a comment thread, not the Art rail. Split them: the Art
   // tab shows only design/thread requests (no commentId); comment-linked ones
   // drive their thread's §5 lifecycle chip (ISI-8264 WS4).
-  const artRequests = useMemo(() => illustrations.filter((r) => !r.commentId), [illustrations]);
-  const agentByComment = useMemo(() => agentRequestsByComment(illustrations), [illustrations]);
+  // Plain consts (not useMemo): this is below the loading/!content early
+  // returns, where a hook would violate the Rules of Hooks (the first render
+  // bails before here). The lists are tiny, so recomputing per render is free.
+  const artRequests = illustrations.filter((r) => !r.commentId);
+  const agentByComment = agentRequestsByComment(illustrations);
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
   // Edit gate (ISI-8181 S3, plan decision Q2): the body is editable while a

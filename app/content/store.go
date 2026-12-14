@@ -348,9 +348,14 @@ func (s *Store) InsertComment(ctx context.Context, c Comment) error {
 		parent = c.ParentID
 	}
 	kind, ref, label := assigneeCols(c.Assignee)
+	// ON CONFLICT (id) DO NOTHING makes the insert idempotent by id, mirroring
+	// InsertMessage: an agent deliverable posted as a reply with a deterministic id
+	// (ISI-8262) is never double-posted if a partially-applied delivery retries.
+	// Human comments use random ids and never collide.
 	_, err := s.pool.Exec(ctx, `
 INSERT INTO booth.comments (id, content_id, author_subject, body, anchor_start, anchor_end, anchor_quote, mentions, parent_comment_id, assignee_kind, assignee_ref, assignee_label, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())`,
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+ON CONFLICT (id) DO NOTHING`,
 		c.ID, c.ContentID, c.AuthorSubject, c.Body, c.Anchor.Start, c.Anchor.End, c.Anchor.Quote, mentions, parent, kind, ref, label)
 	if err != nil {
 		return fmt.Errorf("content: insert comment: %w", err)
@@ -633,10 +638,15 @@ func (s *Store) InsertIllustrationRequest(ctx context.Context, r IllustrationReq
 	if r.Kind == "" {
 		r.Kind = KindDesign
 	}
+	// ON CONFLICT (id) DO NOTHING makes the insert idempotent by id: the comment-
+	// assignment path (ISI-8262) keys the request id on the comment, so
+	// re-asserting the same agent assignment never spawns a duplicate request.
+	// Illustration/mention creates use random ids and never collide.
 	if _, err := s.pool.Exec(ctx, `
-INSERT INTO booth.illustration_requests (id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())`,
-		r.ID, r.ContentID, r.OwnerSubject, r.AssignedAgent, string(r.Kind), string(r.Status), r.Brief, anchor, nullStr(r.ThreadID)); err != nil {
+INSERT INTO booth.illustration_requests (id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, comment_id, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now())
+ON CONFLICT (id) DO NOTHING`,
+		r.ID, r.ContentID, r.OwnerSubject, r.AssignedAgent, string(r.Kind), string(r.Status), r.Brief, anchor, nullStr(r.ThreadID), nullStr(r.CommentID)); err != nil {
 		return fmt.Errorf("content: insert agent request: %w", err)
 	}
 	return nil
@@ -645,13 +655,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())`,
 // GetIllustrationRequest returns one row by id, or ErrNotFound.
 func (s *Store) GetIllustrationRequest(ctx context.Context, id string) (IllustrationRequest, error) {
 	return s.scanRequest(s.pool.QueryRow(ctx, `
-SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
+SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, comment_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
   FROM booth.illustration_requests WHERE id = $1`, id))
 }
 
 // ListIllustrationRequests returns rows matching the filter, newest-first.
 func (s *Store) ListIllustrationRequests(ctx context.Context, f RequestFilter) ([]IllustrationRequest, error) {
-	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
+	q := `SELECT id, content_id, owner_subject, assigned_agent, kind, status, brief, anchor, thread_id, comment_id, retry_count, last_error, asset_url, asset_mime, asset_width, asset_height, revision_notes, created_at, updated_at
   FROM booth.illustration_requests`
 	var conds []string
 	var args []any
@@ -700,8 +710,8 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	var r IllustrationRequest
 	var kind, status string
 	var anchor, revisionNotes []byte
-	var threadID, lastError *string
-	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &r.RetryCount, &lastError, &r.AssetURL, &r.AssetMime, &r.AssetWidth, &r.AssetHeight, &revisionNotes, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	var threadID, commentID, lastError *string
+	if err := row.Scan(&r.ID, &r.ContentID, &r.OwnerSubject, &r.AssignedAgent, &kind, &status, &r.Brief, &anchor, &threadID, &commentID, &r.RetryCount, &lastError, &r.AssetURL, &r.AssetMime, &r.AssetWidth, &r.AssetHeight, &revisionNotes, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IllustrationRequest{}, ErrNotFound
 		}
@@ -711,6 +721,9 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	r.Status = IllustrationStatus(status)
 	if threadID != nil {
 		r.ThreadID = *threadID
+	}
+	if commentID != nil {
+		r.CommentID = *commentID
 	}
 	if lastError != nil {
 		r.LastError = *lastError
@@ -852,6 +865,33 @@ UPDATE booth.illustration_requests
  WHERE id = $1 AND status = 'delivered'`, id, b)
 	if err != nil {
 		return false, fmt.Errorf("content: request changes: %w", err)
+	}
+	return ct.RowsAffected() == 1, nil
+}
+
+// RequeueByComment is the comment-reopen re-run (ISI-8262 WS2): when a human
+// reopens an agent-resolved comment, the request linked to that comment is sent
+// back for a fresh run. It is RequestChanges keyed on comment_id instead of the
+// request id — ONE status-guarded statement that appends the reopen note to the
+// request's revision history AND moves it delivered → requested, so the
+// fulfillment consumer re-claims and re-runs the agent with the reopen feedback
+// folded in (ISI-8232), with no new operator code. It reports whether THIS call
+// fired the transition. A comment with no linked request, or a request not in
+// `delivered` (never delivered, already re-requested, cancelled), matches 0 rows
+// (fired=false) and is left untouched — so calling it on every reopen is safe.
+func (s *Store) RequeueByComment(ctx context.Context, commentID string, note RevisionNote) (bool, error) {
+	b, err := json.Marshal([]RevisionNote{note})
+	if err != nil {
+		return false, fmt.Errorf("content: marshal revision note: %w", err)
+	}
+	ct, err := s.pool.Exec(ctx, `
+UPDATE booth.illustration_requests
+   SET revision_notes = COALESCE(revision_notes, '[]'::jsonb) || $2::jsonb,
+       status         = 'requested',
+       updated_at     = now()
+ WHERE comment_id = $1 AND status = 'delivered'`, commentID, b)
+	if err != nil {
+		return false, fmt.Errorf("content: requeue by comment: %w", err)
 	}
 	return ct.RowsAffected() == 1, nil
 }

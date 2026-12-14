@@ -474,6 +474,14 @@ type AgentRequest struct {
 	Brief         string             `json:"brief"`
 	Anchor        *Anchor            `json:"anchor,omitempty"`
 	ThreadID      string             `json:"threadId,omitempty"`
+	// CommentID, when set, links the request to the COMMENT thread it was
+	// dispatched from (ISI-8262 WS2): assigning an agent to a comment spawns a
+	// request carrying this link, and on delivery the agent's reply posts back as
+	// a child comment of CommentID and the comment is auto-resolved. Mutually
+	// exclusive with ThreadID in practice — the comment-assignment path sets
+	// CommentID, the review-thread/illustration path sets ThreadID. Empty for
+	// every pre-ISI-8262 request (back-compat).
+	CommentID string `json:"commentId,omitempty"`
 	// RetryCount / LastError are the fulfillment consumer's retry bookkeeping
 	// (ISI-8133 S1): each failed fulfillment increments RetryCount and records
 	// LastError, until a caller-supplied cap moves the row to IllustrationFailed.

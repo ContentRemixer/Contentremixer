@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
@@ -106,6 +107,49 @@ func TestContentFulfiller_UnanchoredMention(t *testing.T) {
 	}
 }
 
+// TestContentFulfiller_EnrichedContext proves ISI-8263 (WS3): an order carrying
+// the current body, the original snapshot, and the conversation threads them to
+// the writer — the current body becomes Sample.Body (the material), and the
+// Notes compose the Brief, the anchored span, the original document, and the
+// transcript. This is the WS3 acceptance at the fulfiller seam.
+func TestContentFulfiller_EnrichedContext(t *testing.T) {
+	w := &fakeWriter{mix: pipeline.Mix{Markdown: "# Done"}}
+	f := ContentFulfiller{Writer: w}
+
+	order := FulfillmentOrder{
+		ContentID:    "content-42",
+		Kind:         appcontent.KindGeneric,
+		Brief:        "Tighten the intro.",
+		Anchor:       &appcontent.Anchor{Quote: "the opening paragraph"},
+		CurrentBody:  "# Live draft\n\nThe current body.",
+		OriginalBody: "# Original\n\nThe first body.",
+		Conversation: []ConversationTurn{
+			{Author: "devrel@x", Body: "please tighten this"},
+			{Author: "Content Writer", Body: "first attempt"},
+		},
+	}
+	if _, err := f.Fulfill(context.Background(), order); err != nil {
+		t.Fatalf("Fulfill: unexpected error: %v", err)
+	}
+	// The current body is the material.
+	if w.gotSample.Body != order.CurrentBody {
+		t.Fatalf("current body did not thread to Sample.Body:\n got  %q\n want %q", w.gotSample.Body, order.CurrentBody)
+	}
+	// The Notes carry every enrichment the agent needs.
+	notes := w.gotRC.Notes
+	for _, want := range []string{
+		order.Brief,
+		order.Anchor.Quote,
+		"The first body.",               // original document
+		"devrel@x: please tighten this", // conversation, authored + ordered
+		"Content Writer: first attempt",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("Notes missing %q\n--- notes ---\n%s", want, notes)
+		}
+	}
+}
+
 // TestContentFulfiller_WriterErrorPropagates proves AC4: a writer/gateway error
 // is returned verbatim (same error value, not wrapped) so S3 can requeue.
 func TestContentFulfiller_WriterErrorPropagates(t *testing.T) {
@@ -168,7 +212,7 @@ func TestFulfillmentOrder_DistinctFromWorkOrder(t *testing.T) {
 		}
 	}
 	// And it carries the review-request fields it is supposed to.
-	for _, want := range []string{"RequestID", "ContentID", "ThreadID", "Kind", "AssignedAgent", "Brief", "Anchor", "RevisionNotes"} {
+	for _, want := range []string{"RequestID", "ContentID", "ThreadID", "Kind", "AssignedAgent", "Brief", "Anchor", "RevisionNotes", "CurrentBody", "OriginalBody", "Conversation"} {
 		if _, ok := ty.FieldByName(want); !ok {
 			t.Fatalf("FulfillmentOrder missing expected field %q", want)
 		}

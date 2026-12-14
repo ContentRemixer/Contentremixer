@@ -3,6 +3,7 @@ package fulfill
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -32,17 +33,52 @@ type fakeStore struct {
 	// so a test can assert the automated path lands the asset on the request row.
 	attachments map[string]appcontent.Attachment
 	assetRefs   map[string]appcontent.AssetRef
+	// contents / revisions / commentsByContent back the WS3 enrichment reads
+	// (ISI-8263): the live draft body, its rev-0 snapshot, and a document's flat
+	// comment list the consumer projects the assigned thread out of.
+	contents          map[string]appcontent.Content
+	revisions         map[string]appcontent.Revision // key: contentID#revNo
+	commentsByContent map[string][]appcontent.Comment
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		rows:         map[string]*appcontent.IllustrationRequest{},
-		threads:      map[string]appcontent.ReviewThread{},
-		getThreadErr: map[string]error{},
-		attachments:  map[string]appcontent.Attachment{},
-		assetRefs:    map[string]appcontent.AssetRef{},
-		resolved:     map[string]bool{},
+		rows:              map[string]*appcontent.IllustrationRequest{},
+		threads:           map[string]appcontent.ReviewThread{},
+		getThreadErr:      map[string]error{},
+		attachments:       map[string]appcontent.Attachment{},
+		assetRefs:         map[string]appcontent.AssetRef{},
+		resolved:          map[string]bool{},
+		contents:          map[string]appcontent.Content{},
+		revisions:         map[string]appcontent.Revision{},
+		commentsByContent: map[string][]appcontent.Comment{},
 	}
+}
+
+func (s *fakeStore) GetContent(_ context.Context, id string) (appcontent.Content, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.contents[id]
+	if !ok {
+		return appcontent.Content{}, appcontent.ErrNotFound
+	}
+	return c, nil
+}
+
+func (s *fakeStore) GetRevision(_ context.Context, contentID string, revisionNo int) (appcontent.Revision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.revisions[fmt.Sprintf("%s#%d", contentID, revisionNo)]
+	if !ok {
+		return appcontent.Revision{}, appcontent.ErrNotFound
+	}
+	return r, nil
+}
+
+func (s *fakeStore) ListComments(_ context.Context, contentID string) ([]appcontent.Comment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commentsByContent[contentID], nil
 }
 
 func (s *fakeStore) put(r appcontent.IllustrationRequest) {
@@ -181,12 +217,16 @@ type fakeFulfiller struct {
 	deliverable dispatch.Deliverable
 	errs        []error
 	calls       int
+	// gotOrder captures the last order the consumer built, so a test can assert
+	// the WS3 enrichment (current body + original snapshot + conversation).
+	gotOrder dispatch.FulfillmentOrder
 }
 
-func (f *fakeFulfiller) Fulfill(_ context.Context, _ dispatch.FulfillmentOrder) (dispatch.Deliverable, error) {
+func (f *fakeFulfiller) Fulfill(_ context.Context, order dispatch.FulfillmentOrder) (dispatch.Deliverable, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.gotOrder = order
 	if len(f.errs) > 0 {
 		err := f.errs[0]
 		f.errs = f.errs[1:]
@@ -265,6 +305,76 @@ func TestPollOnce_CommentDispatch(t *testing.T) {
 	}
 	if !s.resolved["c1"] {
 		t.Fatalf("comment c1 was not auto-resolved")
+	}
+}
+
+// TestPollOnce_EnrichedContext proves ISI-8263 (WS3): for an agent-assigned
+// comment request the consumer loads the enriched context and threads it into
+// the order — the live draft body (current document), the rev-0 snapshot
+// (original document), and the assigned comment thread's conversation (root +
+// replies, oldest-first). It is the WS3 acceptance assertion.
+func TestPollOnce_EnrichedContext(t *testing.T) {
+	s := newFakeStore()
+	s.contents["content-42"] = appcontent.Content{ID: "content-42", BodyMD: "# Live draft\n\nThe current body."}
+	s.revisions["content-42#0"] = appcontent.Revision{ContentID: "content-42", RevisionNo: 0, BodyMD: "# Original\n\nThe very first body."}
+	// A flat comment list: the assigned root c1 with two replies, plus an
+	// UNRELATED comment c9 that must NOT leak into the conversation.
+	s.commentsByContent["content-42"] = []appcontent.Comment{
+		{ID: "c1", ContentID: "content-42", AuthorSubject: "devrel@x", Body: "please tighten this"},
+		{ID: "c9", ContentID: "content-42", AuthorSubject: "other@x", Body: "unrelated thread"},
+		{ID: "r1", ContentID: "content-42", ParentID: "c1", AuthorSubject: "Content Writer", Body: "first attempt"},
+		{ID: "r2", ContentID: "content-42", ParentID: "c1", AuthorSubject: "devrel@x", Body: "still too long"},
+	}
+	s.put(appcontent.IllustrationRequest{
+		ID: "comreq-c1", ContentID: "content-42", CommentID: "c1",
+		Kind: appcontent.KindGeneric, AssignedAgent: "Content Writer",
+		Brief: "please tighten this", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "Tightened."}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	got := f.gotOrder
+	if got.CurrentBody != "# Live draft\n\nThe current body." {
+		t.Errorf("order did not carry current body, got %q", got.CurrentBody)
+	}
+	if got.OriginalBody != "# Original\n\nThe very first body." {
+		t.Errorf("order did not carry original (rev-0) body, got %q", got.OriginalBody)
+	}
+	wantConv := []dispatch.ConversationTurn{
+		{Author: "devrel@x", Body: "please tighten this"},
+		{Author: "Content Writer", Body: "first attempt"},
+		{Author: "devrel@x", Body: "still too long"},
+	}
+	if len(got.Conversation) != len(wantConv) {
+		t.Fatalf("conversation length = %d, want %d: %+v", len(got.Conversation), len(wantConv), got.Conversation)
+	}
+	for i, turn := range wantConv {
+		if got.Conversation[i] != turn {
+			t.Errorf("conversation[%d] = %+v, want %+v", i, got.Conversation[i], turn)
+		}
+	}
+}
+
+// TestPollOnce_EnrichedContext_FailOpen proves WS3 enrichment is fail-OPEN: with
+// no stored content/revision/comments the loads all come back empty/not-found,
+// yet the request still fulfills and delivers — enrichment never blocks.
+func TestPollOnce_EnrichedContext_FailOpen(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "comreq-c2", ContentID: "missing", CommentID: "c2",
+		Kind: appcontent.KindGeneric, AssignedAgent: "Content Writer",
+		Brief: "do the thing", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "done"}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	if got := s.status("comreq-c2"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered despite empty context", got)
+	}
+	if o := f.gotOrder; o.CurrentBody != "" || o.OriginalBody != "" || len(o.Conversation) != 0 {
+		t.Errorf("expected empty context on fail-open, got %+v", o)
 	}
 }
 

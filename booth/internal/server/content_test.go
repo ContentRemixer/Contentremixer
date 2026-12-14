@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ type memRepo struct {
 	comments    map[string]appcontent.Comment
 	threads     map[string]appcontent.ReviewThread
 	messages    map[string][]appcontent.ReviewMessage
+	verdicts    map[string][]appcontent.ReviewVerdict // ISI-8280
 	requests    map[string]appcontent.IllustrationRequest
 	revisions   map[string][]appcontent.Revision // ISI-8179 S1
 	runs        []appcontent.RunRecord
@@ -46,6 +48,7 @@ func newMemRepo() *memRepo {
 		comments:    map[string]appcontent.Comment{},
 		threads:     map[string]appcontent.ReviewThread{},
 		messages:    map[string][]appcontent.ReviewMessage{},
+		verdicts:    map[string][]appcontent.ReviewVerdict{},
 		requests:    map[string]appcontent.IllustrationRequest{},
 		revisions:   map[string][]appcontent.Revision{},
 		attachments: map[string]appcontent.Attachment{},
@@ -255,6 +258,32 @@ func (f *memRepo) SetThreadStatus(_ context.Context, id string, status appconten
 	t.Status = status
 	f.threads[id] = t
 	return nil
+}
+
+func (f *memRepo) InsertReviewVerdict(_ context.Context, v appcontent.ReviewVerdict) error {
+	if v.CreatedAt.IsZero() { // mirror the SQL now() default
+		v.CreatedAt = time.Now()
+	}
+	f.verdicts[v.ContentID] = append(f.verdicts[v.ContentID], v)
+	return nil
+}
+
+func (f *memRepo) ListReviewVerdicts(_ context.Context, contentID string) ([]appcontent.ReviewVerdict, error) {
+	if f.fail {
+		return nil, errBoom
+	}
+	latest := map[string]appcontent.ReviewVerdict{}
+	for _, v := range f.verdicts[contentID] {
+		if cur, ok := latest[v.ReviewerSubject]; !ok || v.CreatedAt.After(cur.CreatedAt) {
+			latest[v.ReviewerSubject] = v
+		}
+	}
+	out := make([]appcontent.ReviewVerdict, 0, len(latest))
+	for _, v := range latest {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (f *memRepo) InsertIllustrationRequest(_ context.Context, r appcontent.IllustrationRequest) error {

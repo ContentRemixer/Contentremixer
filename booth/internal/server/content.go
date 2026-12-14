@@ -40,6 +40,9 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	mux.Handle("GET /v1/content/{id}/reviews", s.protect(s.listReviews))
 	mux.Handle("POST /v1/content/{id}/reviews", s.protect(s.createReview))
 	mux.Handle("POST /v1/content/{id}/reviews/{threadId}/resolve", s.protect(s.resolveReview))
+	// ISI-8280: per-reviewer persisted ship/no-ship verdicts (spec §9 item 4).
+	mux.Handle("GET /v1/content/{id}/verdicts", s.protect(s.listVerdicts))
+	mux.Handle("POST /v1/content/{id}/verdicts", s.protect(s.submitVerdict))
 	// Agent-request work queue (ISI-7820). The /v1/agent-requests names are the
 	// generalized surface; the /v1/illustration-requests names are kept as
 	// back-compat aliases to the same handlers so the existing illustration
@@ -390,6 +393,42 @@ func (s *Server) resolveReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// listVerdicts returns the latest verdict per reviewer for a document (ISI-8280).
+func (s *Server) listVerdicts(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	out, err := s.content.ListReviewVerdicts(r.Context(), sess, r.PathValue("id"))
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// submitVerdict persists the session reviewer's verdict on a document (ISI-8280)
+// and returns the refreshed latest-per-reviewer set.
+func (s *Server) submitVerdict(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	var req content.SubmitReviewVerdictRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	out, err := s.content.SubmitReviewVerdict(r.Context(), sess, r.PathValue("id"), req)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Server) listIllustrationRequests(w http.ResponseWriter, r *http.Request) {

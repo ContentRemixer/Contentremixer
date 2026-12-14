@@ -18,6 +18,7 @@ import type {
   MentionDirectory,
   Revision,
   ReviewThread,
+  ReviewVerdict,
   UpdateContentRequest,
   UpdateIllustrationRequest,
   WaiveFindingRequest,
@@ -112,6 +113,17 @@ export const contentApi = {
     api.post<ReviewThread>(
       `/v1/content/${encodeURIComponent(id)}/reviews/${encodeURIComponent(threadId)}/resolve`,
     ),
+
+  // Persisted per-reviewer verdicts (ISI-8280). listVerdicts returns the latest
+  // verdict per reviewer, newest-first; submitVerdict records the session
+  // reviewer's verdict and returns the refreshed set.
+  listVerdicts: (id: string) =>
+    api.get<ReviewVerdict[] | null>(`/v1/content/${encodeURIComponent(id)}/verdicts`).then(arr),
+
+  submitVerdict: (id: string, body: { verdict: string; note: string }) =>
+    api
+      .post<ReviewVerdict[] | null>(`/v1/content/${encodeURIComponent(id)}/verdicts`, body)
+      .then(arr),
 
   listIllustrationRequests: (contentId: string) =>
     api

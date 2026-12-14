@@ -58,6 +58,7 @@ const (
 	kindContent      = "Content"
 	kindComment      = "Comment"
 	kindThread       = "ReviewThread"
+	kindVerdict      = "ReviewVerdict"
 	kindIllustration = "IllustrationRequest"
 	kindPipelineRun  = "PipelineRun"
 	kindRevision     = "ContentRevision"
@@ -101,6 +102,12 @@ type Repository interface {
 	ListThreads(ctx context.Context, contentID string) ([]appcontent.ReviewThread, error)
 	InsertMessage(ctx context.Context, m appcontent.ReviewMessage) error
 	SetThreadStatus(ctx context.Context, id string, status appcontent.ThreadStatus) error
+
+	// ISI-8280: per-reviewer persisted verdicts. InsertReviewVerdict appends one
+	// row (history is append-only); ListReviewVerdicts returns the latest verdict
+	// per reviewer, newest-first.
+	InsertReviewVerdict(ctx context.Context, v appcontent.ReviewVerdict) error
+	ListReviewVerdicts(ctx context.Context, contentID string) ([]appcontent.ReviewVerdict, error)
 
 	InsertIllustrationRequest(ctx context.Context, r appcontent.IllustrationRequest) error
 	GetIllustrationRequest(ctx context.Context, id string) (appcontent.IllustrationRequest, error)
@@ -217,6 +224,15 @@ type CreateReviewRequest struct {
 	ThreadID string `json:"threadId"`
 	Subject  string `json:"subject"`
 	Body     string `json:"body"`
+}
+
+// SubmitReviewVerdictRequest is the POST /v1/content/{id}/verdicts payload
+// (ISI-8280). Verdict is one of "approved" | "changes-requested" | "commented";
+// Note is an optional free-text rationale. The reviewer is stamped from the
+// session, never the body.
+type SubmitReviewVerdictRequest struct {
+	Verdict string `json:"verdict"`
+	Note    string `json:"note"`
 }
 
 // CreateIllustrationRequestPayload is the POST /v1/agent-requests (and the
@@ -1040,6 +1056,52 @@ func (s *Store) ResolveReviewThread(ctx context.Context, sess auth.Session, cont
 	}
 	s.audit(ctx, sess, verbUpdate, kindThread, threadID, true)
 	return s.db.GetThread(ctx, threadID)
+}
+
+// --- review verdicts ----------------------------------------------------------
+
+// reviewVerdicts is the closed set of persisted verdict values (ISI-8280). It
+// mirrors the FE ReviewPanel ReviewVerdict union minus the synthetic "pending"
+// roll-up, which is never submitted.
+var reviewVerdicts = map[string]bool{
+	"approved":          true,
+	"changes-requested": true,
+	"commented":         true,
+}
+
+// ListReviewVerdicts returns the latest verdict per reviewer for a document
+// (ISI-8280) to anyone §6.3 admits to the document.
+func (s *Store) ListReviewVerdicts(ctx context.Context, sess auth.Session, contentID string) ([]appcontent.ReviewVerdict, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbList, kindVerdict); err != nil {
+		return nil, err
+	}
+	return s.db.ListReviewVerdicts(ctx, contentID)
+}
+
+// SubmitReviewVerdict persists one reviewer's verdict on a document (ISI-8280 —
+// replaces the ReviewPanel façade). The reviewer is stamped from the session;
+// the caller must be §6.3-authorized for the document. Returns the latest
+// verdict per reviewer so the panel can re-render without a second fetch.
+func (s *Store) SubmitReviewVerdict(ctx context.Context, sess auth.Session, contentID string, req SubmitReviewVerdictRequest) ([]appcontent.ReviewVerdict, error) {
+	if _, err := s.authorizedContent(ctx, sess, contentID, verbCreate, kindVerdict); err != nil {
+		return nil, err
+	}
+	if !reviewVerdicts[req.Verdict] {
+		return nil, fmt.Errorf("%w: unknown verdict %q", ErrBadRequest, req.Verdict)
+	}
+	v := appcontent.ReviewVerdict{
+		ID:              newID(),
+		ContentID:       contentID,
+		ReviewerSubject: sess.Subject,
+		Verdict:         req.Verdict,
+		Note:            req.Note,
+	}
+	if err := s.db.InsertReviewVerdict(ctx, v); err != nil {
+		s.audit(ctx, sess, verbCreate, kindVerdict, v.ID, false)
+		return nil, err
+	}
+	s.audit(ctx, sess, verbCreate, kindVerdict, v.ID, true)
+	return s.db.ListReviewVerdicts(ctx, contentID)
 }
 
 // --- illustration requests ------------------------------------------------------

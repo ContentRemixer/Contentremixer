@@ -34,7 +34,7 @@ import {
   TabsTrigger,
   useToast,
 } from "../../ui";
-import type { BadgeTone, Mentionable, MentionSpan } from "../../ui";
+import type { BadgeTone, Mentionable, MentionSpan, ReviewEntry } from "../../ui";
 import {
   ChevronRightIcon,
   CommentIcon,
@@ -70,6 +70,7 @@ import type {
   IllustrationStatus,
   Revision,
   ReviewThread,
+  ReviewVerdict as ReviewVerdictRecord,
 } from "./types";
 import { timeAgo } from "./time";
 
@@ -109,6 +110,7 @@ export function ContentDetailPage() {
   const [content, setContent] = useState<Content | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
   const [reviews, setReviews] = useState<ReviewThread[]>([]);
+  const [verdicts, setVerdicts] = useState<ReviewVerdictRecord[]>([]);
   const [illustrations, setIllustrations] = useState<IllustrationRequest[]>([]);
   // Revision history (ISI-8182 S4): metadata-only list, newest-first. Bodies
   // and diffs are fetched lazily by the History rail when a revision is opened.
@@ -192,16 +194,18 @@ export function ContentDetailPage() {
       setTargetPath(doc.targetPath ?? "");
       // Collaboration data is best-effort; a failure here shouldn't blank the
       // reader. Each list defaults to [] on error.
-      const [cs, rs, ir, rv] = await Promise.all([
+      const [cs, rs, ir, rv, vd] = await Promise.all([
         contentApi.listComments(id).catch(() => [] as Comment[]),
         contentApi.listReviews(id).catch(() => [] as ReviewThread[]),
         contentApi.listIllustrationRequests(id).catch(() => [] as IllustrationRequest[]),
         contentApi.listRevisions(id).catch(() => [] as Revision[]),
+        contentApi.listVerdicts(id).catch(() => [] as ReviewVerdictRecord[]),
       ]);
       setComments(cs);
       setReviews(rs);
       setIllustrations(ir);
       setRevisions(rv);
+      setVerdicts(vd);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setLoadError("not-found");
@@ -518,6 +522,19 @@ export function ContentDetailPage() {
       toast({ tone: "warning", title: "Could not start thread", description: errMsg(err) });
     } finally {
       setReviewCreating(false);
+    }
+  }
+
+  // ISI-8280: persist the reviewer's verdict (no longer a façade). The POST
+  // returns the refreshed latest-per-reviewer set, so the panel re-renders
+  // without a second fetch. A failure is surfaced but does not block the doc-
+  // status side-effect below.
+  async function submitVerdict(verdict: string, note: string) {
+    try {
+      const next = await contentApi.submitVerdict(id, { verdict, note });
+      setVerdicts(next);
+    } catch (err) {
+      toast({ tone: "warning", title: "Could not record verdict", description: errMsg(err) });
     }
   }
 
@@ -1181,11 +1198,19 @@ export function ContentDetailPage() {
               />
               {/* M5 document-level peer review: Approve / Request changes drive
                   the document status (the existing publish gate); a free-text
-                  note opens a review thread so nothing is dropped. ponytail:
-                  no per-reviewer verdict store yet — the roll-up reflects doc
-                  status only; a dedicated verdict table is a follow-up. */}
+                  note opens a review thread so nothing is dropped. ISI-8280:
+                  each submission ALSO persists a per-reviewer verdict record
+                  (booth.review_verdicts), surfaced here — no longer a façade. */}
               <ReviewPanel
-                reviews={[]}
+                reviews={verdicts.map(
+                  (v): ReviewEntry => ({
+                    id: v.id,
+                    reviewer: { name: v.reviewer },
+                    verdict: v.verdict,
+                    note: v.note || undefined,
+                    timeLabel: timeAgo(v.createdAt),
+                  }),
+                )}
                 mentionables={mentionables}
                 summary={
                   content.status === "approved" || content.status === "published"
@@ -1194,6 +1219,7 @@ export function ContentDetailPage() {
                 }
                 busy={statusBusy || reviewCreating}
                 onSubmitReview={(verdict, note) => {
+                  void submitVerdict(verdict, note);
                   if (verdict === "approved") void changeStatus("approved");
                   else if (verdict === "changes-requested") void changeStatus("in_review");
                   else if (note.trim()) void createReview("Review note", note.trim());

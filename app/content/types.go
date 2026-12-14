@@ -486,6 +486,21 @@ type ReviewMessage struct {
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
+// ReviewVerdict is one reviewer's persisted ship/no-ship decision on a document
+// (ISI-8280, spec §9 item 4 — replaces the ReviewPanel façade that only flipped
+// the document status and persisted nothing). Rows are append-only so the full
+// verdict history is retained; ListReviewVerdicts surfaces the latest verdict
+// per reviewer for the panel. Verdict is one of "approved" | "changes-requested"
+// | "commented".
+type ReviewVerdict struct {
+	ID              string    `json:"id"`
+	ContentID       string    `json:"contentId"`
+	ReviewerSubject string    `json:"reviewer"`
+	Verdict         string    `json:"verdict"`
+	Note            string    `json:"note"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
 // AgentRequest is one anchored, tracked work request routed to an agent's
 // work-queue (ISI-7820; the generalization of the original illustration
 // request, plan §3.2 B3 + §6 P3). Kind types the discipline (design/content/

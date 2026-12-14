@@ -630,7 +630,34 @@ images:
     # squash 7a80811; BE-only booth/internal/content + app/content). Tag
     # sha-7a808111b671 verified in GHCR before this pin; manual rollout to ns
     # contentremixer applied (no GitOps). Operator pin unchanged.
-    newTag: sha-7a808111b671
+    #
+    # ISI-8265 (2026-12-14, ISI-8257 WS5 deploy comments/reviews rework): bumped
+    # 7a808111b671 -> f689b322d7ad (main HEAD, PR #226 merge) in LOCKSTEP with the
+    # operator below. Ships the whole ISI-8257 epic that landed on main: WS1
+    # ISI-8261 (comment threaded replies + assignment, PR #220), WS2 ISI-8262
+    # (dispatch agent from comment assignment + auto-resolve, PR #225), WS3
+    # ISI-8263 (enrich agent fulfillment context, PR #227), WS4 ISI-8264 (FE reply
+    # composer, AssignAgent header, agent-lifecycle chips, PRs #224/#226). booth
+    # carries WS1/WS2 booth-side AssignComment + ResolveComment re-queue and the
+    # WS4 FE dist rebuild. NO new CRD/webhook (comments live in booth DB; the
+    # AgentRequest reuses booth.illustration_requests), so the lockstep with the
+    # operator is for the shared content DB schema (parent_comment_id/assignee_*
+    # on comments, comment_id FK on illustration_requests) applied at startup, not
+    # a webhook contract. booth-image-publish.yml ran on the #226 main push
+    # (touches booth/**) success; tag sha-f689b322d7ad verified present in GHCR
+    # (multi-arch OCI index linux/amd64+arm64, manifest HTTP 200) before this pin.
+    # Live rollout verified: booth pod 1/1, "booth listening" clean; migrations
+    # applied (new comment columns + illustration_requests.comment_id + index
+    # confirmed via pgvector-0 psql). Applied with `kubectl set image` (ISI-8171
+    # etcd-overload caution), NOT a broad apply -k.
+    #
+    # KNOWN GAP (not a deploy defect): the WS2 comment->agent->reply->resolve E2E
+    # does NOT complete live — the ContentFulfiller is wired to the recycle
+    # writer.Writer, which fails closed on empty OutputFormat, but fulfillRunContext
+    # never sets it. Tracked for engineering as a blocker on ISI-8265. The booth
+    # FE/BE (replies, assignment, lifecycle chips) and migrations are unaffected
+    # and strictly newer than 7a808111b671, so this pin stands.
+    newTag: sha-f689b322d7ad
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -757,7 +784,38 @@ images:
     # on sha-967585605cd7, 1/1, 0 restarts, leader lease acquired + controllers
     # started clean. Applied operator-only (`kubectl set image`), NOT a broad
     # apply -k (ISI-8171 etcd-overload caution).
-    newTag: sha-967585605cd7
+    #
+    # ISI-8265 (2026-12-14, ISI-8257 WS5 deploy): bumped 967585605cd7 ->
+    # 672c1116b70b (main HEAD for app/ = PR #227 merge, the last main push that
+    # touched app/**; #226 after it is FE-only) in LOCKSTEP with booth above.
+    # Carries the operator-side of the ISI-8257 epic: WS2 ISI-8262 consumer
+    # deliver() posts the agent reply as a child comment + auto-resolves the
+    # comment (fail-closed before MarkDelivered) and RequeueByComment on reopen;
+    # WS3 ISI-8263 loadFulfillmentContext enriches the FulfillmentOrder with the
+    # current draft body, the rev-0 original, and the comment conversation (fail-
+    # open). app/content schema.go adds comment_id (FK booth.comments, ON DELETE
+    # SET NULL) + its index to illustration_requests, applied at operator startup.
+    # NO new CRD/webhook/CRD-schema in the app/ delta (confirmed: git diff
+    # 967585605cd7..672c1116b70b touched only app/content + app/internal/dispatch
+    # + app/internal/fulfill + go.mod/sum), so the booth-lockstep rule's webhook
+    # footgun does NOT apply; the lockstep is for the shared content DB schema.
+    # image-publish.yml ran on the #227 main push (touches app/**) success; tag
+    # sha-672c1116b70b verified present in GHCR (multi-arch OCI index amd64+arm64,
+    # manifest HTTP 200) before this pin. Live rollout verified: operator pod
+    # 1/1, lease acquired (contentremixer-operator.lock), controllers +
+    # fulfillment consumer started clean. Applied `kubectl set image` (ISI-8171
+    # etcd-overload caution), NOT a broad apply -k.
+    #
+    # KNOWN GAP (blocks the WS5 E2E acceptance, not this pin): the prose
+    # fulfillment path (ContentFulfiller{Writer: runWriter}) fails closed with
+    # "writer: empty outputFormat in run context" for every content/review/generic
+    # request, because fulfillRunContext never sets rc.OutputFormat while the
+    # recycle writer.Writer requires it. So the comment->agent->reply->resolve
+    # flow cannot deliver live. Pre-existing latent defect surfaced by the WS5
+    # smoke; WS2 unit tests passed on a fake Fulfiller. Tracked as an engineering
+    # blocker on ISI-8265 (owner: Architect). This operator build is still the
+    # correct main-HEAD app image, so the pin stands.
+    newTag: sha-672c1116b70b
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

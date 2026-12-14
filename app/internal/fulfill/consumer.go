@@ -22,6 +22,7 @@ package fulfill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -62,6 +63,17 @@ type Store interface {
 	MarkDelivered(ctx context.Context, id string) (bool, error)
 	// GetThread loads one thread (for the tenancy re-assertion before posting).
 	GetThread(ctx context.Context, id string) (appcontent.ReviewThread, error)
+	// GetContent loads the live draft (its body_md is the "current document"
+	// enrichment context, ISI-8263 / WS3).
+	GetContent(ctx context.Context, id string) (appcontent.Content, error)
+	// GetRevision loads one captured snapshot by document + revision_no; rev 0 is
+	// the baseline ("original document" context, ISI-8263 / WS3). Returns
+	// appcontent.ErrNotFound when the draft has no such revision.
+	GetRevision(ctx context.Context, contentID string, revisionNo int) (appcontent.Revision, error)
+	// ListComments lists one document's comments oldest-first; the consumer
+	// filters them to the assigned comment thread (root + replies) for the
+	// conversation context (ISI-8263 / WS3).
+	ListComments(ctx context.Context, contentID string) ([]appcontent.Comment, error)
 	// InsertMessage appends the deliverable into the request's thread. It is
 	// idempotent by message id (ON CONFLICT DO NOTHING), which the loop relies on
 	// for a crash-safe post-then-mark delivery.
@@ -264,6 +276,13 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	c.Log.Info("fulfillment: claimed request",
 		"requestID", req.ID, "kind", req.Kind, "assignedAgent", req.AssignedAgent, "threadID", req.ThreadID)
 
+	// ISI-8263 (WS3): load the enriched context — the live document, its original
+	// (first-revision) snapshot, and the assigned comment thread's conversation —
+	// so the agent runs with real context, not just the Brief + anchor quote. This
+	// is FAIL-OPEN (a load error leaves a piece empty and is logged), unlike the
+	// fail-closed delivery gate: missing context must never block a fulfillment.
+	currentBody, originalBody, conversation := c.loadFulfillmentContext(ctx, req)
+
 	order := dispatch.FulfillmentOrder{
 		RequestID:     req.ID,
 		ContentID:     req.ContentID,
@@ -277,6 +296,10 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		// Empty on the first fulfillment; populated once the owner has requested
 		// changes at least once.
 		RevisionNotes: req.RevisionNotes,
+		// ISI-8263 (WS3): the document + original + conversation context.
+		CurrentBody:  currentBody,
+		OriginalBody: originalBody,
+		Conversation: conversation,
 	}
 	deliverable, err := fulfiller.Fulfill(ctx, order)
 	if err != nil {
@@ -290,6 +313,60 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	// S5: a delivered row closes its claim→deliver latency with the delivered
 	// outcome.
 	c.metrics().RecordOutcome(ctx, req.Kind, OutcomeDelivered, c.now().Sub(claimedAt).Seconds())
+}
+
+// loadFulfillmentContext loads the WS3 (ISI-8263) enrichment the order carries
+// into the agent's prompt: the live draft body (the "document"), the first
+// captured revision (the "original document"), and — for a comment-dispatched
+// request (ISI-8262) — the assigned comment thread's conversation. It is
+// FAIL-OPEN: a load failure for any piece is logged and that piece is left
+// empty, so enrichment degrades gracefully and never blocks the fulfillment the
+// Brief + anchor can still drive. A revision ErrNotFound is normal (a draft with
+// no baseline) and logged at a lower key, not as an error.
+func (c *Consumer) loadFulfillmentContext(ctx context.Context, req appcontent.IllustrationRequest) (currentBody, originalBody string, conversation []dispatch.ConversationTurn) {
+	if cnt, err := c.Store.GetContent(ctx, req.ContentID); err != nil {
+		c.Log.Error(err, "fulfillment: load current draft body for context failed (continuing)",
+			"requestID", req.ID, "contentID", req.ContentID)
+	} else {
+		currentBody = cnt.BodyMD
+	}
+
+	// Revision 0 is the baseline snapshot (ISI-8179). A draft that predates
+	// revision capture, or was never edited, has none — a normal, non-error case.
+	if rev, err := c.Store.GetRevision(ctx, req.ContentID, 0); err != nil {
+		if !errors.Is(err, appcontent.ErrNotFound) {
+			c.Log.Error(err, "fulfillment: load original revision for context failed (continuing)",
+				"requestID", req.ID, "contentID", req.ContentID)
+		}
+	} else {
+		originalBody = rev.BodyMD
+	}
+
+	// The conversation is the assigned COMMENT thread (ISI-8262 dispatch): the
+	// root comment and all its replies. A review-thread or bare request carries no
+	// CommentID and gets no conversation (the anchor + brief drive it, as before).
+	if req.CommentID != "" {
+		if comments, err := c.Store.ListComments(ctx, req.ContentID); err != nil {
+			c.Log.Error(err, "fulfillment: load comment conversation for context failed (continuing)",
+				"requestID", req.ID, "contentID", req.ContentID, "commentID", req.CommentID)
+		} else {
+			conversation = conversationForComment(req.CommentID, comments)
+		}
+	}
+	return currentBody, originalBody, conversation
+}
+
+// conversationForComment projects the one assigned thread out of a document's
+// flat comment list: the root comment and every reply to it (parent == root),
+// preserving the store's oldest-first order (root sorts first by created_at).
+func conversationForComment(rootID string, all []appcontent.Comment) []dispatch.ConversationTurn {
+	var turns []dispatch.ConversationTurn
+	for _, cm := range all {
+		if cm.ID == rootID || cm.ParentID == rootID {
+			turns = append(turns, dispatch.ConversationTurn{Author: cm.AuthorSubject, Body: cm.Body})
+		}
+	}
+	return turns
 }
 
 // deliver posts the deliverable into the request's thread (with the tenancy

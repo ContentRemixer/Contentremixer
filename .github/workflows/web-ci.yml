@@ -92,7 +92,15 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browser (chromium + OS deps)
-        run: npx playwright install --with-deps chromium
+        # `--with-deps` runs apt-get, which fails when the ubuntu-latest image's
+        # preconfigured packages.microsoft.com source 403s (seen on the 26.04
+        # "resolute" image: "InRelease 403 Forbidden ... no longer signed").
+        # The Playwright OS deps come from the Ubuntu archive, not MS, so drop
+        # any Microsoft apt source first to keep `apt-get update` from failing.
+        run: |
+          sudo find /etc/apt/sources.list.d -type f \( -name '*.list' -o -name '*.sources' \) \
+            -exec grep -lq 'packages\.microsoft\.com' {} \; -delete || true
+          npx playwright install --with-deps chromium
 
       - name: Run E2E (webServer builds + previews the SPA)
         run: npm run e2e

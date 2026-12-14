@@ -868,6 +868,19 @@ func (s *Store) AssignComment(ctx context.Context, sess auth.Session, contentID,
 		if a.Ref == "" {
 			return appcontent.Comment{}, fmt.Errorf("%w: assignee ref is required", ErrBadRequest)
 		}
+		// ISI-8287: assigning an agent below dispatches a kind=generic request the
+		// operator's ContentFulfiller satisfies with PROSE. Refuse a persona that
+		// produces media up front — otherwise it posts wrong-type prose back into
+		// the thread and auto-resolves the comment (confusing, not a crash; the
+		// requeue is already capped). Reject before any state mutation. An unknown
+		// ref (a live CRD agent beyond the static directory) stays unguarded.
+		// ponytail: upgrade path (ISI-8262 option b) is to map a media assignee to
+		// a kind=design request + a comment→media fulfiller instead of rejecting.
+		if a.Kind == appcontent.MentionAgent {
+			if m, ok := appcontent.AgentMentionByRef(a.Ref); ok && m.Produces == appcontent.AgentOutputMedia {
+				return appcontent.Comment{}, fmt.Errorf("%w: agent %q produces %s; comment assignments are fulfilled with prose only", ErrBadRequest, a.Ref, m.Produces)
+			}
+		}
 	}
 	flat, err := s.db.ListComments(ctx, contentID)
 	if err != nil {

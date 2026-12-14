@@ -371,12 +371,29 @@ type Mention struct {
 	End   int         `json:"end"`
 }
 
+// AgentOutput marks what a directory persona produces. The comment-assign hook
+// (ISI-8262) always spawns a kind=generic request the operator's
+// ContentFulfiller satisfies with PROSE; a media persona would get wrong-type
+// prose posted back into the thread and the comment auto-resolved (ISI-8287,
+// follow-up from the ISI-8281 requeue-storm investigation — confusing, not a
+// crash). Text personas are fulfillable through that path today; media personas
+// are not (there is no comment→media fulfiller yet).
+type AgentOutput string
+
+const (
+	AgentOutputText  AgentOutput = "text"
+	AgentOutputMedia AgentOutput = "media"
+)
+
 // AgentMention is one entry in the agent half of the @mention directory (plan
 // §6 P2). Ref is the stable id used in the agent://<ref> URI and the one P3
-// resolves to an AgentRequest; Label is the display name.
+// resolves to an AgentRequest; Label is the display name. Produces (ISI-8287)
+// is what the persona emits, so the comment-assign path can refuse an assignee
+// it cannot fulfill and the directory endpoint can disable it client-side.
 type AgentMention struct {
-	Ref   string `json:"ref"`
-	Label string `json:"label"`
+	Ref      string      `json:"ref"`
+	Label    string      `json:"label"`
+	Produces AgentOutput `json:"produces,omitempty"`
 }
 
 // DefaultAgentDirectory is the board-approved set of agent personas the first
@@ -387,11 +404,25 @@ type AgentMention struct {
 // DefaultAssigneeAgent, the existing illustration-request assignee.
 func DefaultAgentDirectory() []AgentMention {
 	return []AgentMention{
-		{Ref: "graphic-designer", Label: DefaultAssigneeAgent},
-		{Ref: "content-writer", Label: "Content Writer"},
-		{Ref: "video-creator", Label: "Video Creator"},
-		{Ref: "code-reviewer", Label: "Code Reviewer"},
+		{Ref: "graphic-designer", Label: DefaultAssigneeAgent, Produces: AgentOutputMedia},
+		{Ref: "content-writer", Label: "Content Writer", Produces: AgentOutputText},
+		{Ref: "video-creator", Label: "Video Creator", Produces: AgentOutputMedia},
+		{Ref: "code-reviewer", Label: "Code Reviewer", Produces: AgentOutputText},
 	}
+}
+
+// AgentMentionByRef returns the board-approved persona for ref. ok is false for
+// an unknown ref — e.g. a live CRD agent beyond the static directory — which the
+// comment-assign guard leaves unguarded (ISI-8287): the known media personas are
+// the confusing case; mapping arbitrary agents to their ActorTemplate is the
+// upgrade path.
+func AgentMentionByRef(ref string) (AgentMention, bool) {
+	for _, a := range DefaultAgentDirectory() {
+		if a.Ref == ref {
+			return a, true
+		}
+	}
+	return AgentMention{}, false
 }
 
 // Comment is one anchored inline comment. AuthorSubject is who wrote it; the

@@ -1091,6 +1091,54 @@ func TestGate_AssignAgentDispatchesRequest(t *testing.T) {
 	}
 }
 
+// TestGate_AssignMediaAgentRejected covers ISI-8287: a comment assignment is
+// fulfilled with prose (kind=generic → ContentFulfiller), so assigning a media
+// persona (graphic/video) is rejected up front with ErrBadRequest and dispatches
+// nothing; a text persona still assigns and dispatches; and an unknown agent ref
+// (a live CRD agent beyond the static directory) stays unguarded.
+func TestGate_AssignMediaAgentRejected(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+	doc := mustCreate(t, s, devrel("alice"), "A1")
+	root, err := s.CreateComment(ctx, devrel("alice"), doc.ID, CreateCommentRequest{Body: "make this pop"})
+	if err != nil {
+		t.Fatalf("root: %v", err)
+	}
+
+	for _, ref := range []string{"video-creator", "graphic-designer"} {
+		media := &appcontent.Assignee{Kind: appcontent.MentionAgent, Ref: ref, Label: ref}
+		if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, media); !errors.Is(err, ErrBadRequest) {
+			t.Fatalf("assign %s: want ErrBadRequest, got %v", ref, err)
+		}
+	}
+	if len(repo.requests) != 0 {
+		t.Fatalf("media assign dispatched a request: %+v", repo.requests)
+	}
+	// It must also not have mutated the assignee (rejected before the DB write).
+	roots, err := s.ListComments(ctx, devrel("alice"), doc.ID)
+	if err != nil {
+		t.Fatalf("list after reject: %v", err)
+	}
+	if len(roots) != 1 || roots[0].Assignee != nil {
+		t.Fatalf("media assign leaked state: %+v", roots)
+	}
+
+	// A text persona still assigns and dispatches.
+	text := &appcontent.Assignee{Kind: appcontent.MentionAgent, Ref: "content-writer", Label: "Content Writer"}
+	if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, text); err != nil {
+		t.Fatalf("assign text persona: %v", err)
+	}
+	if len(repo.requests) != 1 {
+		t.Fatalf("text assign did not dispatch exactly one request: %+v", repo.requests)
+	}
+
+	// An unknown agent ref is left unguarded (not in the static directory).
+	unknown := &appcontent.Assignee{Kind: appcontent.MentionAgent, Ref: "future-agent", Label: "Future Agent"}
+	if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, unknown); err != nil {
+		t.Fatalf("assign unknown ref: want allowed, got %v", err)
+	}
+}
+
 func TestGate_ReviewThreads(t *testing.T) {
 	s, _, _ := newTestGate()
 	ctx := context.Background()

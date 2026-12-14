@@ -1,0 +1,44 @@
+# ISI-8305: dedicated graphic-generator model route.
+#
+# ModelProfiles on k8squad-test are applied OUT-OF-BAND (the ModelProfile
+# controller renders them into the litellm-config ConfigMap and owns the
+# per-model MODEL_KEY_<ALIAS> env wiring; see deploy/base/litellm/litellm.yaml).
+# default-homelab + embed-homelab are likewise live-only, not committed as
+# applied manifests — deploy/secrets/models.example.yaml holds only examples.
+# This file is committed for REPRODUCIBILITY of the ISI-8305 fix and is NOT
+# wired into the kustomization resources list (applying it would otherwise
+# duplicate the out-of-band CR). Reproduce with:
+#   kubectl apply -f deploy/overlays/k8squad-test/modelprofile-graphic-svg.yaml
+#
+# WHY: the media-actor graphic generator (ISI-8298 svggen.mjs) renders SVG
+# through the LiteLLM alias named by MEDIA_IMAGE_MODEL (ISI-8302 seam). That was
+# pinned to `default` → deepseek-r1:70b, a *reasoning* model whose <think>
+# preamble blew svggen's 60s AbortController budget ("This operation was
+# aborted" → 3 retries → failed). This route points the generator at a
+# NON-reasoning coder model on the same homelab Ollama, so generation completes
+# well inside budget (measured through the gateway: ~27s warm / ~44s cold for a
+# full 800x450 SVG; valid <svg>, no <think>). A dedicated alias is used instead
+# of repointing `default` because `default` is ALSO the prose writer's model
+# (LITELLM_DEFAULT_MODEL), so repointing it would silently swap the writer too.
+#
+# MODEL CHOICE: qwen3-coder-next:latest. The Architect decision named
+# `qwen2.5-coder`, but that tag is NOT pulled on this Ollama; qwen3-coder-next is
+# the same coder class (SVG is XML markup) and the fastest of the non-reasoning
+# models actually present (vs qwen2.5:72B ~50s, llama3.3:70b ~46s on an
+# identical prompt). Keyless backend; apiKeyRef kept for env-wiring symmetry.
+apiVersion: contentremixer.io/v1alpha1
+kind: ModelProfile
+metadata:
+  name: graphic-svg-homelab
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  provider: openai
+  model: qwen3-coder-next:latest
+  litellmName: graphic-svg
+  apiBase: http://10.0.0.185:11434/v1
+  apiKeyRef:
+    name: ollama-key
+    key: key
+  tags: ["graphic", "svg", "non-reasoning"]

@@ -468,6 +468,132 @@ func TestStore_FulfillmentClaimRetry(t *testing.T) {
 	}
 }
 
+// TestStore_ReworkResetsRetryBudget is the ISI-8295 reliability regression:
+// retry_count only ever increments (RequeueWithRetry), so a rework round that
+// re-enters `requested` MUST reset the budget to 0 — otherwise a prior round's
+// accrued retries carry over and one transient failure in a later round silently
+// exhausts the budget and flips the row to `failed`. All three re-entry paths
+// reset: RequestChanges and RequeueByComment (delivered→requested) and
+// UpdateIllustrationRequest (→requested).
+func TestStore_ReworkResetsRetryBudget(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	if err := st.InsertContent(ctx, Content{ID: "c1", OwnerSubject: "alice", Title: "T"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id string) {
+		t.Helper()
+		if err := st.InsertIllustrationRequest(ctx, IllustrationRequest{
+			ID: id, ContentID: "c1", OwnerSubject: "alice", AssignedAgent: "Graphic Designer",
+			Kind: KindDesign, Status: IllustrationRequested, Brief: "b",
+		}); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	const maxRetries = 2
+	// burnBudget claims and requeue-fails `id` right up to the cap (retry_count ==
+	// maxRetries), leaving it in `requested` — the exact "exhausted a prior round"
+	// state that the reset must clear.
+	burnBudget := func(id string) {
+		t.Helper()
+		for attempt := 1; attempt <= maxRetries; attempt++ {
+			if ok, err := st.ClaimRequest(ctx, id); err != nil || !ok {
+				t.Fatalf("burn claim %s attempt %d: ok=%v err=%v", id, attempt, ok, err)
+			}
+			if _, err := st.RequeueWithRetry(ctx, id, "flaky", maxRetries); err != nil {
+				t.Fatalf("burn requeue %s attempt %d: %v", id, attempt, err)
+			}
+		}
+		got, err := st.GetIllustrationRequest(ctx, id)
+		if err != nil || got.RetryCount != maxRetries {
+			t.Fatalf("burn %s: retry_count=%d want %d (%v)", id, got.RetryCount, maxRetries, err)
+		}
+	}
+
+	// --- Path 1: RequestChanges (delivered→requested) resets the budget. ---
+	mk("rc")
+	burnBudget("rc")
+	// Deliver the (now at-cap) row, then the owner sends it back for rework.
+	if ok, err := st.ClaimRequest(ctx, "rc"); err != nil || !ok {
+		t.Fatalf("rc deliver claim: ok=%v err=%v", ok, err)
+	}
+	if ok, err := st.MarkDelivered(ctx, "rc"); err != nil || !ok {
+		t.Fatalf("rc mark-delivered: ok=%v err=%v", ok, err)
+	}
+	if fired, err := st.RequestChanges(ctx, "rc", RevisionNote{Note: "make it pop", By: "alice", At: time.Unix(1, 0).UTC()}); err != nil || !fired {
+		t.Fatalf("request-changes: fired=%v err=%v", fired, err)
+	}
+	got, err := st.GetIllustrationRequest(ctx, "rc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != IllustrationRequested || got.RetryCount != 0 {
+		t.Fatalf("after request-changes: status=%q retry_count=%d want requested/0", got.Status, got.RetryCount)
+	}
+	if len(got.RevisionNotes) != 1 {
+		t.Fatalf("request-changes should append one note, got %d", len(got.RevisionNotes))
+	}
+	// The fresh budget survives a full retry round: maxRetries failures stay
+	// `requested` (would have hit the cap→failed without the reset).
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if ok, err := st.ClaimRequest(ctx, "rc"); err != nil || !ok {
+			t.Fatalf("round-2 claim attempt %d: ok=%v err=%v", attempt, ok, err)
+		}
+		status, err := st.RequeueWithRetry(ctx, "rc", "round2", maxRetries)
+		if err != nil {
+			t.Fatalf("round-2 requeue attempt %d: %v", attempt, err)
+		}
+		if status != IllustrationRequested {
+			t.Fatalf("round-2 attempt %d: status=%q want requested (budget not reset?)", attempt, status)
+		}
+	}
+
+	// --- Path 2: UpdateIllustrationRequest (→requested) resets the budget. ---
+	mk("upd")
+	burnBudget("upd")
+	requested := IllustrationRequested
+	if _, err := st.UpdateIllustrationRequest(ctx, "upd", &requested, nil); err != nil {
+		t.Fatalf("update→requested: %v", err)
+	}
+	if got, err := st.GetIllustrationRequest(ctx, "upd"); err != nil || got.RetryCount != 0 {
+		t.Fatalf("update→requested should reset retry_count to 0, got %d (%v)", got.RetryCount, err)
+	}
+	// A non-`requested` target must NOT touch retry_count.
+	mk("keep")
+	burnBudget("keep")
+	cancelled := IllustrationCancelled
+	if _, err := st.UpdateIllustrationRequest(ctx, "keep", &cancelled, nil); err != nil {
+		t.Fatalf("update→cancelled: %v", err)
+	}
+	if got, err := st.GetIllustrationRequest(ctx, "keep"); err != nil || got.RetryCount != maxRetries {
+		t.Fatalf("update→cancelled must preserve retry_count=%d, got %d (%v)", maxRetries, got.RetryCount, err)
+	}
+
+	// --- Path 3: RequeueByComment (comment-reopen, ISI-8262) resets too. ---
+	if err := st.InsertComment(ctx, Comment{ID: "cm", ContentID: "c1", AuthorSubject: "alice", Body: "reopen"}); err != nil {
+		t.Fatalf("insert comment: %v", err)
+	}
+	if err := st.InsertIllustrationRequest(ctx, IllustrationRequest{
+		ID: "byc", ContentID: "c1", OwnerSubject: "alice", AssignedAgent: "Graphic Designer",
+		Kind: KindDesign, Status: IllustrationRequested, Brief: "b", CommentID: "cm",
+	}); err != nil {
+		t.Fatalf("insert byc: %v", err)
+	}
+	burnBudget("byc")
+	if ok, err := st.ClaimRequest(ctx, "byc"); err != nil || !ok {
+		t.Fatalf("byc deliver claim: ok=%v err=%v", ok, err)
+	}
+	if ok, err := st.MarkDelivered(ctx, "byc"); err != nil || !ok {
+		t.Fatalf("byc mark-delivered: ok=%v err=%v", ok, err)
+	}
+	if fired, err := st.RequeueByComment(ctx, "cm", RevisionNote{Note: "redo", By: "alice", At: time.Unix(2, 0).UTC()}); err != nil || !fired {
+		t.Fatalf("requeue-by-comment: fired=%v err=%v", fired, err)
+	}
+	if got, err := st.GetIllustrationRequest(ctx, "byc"); err != nil || got.Status != IllustrationRequested || got.RetryCount != 0 {
+		t.Fatalf("after requeue-by-comment: status=%q retry_count=%d want requested/0 (%v)", got.Status, got.RetryCount, err)
+	}
+}
+
 // TestPipelineRunLifecycle exercises the ISI-8063 run store against live SQL:
 // UPSERT on (repo, issue) refreshes one row (never duplicates), ListRuns
 // honours the owner filter, and DeleteRun clears the record a deposit retires.

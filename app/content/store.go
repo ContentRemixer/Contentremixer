@@ -807,9 +807,15 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, id string, status
 	if assignedAgent != nil {
 		cur.AssignedAgent = *assignedAgent
 	}
+	// A row (re-)entering `requested` gets a fresh retry budget: retry_count only
+	// ever increments (RequeueWithRetry) and is never otherwise reset, so without
+	// this any accrued retries carry into the new round and one transient failure
+	// exhausts the budget → silent `failed` (ISI-8295). Non-`requested` targets
+	// leave retry_count untouched.
 	if _, err := s.pool.Exec(ctx, `
 UPDATE booth.illustration_requests
-   SET status = $2, assigned_agent = $3, updated_at = now()
+   SET status = $2, assigned_agent = $3, updated_at = now(),
+       retry_count = CASE WHEN $2 = 'requested' THEN 0 ELSE retry_count END
  WHERE id = $1`,
 		id, string(cur.Status), cur.AssignedAgent); err != nil {
 		return IllustrationRequest{}, fmt.Errorf("content: update illustration request: %w", err)
@@ -900,10 +906,15 @@ func (s *Store) RequestChanges(ctx context.Context, id string, note RevisionNote
 	if err != nil {
 		return false, fmt.Errorf("content: marshal revision note: %w", err)
 	}
+	// retry_count is reset to 0: each rework round re-enters `requested` and must
+	// get a fresh DefaultMaxRetries budget. Without this a prior round's accrued
+	// retries carry over, so one transient media-actor failure in a later round
+	// silently exhausts the budget and flips the row to `failed` (ISI-8295).
 	ct, err := s.pool.Exec(ctx, `
 UPDATE booth.illustration_requests
    SET revision_notes = COALESCE(revision_notes, '[]'::jsonb) || $2::jsonb,
        status         = 'requested',
+       retry_count    = 0,
        updated_at     = now()
  WHERE id = $1 AND status = 'delivered'`, id, b)
 	if err != nil {
@@ -927,10 +938,14 @@ func (s *Store) RequeueByComment(ctx context.Context, commentID string, note Rev
 	if err != nil {
 		return false, fmt.Errorf("content: marshal revision note: %w", err)
 	}
+	// retry_count reset: same fresh-budget-per-rework-round invariant as
+	// RequestChanges — a comment-reopen round must not inherit a prior round's
+	// accrued retries, which would silently exhaust → `failed` (ISI-8295).
 	ct, err := s.pool.Exec(ctx, `
 UPDATE booth.illustration_requests
    SET revision_notes = COALESCE(revision_notes, '[]'::jsonb) || $2::jsonb,
        status         = 'requested',
+       retry_count    = 0,
        updated_at     = now()
  WHERE comment_id = $1 AND status = 'delivered'`, commentID, b)
 	if err != nil {

@@ -127,6 +127,35 @@ func TestMediaFulfiller_ThreadsReworkFeedback(t *testing.T) {
 	}
 }
 
+// TestMediaFulfiller_ForwardsModel (ISI-8302) proves the resolved graphic model
+// alias is set on the spawn body as ImageModel, and that a nil Model resolver
+// leaves it empty (fail safe → the actor's graphic skill uses the card).
+func TestMediaFulfiller_ForwardsModel(t *testing.T) {
+	s := &subServer{states: []actorState{stateSucceeded}, assetURL: "https://cdn/a.png"}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+
+	f := newMediaFulfiller(srv.URL)
+	f.Model = func(context.Context) string { return "  gemini-image  " } // trimmed
+	if _, err := f.Fulfill(context.Background(), designOrder()); err != nil {
+		t.Fatalf("Fulfill() = %v", err)
+	}
+	if s.spawnDecode.ImageModel != "gemini-image" {
+		t.Errorf("ImageModel = %q, want the resolved alias (trimmed)", s.spawnDecode.ImageModel)
+	}
+
+	// nil Model => no model on the spawn body.
+	s2 := &subServer{states: []actorState{stateSucceeded}, assetURL: "https://cdn/a.png"}
+	srv2 := httptest.NewServer(s2.handler())
+	defer srv2.Close()
+	if _, err := newMediaFulfiller(srv2.URL).Fulfill(context.Background(), designOrder()); err != nil {
+		t.Fatalf("Fulfill() nil-model = %v", err)
+	}
+	if s2.spawnDecode.ImageModel != "" {
+		t.Errorf("ImageModel = %q, want empty when no resolver", s2.spawnDecode.ImageModel)
+	}
+}
+
 // TestMediaFulfiller_RejectsNonDesign is AC5: a non-design kind is rejected with
 // ErrNotDesignKind so the consumer routes it to the ContentFulfiller instead of
 // requeuing.

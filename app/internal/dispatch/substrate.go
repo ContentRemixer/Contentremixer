@@ -291,6 +291,7 @@ type spawnRequest struct {
 	Image          string            `json:"image"`
 	Skill          string            `json:"skill"`
 	WorkOrder      workOrder         `json:"workOrder"`
+	ImageModel     string            `json:"imageModel,omitempty"`
 	MemoryRef      memoryRef         `json:"memoryRef,omitempty"`
 	WorkerSelector map[string]string `json:"workerSelector,omitempty"`
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`

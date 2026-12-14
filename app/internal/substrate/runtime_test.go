@@ -224,6 +224,77 @@ func TestK8sRuntimeObserveStates(t *testing.T) {
 	}
 }
 
+// ISI-8302: Spawn wires the model-backed graphic generation seam — the
+// per-actor MEDIA_IMAGE_MODEL plus the K8sRuntime-wide LITELLM_ENDPOINT (plain)
+// and LITELLM_API_KEY (SecretRef, never a literal) — when all are configured.
+func TestK8sRuntimeSpawnInjectsMediaModelEnv(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	rt := &K8sRuntime{
+		Client:                 cl,
+		Namespace:              "contentremixer",
+		LiteLLMEndpoint:        "http://litellm:4000",
+		LiteLLMAPIKeySecretRef: &SecretRef{Name: "litellm-key", Key: "api-key"},
+	}
+	a := testActor()
+	a.ImageModel = "gemini-image"
+
+	name, err := rt.Spawn(context.Background(), a)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var job batchv1.Job
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "contentremixer", Name: name}, &job); err != nil {
+		t.Fatalf("job not created: %v", err)
+	}
+
+	env := map[string]string{}
+	var keyRef bool
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+		if e.Name == "LITELLM_API_KEY" {
+			if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+				t.Fatalf("LITELLM_API_KEY must ride as a SecretRef, got %+v", e)
+			}
+			if e.ValueFrom.SecretKeyRef.Name != "litellm-key" || e.ValueFrom.SecretKeyRef.Key != "api-key" {
+				t.Fatalf("LITELLM_API_KEY secret ref = %+v", e.ValueFrom.SecretKeyRef)
+			}
+			keyRef = true
+		}
+	}
+	if env["MEDIA_IMAGE_MODEL"] != "gemini-image" {
+		t.Fatalf("MEDIA_IMAGE_MODEL = %q, want %q", env["MEDIA_IMAGE_MODEL"], "gemini-image")
+	}
+	if env["LITELLM_ENDPOINT"] != "http://litellm:4000" {
+		t.Fatalf("LITELLM_ENDPOINT = %q", env["LITELLM_ENDPOINT"])
+	}
+	if !keyRef {
+		t.Fatalf("LITELLM_API_KEY env not projected")
+	}
+}
+
+// Symmetric fail-safe: with none of the three configured, Spawn emits none of
+// them so the graphic skill falls back to the captioned card.
+func TestK8sRuntimeSpawnOmitsMediaModelEnvWhenUnset(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	rt := &K8sRuntime{Client: cl, Namespace: "contentremixer"}
+	a := testActor() // ImageModel unset
+
+	name, err := rt.Spawn(context.Background(), a)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var job batchv1.Job
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "contentremixer", Name: name}, &job); err != nil {
+		t.Fatalf("job not created: %v", err)
+	}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		switch e.Name {
+		case "MEDIA_IMAGE_MODEL", "LITELLM_ENDPOINT", "LITELLM_API_KEY":
+			t.Fatalf("unconfigured media-model env leaked: %q", e.Name)
+		}
+	}
+}
+
 func TestK8sRuntimeTeardownIdempotent(t *testing.T) {
 	a := testActor()
 	a.JobName = jobNameFor(a.ID)

@@ -611,6 +611,49 @@ func (s *Store) SetThreadStatus(ctx context.Context, id string, status ThreadSta
 	return nil
 }
 
+// --- review verdicts ---------------------------------------------------------
+
+// InsertReviewVerdict appends one reviewer verdict (ISI-8280). Rows are
+// append-only; the latest row per reviewer is that reviewer's current verdict.
+func (s *Store) InsertReviewVerdict(ctx context.Context, v ReviewVerdict) error {
+	if _, err := s.pool.Exec(ctx, `
+INSERT INTO booth.review_verdicts (id, content_id, reviewer_subject, verdict, note, created_at)
+VALUES ($1, $2, $3, $4, $5, now())`,
+		v.ID, v.ContentID, v.ReviewerSubject, v.Verdict, v.Note); err != nil {
+		return fmt.Errorf("content: insert review verdict: %w", err)
+	}
+	return nil
+}
+
+// ListReviewVerdicts returns the latest verdict per reviewer for a document,
+// newest-first (ISI-8280). Append-only history stays in the table; the inner
+// DISTINCT ON collapses each reviewer to their most recent row so the panel
+// shows one current verdict per reviewer.
+func (s *Store) ListReviewVerdicts(ctx context.Context, contentID string) ([]ReviewVerdict, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT id, content_id, reviewer_subject, verdict, note, created_at FROM (
+  SELECT DISTINCT ON (reviewer_subject) id, content_id, reviewer_subject, verdict, note, created_at
+    FROM booth.review_verdicts WHERE content_id = $1
+    ORDER BY reviewer_subject, created_at DESC
+) latest ORDER BY created_at DESC`, contentID)
+	if err != nil {
+		return nil, fmt.Errorf("content: list review verdicts: %w", err)
+	}
+	defer rows.Close()
+	var out []ReviewVerdict
+	for rows.Next() {
+		var v ReviewVerdict
+		if err := rows.Scan(&v.ID, &v.ContentID, &v.ReviewerSubject, &v.Verdict, &v.Note, &v.CreatedAt); err != nil {
+			return nil, fmt.Errorf("content: scan review verdict: %w", err)
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // --- illustration requests ---------------------------------------------------
 
 // RequestFilter narrows ListIllustrationRequests. Empty fields mean "no

@@ -94,6 +94,18 @@ ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS assignee_label TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS comments_parent_idx ON booth.comments (parent_comment_id);
 
 -- Peer-review threads and their messages.
+--
+-- ISI-8280 (spec §9 item 2) considered folding these into booth.comments as
+-- anchor-null general comments and retiring the tables. Decision: RETAINED BY
+-- DESIGN. review_threads is the post-back target of the live agent-dispatch loop
+-- — illustration_requests.thread_id FKs here, and a delivered AgentRequest writes
+-- its result back as an is_agent review_messages row (ISI-7820), with the
+-- request-changes re-run loop (ISI-8230/8232) and lazy-link (ISI-8256) all keyed
+-- on a thread id. The FE already merges threads + comments into one Comments list
+-- (ISI-8264 WS4), so there is NO user-facing duplication to remove; folding would
+-- rewrite that loop's storage for zero user benefit and real regression risk.
+-- Upgrade path if ever folded: migrate rows to comments (preserving is_agent),
+-- repoint illustration_requests.thread_id at comment ids, then drop these tables.
 CREATE TABLE IF NOT EXISTS booth.review_threads (
     id         TEXT        PRIMARY KEY,
     content_id TEXT        NOT NULL REFERENCES booth.contents(id) ON DELETE CASCADE,
@@ -116,6 +128,23 @@ CREATE TABLE IF NOT EXISTS booth.review_messages (
 CREATE INDEX IF NOT EXISTS review_messages_thread_idx ON booth.review_messages (thread_id);
 -- ISI-7820: deliverables an agent posts back into a thread are is_agent rows.
 ALTER TABLE booth.review_messages ADD COLUMN IF NOT EXISTS is_agent BOOLEAN NOT NULL DEFAULT false;
+
+-- ISI-8280 (spec §9 item 4): per-reviewer ship/no-ship verdicts. The ReviewPanel
+-- was previously a façade — Approve / Request-changes only flipped the document
+-- status and persisted nothing. Each submission APPENDS one row so the full
+-- verdict history is retained; the panel surfaces the latest verdict per reviewer
+-- (DISTINCT ON reviewer_subject). verdict is one of 'approved' |
+-- 'changes-requested' | 'commented'. Dropping a draft drops its verdicts
+-- (ON DELETE CASCADE), matching comments/threads/requests/revisions.
+CREATE TABLE IF NOT EXISTS booth.review_verdicts (
+    id               TEXT        PRIMARY KEY,
+    content_id       TEXT        NOT NULL REFERENCES booth.contents(id) ON DELETE CASCADE,
+    reviewer_subject TEXT        NOT NULL,
+    verdict          TEXT        NOT NULL,
+    note             TEXT        NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS review_verdicts_content_idx ON booth.review_verdicts (content_id, created_at DESC);
 
 -- Agent requests + the assign-to-agent work queue (assigned_agent is the queue
 -- key: GET /v1/agent-requests?assignee=…). The table keeps its original name

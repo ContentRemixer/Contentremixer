@@ -266,6 +266,21 @@ export interface ReviewThread {
 }
 
 /**
+ * ReviewVerdict is one reviewer's persisted ship/no-ship decision (ISI-8280,
+ * spec §9 item 4). The API returns the latest verdict per reviewer, newest-first;
+ * the ReviewPanel surfaces them in place of its old no-op façade. verdict is one
+ * of "approved" | "changes-requested" | "commented".
+ */
+export interface ReviewVerdict {
+  id: string;
+  contentId: string;
+  reviewer: string;
+  verdict: "approved" | "changes-requested" | "commented";
+  note: string;
+  createdAt: string;
+}
+
+/**
  * AgentRequest is the generalized anchored work request (ISI-7820). The name
  * IllustrationRequest is kept as an alias: a kind=design request IS the
  * original illustration flow.

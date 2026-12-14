@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ type fakeRepo struct {
 	comments    map[string]appcontent.Comment
 	threads     map[string]appcontent.ReviewThread
 	messages    map[string][]appcontent.ReviewMessage
+	verdicts    map[string][]appcontent.ReviewVerdict // ISI-8280: append-only verdict history per content
 	requests    map[string]appcontent.IllustrationRequest
 	revisions   map[string][]appcontent.Revision // ISI-8179: per-content history
 	runs        []appcontent.RunRecord
@@ -38,6 +40,7 @@ func newFakeRepo() *fakeRepo {
 		comments:    map[string]appcontent.Comment{},
 		threads:     map[string]appcontent.ReviewThread{},
 		messages:    map[string][]appcontent.ReviewMessage{},
+		verdicts:    map[string][]appcontent.ReviewVerdict{},
 		requests:    map[string]appcontent.IllustrationRequest{},
 		revisions:   map[string][]appcontent.Revision{},
 		attachments: map[string]appcontent.Attachment{},
@@ -322,6 +325,36 @@ func (f *fakeRepo) SetThreadStatus(_ context.Context, id string, status appconte
 	t.Status = status
 	f.threads[id] = t
 	return nil
+}
+
+func (f *fakeRepo) InsertReviewVerdict(_ context.Context, v appcontent.ReviewVerdict) error {
+	if f.fail {
+		return errRepo
+	}
+	if v.CreatedAt.IsZero() { // mirror the SQL now() default
+		v.CreatedAt = time.Now()
+	}
+	f.verdicts[v.ContentID] = append(f.verdicts[v.ContentID], v)
+	return nil
+}
+
+func (f *fakeRepo) ListReviewVerdicts(_ context.Context, contentID string) ([]appcontent.ReviewVerdict, error) {
+	if f.fail {
+		return nil, errRepo
+	}
+	// Latest verdict per reviewer, newest-first — mirrors the store query.
+	latest := map[string]appcontent.ReviewVerdict{}
+	for _, v := range f.verdicts[contentID] {
+		if cur, ok := latest[v.ReviewerSubject]; !ok || v.CreatedAt.After(cur.CreatedAt) {
+			latest[v.ReviewerSubject] = v
+		}
+	}
+	out := make([]appcontent.ReviewVerdict, 0, len(latest))
+	for _, v := range latest {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (f *fakeRepo) InsertIllustrationRequest(_ context.Context, r appcontent.IllustrationRequest) error {
@@ -1853,5 +1886,57 @@ func TestGate_MissingParent(t *testing.T) {
 	}
 	if _, err := s.ResolveReviewThread(ctx, devrel("alice"), "c", "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resolve missing thread: %v", err)
+	}
+}
+
+// ISI-8280: persisted review verdicts. Validates the closed verdict set, that
+// resubmitting collapses to the latest verdict per reviewer while distinct
+// reviewers each keep a row, forbids non-owners, and audits the write.
+func TestGate_ReviewVerdicts(t *testing.T) {
+	s, _, aud := newTestGate()
+	ctx := context.Background()
+	c := mustCreate(t, s, devrel("alice"), "Doc")
+
+	// Unknown verdict is rejected before any row is written.
+	if _, err := s.SubmitReviewVerdict(ctx, devrel("alice"), c.ID, SubmitReviewVerdictRequest{Verdict: "lgtm"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("unknown verdict: want ErrBadRequest, got %v", err)
+	}
+
+	// Alice approves, then changes her mind — latest wins, one row for her.
+	if _, err := s.SubmitReviewVerdict(ctx, devrel("alice"), c.ID, SubmitReviewVerdictRequest{Verdict: "approved", Note: "ship it"}); err != nil {
+		t.Fatalf("submit approved: %v", err)
+	}
+	time.Sleep(time.Millisecond) // distinct created_at so "latest" is well-defined
+	out, err := s.SubmitReviewVerdict(ctx, devrel("alice"), c.ID, SubmitReviewVerdictRequest{Verdict: "changes-requested", Note: "one nit"})
+	if err != nil {
+		t.Fatalf("submit changes: %v", err)
+	}
+	if len(out) != 1 || out[0].Verdict != "changes-requested" || out[0].ReviewerSubject != "alice" {
+		t.Fatalf("latest-per-reviewer collapse failed: %+v", out)
+	}
+	if aud.find(verbCreate, kindVerdict, out[0].ID, audit.DecisionAllow) == nil {
+		t.Fatal("verdict write not audited")
+	}
+
+	// A non-owner may not submit a verdict (§6.3).
+	if _, err := s.SubmitReviewVerdict(ctx, devrel("bob"), c.ID, SubmitReviewVerdictRequest{Verdict: "approved"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-owner verdict: want ErrForbidden, got %v", err)
+	}
+
+	// Admin is a distinct reviewer: two rows, newest-first.
+	list, err := s.SubmitReviewVerdict(ctx, admin("carol"), c.ID, SubmitReviewVerdictRequest{Verdict: "approved"})
+	if err != nil {
+		t.Fatalf("admin submit: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("want 2 reviewers, got %d: %+v", len(list), list)
+	}
+	if list[0].ReviewerSubject != "carol" {
+		t.Fatalf("newest-first ordering broken: %+v", list)
+	}
+
+	got, err := s.ListReviewVerdicts(ctx, devrel("alice"), c.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list verdicts: %v / %+v", err, got)
 	}
 }

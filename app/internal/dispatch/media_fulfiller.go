@@ -62,6 +62,14 @@ type MediaFulfiller struct {
 	// TokenSecretRef projects a Secret into the actor pod as a reference, never a
 	// literal (contract §3.1). Optional (nil => no token projected).
 	TokenSecretRef *SecretRef
+	// Model, when set, is called at fulfill time to resolve the LiteLLM model
+	// alias the media actor's graphic skill generates through (ISI-8302),
+	// forwarded on the spawn body as ImageModel → MEDIA_IMAGE_MODEL in the Job.
+	// The operator implements it over the `graphic` Agent CRD ModelProfile (the
+	// k8s read lives there, keeping this HTTP client layer CRD-free). A nil Model
+	// or an empty result omits the model, so the skill falls back to the
+	// captioned card (fail safe). Optional.
+	Model func(ctx context.Context) string
 	// PollInterval is the status-probe cadence; zero => 5s (awaitActor default).
 	PollInterval time.Duration
 }
@@ -92,6 +100,13 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 	// A review request is NOT git-shaped: no repo, no issue, no PR target. The
 	// brief is the actor's instruction, the anchor quote is the inline content
 	// context, and the contentID is provenance (mirrors fulfillSample/content).
+	// Resolve the graphic ModelProfile alias (ISI-8302). Empty => no model env =>
+	// the actor's graphic skill falls back to the captioned card.
+	var model string
+	if f.Model != nil {
+		model = strings.TrimSpace(f.Model(ctx))
+	}
+
 	req := spawnRequest{
 		ActorTemplate: contentremixerv1alpha1.ActorTemplateMedia,
 		Image:         f.Image,
@@ -102,6 +117,7 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 				Notes:      mediaBrief(order),
 			},
 		},
+		ImageModel:     model,
 		WorkerSelector: f.WorkerSelector,
 		TokenSecretRef: f.TokenSecretRef,
 	}

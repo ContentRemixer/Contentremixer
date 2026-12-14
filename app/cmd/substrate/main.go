@@ -18,6 +18,11 @@
 //	SUBSTRATE_RESULT_TOKEN_SECRET_NAME  Secret projected into actor Jobs as the
 //	                          SUBSTRATE_RESULT_TOKEN env (the shared bearer)
 //	SUBSTRATE_RESULT_TOKEN_SECRET_KEY   key within that Secret (default "token")
+//	LITELLM_ENDPOINT          LiteLLM gateway origin injected into media actor
+//	                          Jobs as LITELLM_ENDPOINT (ISI-8302); empty => the
+//	                          graphic skill falls back to the captioned card
+//	LITELLM_API_KEY_SECRET_NAME  Secret projected into actor Jobs as LITELLM_API_KEY
+//	LITELLM_API_KEY_SECRET_KEY   key within that Secret (default "api-key")
 package main
 
 import (
@@ -55,6 +60,13 @@ func run(log *slog.Logger) error {
 		"http://substrate-control-plane."+namespace+".svc:8080")
 	resultTokenSecret := os.Getenv("SUBSTRATE_RESULT_TOKEN_SECRET_NAME")
 	resultTokenKey := envOr("SUBSTRATE_RESULT_TOKEN_SECRET_KEY", "token")
+	// Model-backed graphic generation gateway (ISI-8302): the endpoint is a plain
+	// value; the API key rides as a Secret ref (same indirection as the result
+	// token) so it never lands in the actor Job spec as a literal. Both unset =>
+	// the media actor's graphic skill falls back to the captioned card.
+	litellmEndpoint := os.Getenv("LITELLM_ENDPOINT")
+	litellmKeySecret := os.Getenv("LITELLM_API_KEY_SECRET_NAME")
+	litellmKeyKey := envOr("LITELLM_API_KEY_SECRET_KEY", "api-key")
 
 	ctx := context.Background()
 	store, err := substrate.OpenPG(ctx, dsn)
@@ -73,13 +85,17 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("kube client: %w", err)
 	}
 	rt := &substrate.K8sRuntime{
-		Client:         kc,
-		Namespace:      namespace,
-		ServiceAccount: actorSA,
-		ResultEndpoint: resultEndpoint,
+		Client:          kc,
+		Namespace:       namespace,
+		ServiceAccount:  actorSA,
+		ResultEndpoint:  resultEndpoint,
+		LiteLLMEndpoint: litellmEndpoint,
 	}
 	if resultTokenSecret != "" {
 		rt.ResultTokenSecretRef = &substrate.SecretRef{Name: resultTokenSecret, Key: resultTokenKey}
+	}
+	if litellmKeySecret != "" {
+		rt.LiteLLMAPIKeySecretRef = &substrate.SecretRef{Name: litellmKeySecret, Key: litellmKeyKey}
 	}
 
 	srv := substrate.NewServer(store, rt, log)

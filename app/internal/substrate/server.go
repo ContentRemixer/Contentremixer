@@ -70,6 +70,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		Image:          req.Image,
 		Skill:          req.Skill,
 		WorkOrder:      req.WorkOrder,
+		ImageModel:     req.ImageModel,
 		MemoryRef:      req.MemoryRef,
 		WorkerSelector: req.WorkerSelector,
 		TokenSecretRef: req.TokenSecretRef,

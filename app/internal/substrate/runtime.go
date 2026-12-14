@@ -52,6 +52,15 @@ type K8sRuntime struct {
 	// actor Job as SUBSTRATE_RESULT_TOKEN so its /result POST is accepted. Nil
 	// omits it (the endpoint then rejects the callback — fail-closed).
 	ResultTokenSecretRef *SecretRef
+	// LiteLLMEndpoint is the LiteLLM gateway origin the media actor's graphic
+	// skill generates illustrations through (ISI-8302), injected as the plain
+	// LITELLM_ENDPOINT env. Empty omits it so the skill falls back to the
+	// captioned card (fail safe).
+	LiteLLMEndpoint string
+	// LiteLLMAPIKeySecretRef projects the gateway API key into the actor Job as
+	// LITELLM_API_KEY, the same SecretRef indirection as ResultTokenSecretRef so
+	// the key value never lands in the Job spec as a literal. Nil omits it.
+	LiteLLMAPIKeySecretRef *SecretRef
 }
 
 var _ Runtime = (*K8sRuntime)(nil)
@@ -102,6 +111,25 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 			SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: r.ResultTokenSecretRef.Name},
 				Key:                  r.ResultTokenSecretRef.Key,
+			},
+		}})
+	}
+	// Model-backed graphic generation (ISI-8302). The three env vars are the
+	// seam the Node generator reads; each is omitted when unset so the live
+	// graphic skill fails safe to the captioned card. MEDIA_IMAGE_MODEL is
+	// per-actor (the resolved graphic ModelProfile alias); the gateway endpoint
+	// and key are K8sRuntime-wide config (same for every actor it spawns).
+	if a.ImageModel != "" {
+		env = append(env, corev1.EnvVar{Name: "MEDIA_IMAGE_MODEL", Value: a.ImageModel})
+	}
+	if r.LiteLLMEndpoint != "" {
+		env = append(env, corev1.EnvVar{Name: "LITELLM_ENDPOINT", Value: r.LiteLLMEndpoint})
+	}
+	if r.LiteLLMAPIKeySecretRef != nil {
+		env = append(env, corev1.EnvVar{Name: "LITELLM_API_KEY", ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: r.LiteLLMAPIKeySecretRef.Name},
+				Key:                  r.LiteLLMAPIKeySecretRef.Key,
 			},
 		}})
 	}

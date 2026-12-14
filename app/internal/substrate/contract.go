@@ -77,10 +77,15 @@ type WorkOrder struct {
 
 // SpawnRequest is the POST /v1/actors body (contract §3.1).
 type SpawnRequest struct {
-	ActorTemplate  string            `json:"actorTemplate"`
-	Image          string            `json:"image"`
-	Skill          string            `json:"skill"`
-	WorkOrder      WorkOrder         `json:"workOrder"`
+	ActorTemplate string    `json:"actorTemplate"`
+	Image         string    `json:"image"`
+	Skill         string    `json:"skill"`
+	WorkOrder     WorkOrder `json:"workOrder"`
+	// ImageModel is the LiteLLM model alias the media actor's graphic skill
+	// generates the illustration through (ISI-8302), projected into the Job as
+	// MEDIA_IMAGE_MODEL. Empty omits the env so the skill falls back to the
+	// captioned card (fail safe). Inert for non-media templates.
+	ImageModel     string            `json:"imageModel,omitempty"`
 	MemoryRef      MemoryRef         `json:"memoryRef,omitempty"`
 	WorkerSelector map[string]string `json:"workerSelector,omitempty"`
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`
@@ -111,6 +116,7 @@ type Actor struct {
 	Image          string            `json:"image"`
 	Skill          string            `json:"skill"`
 	WorkOrder      WorkOrder         `json:"workOrder"`
+	ImageModel     string            `json:"imageModel,omitempty"`
 	MemoryRef      MemoryRef         `json:"memoryRef"`
 	WorkerSelector map[string]string `json:"workerSelector,omitempty"`
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`

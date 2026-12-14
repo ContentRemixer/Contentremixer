@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
@@ -193,6 +194,8 @@ func main() {
 	var recycleDraftOwner string
 	var substrateEndpoint string
 	var mediaActorImage string
+	var mediaImageModel string
+	var agentNamespace string
 	var fulfillPollInterval time.Duration
 	var fulfillMaxRetries int
 	var enableLeaderElection bool
@@ -220,6 +223,10 @@ func main() {
 		"Substrate control-plane base URL (agentgateway front door, e.g. http://substrate.contentremixer.svc:8080). Set with --media-actor-image to flip the media template from a k8s-Job to a substrate actor (ISI-7397). Empty keeps the k8s-Job path.")
 	flag.StringVar(&mediaActorImage, "media-actor-image", os.Getenv("MEDIA_ACTOR_IMAGE"),
 		"Pinned media-actor workload image the substrate actor runs (ghcr.io/contentremixer/media-actor@sha256:…). Required alongside --substrate-endpoint to enable the substrate media path.")
+	flag.StringVar(&mediaImageModel, "media-image-model", os.Getenv("MEDIA_IMAGE_MODEL"),
+		"Default LiteLLM model alias the media actor's graphic skill generates illustrations through (ISI-8302), forwarded on spawn as MEDIA_IMAGE_MODEL. The `graphic` Agent CRD's modelProfile (when set, non-\"default\") overrides it. Empty keeps the skill on the captioned-card fallback.")
+	flag.StringVar(&agentNamespace, "agent-namespace", os.Getenv("AGENT_NAMESPACE"),
+		"Namespace Agent CRs live in, for resolving the `graphic` Agent's modelProfile override (ISI-8302). Defaults to the pod namespace (POD_NAMESPACE) when empty.")
 	flag.DurationVar(&fulfillPollInterval, "fulfill-poll-interval", envDuration("FULFILL_POLL_INTERVAL", fulfill.DefaultPollInterval),
 		"How often the fulfillment consumer (ISI-8135 S3) lists `requested` agent-requests to dispatch. Only active when the content DSN is set.")
 	flag.IntVar(&fulfillMaxRetries, "fulfill-max-retries", envInt("FULFILL_MAX_RETRIES", fulfill.DefaultMaxRetries),
@@ -543,13 +550,24 @@ func main() {
 				// (S4 AC3). Same token-projection ref as the recycle media path.
 				var mediaFulfiller dispatch.Fulfiller
 				if substrateEndpoint != "" && mediaActorImage != "" {
+					// Model-backed graphic generation (ISI-8302): resolve the image
+					// model alias the actor generates through. The default comes from
+					// --media-image-model; the `graphic` Agent CRD's modelProfile (when
+					// set and not "default") overrides it live per fulfillment. Empty =>
+					// no model env => captioned-card fallback.
+					nsForAgent := agentNamespace
+					if nsForAgent == "" {
+						nsForAgent = os.Getenv("POD_NAMESPACE")
+					}
 					mediaFulfiller = dispatch.MediaFulfiller{
 						Client:         dispatch.NewSubstrateClient(substrateEndpoint),
 						Image:          mediaActorImage,
 						TokenSecretRef: mediaTokenSecretRef(),
+						Model:          graphicModelResolver(mgr.GetAPIReader(), nsForAgent, mediaImageModel),
 					}
 					setupLog.Info("fulfillment media path enabled (design-kind via substrate actor)",
-						"endpoint", substrateEndpoint, "image", mediaActorImage)
+						"endpoint", substrateEndpoint, "image", mediaActorImage,
+						"defaultModel", mediaImageModel, "agentNamespace", nsForAgent)
 				}
 				consumer := &fulfill.Consumer{
 					Store:          contentStore,
@@ -649,6 +667,50 @@ func mediaTokenSecretRef() *dispatch.SecretRef {
 		return nil
 	}
 	return &dispatch.SecretRef{Name: name, Key: key}
+}
+
+// graphicModelResolver builds the MediaFulfiller.Model hook (ISI-8302): it
+// returns the LiteLLM model alias the media actor's graphic skill generates
+// through, resolving fresh on each design fulfillment. The default alias wins
+// unless the `graphic` Agent CRD carries an explicit modelProfile override (a
+// non-empty, non-"default" value — "default" stays on the operator default
+// because the system-default ModelProfile is a text model, not an image one).
+// A read error or no graphic Agent degrades to the default; an empty result
+// (no default and no override) omits the model env, so the skill falls back to
+// the captioned card (fail safe).
+//
+// The read uses the direct API reader, not the manager cache: design
+// fulfillment is infrequent and this avoids a standing Agent informer in an
+// operator that otherwise never watches Agents.
+//
+// ponytail: resolves per-fulfillment with a direct List; if design throughput
+// ever grows hot, cache the alias with a short TTL rather than Listing each time.
+func graphicModelResolver(reader client.Reader, namespace, defaultAlias string) func(context.Context) string {
+	defaultAlias = strings.TrimSpace(defaultAlias)
+	return func(ctx context.Context) string {
+		if namespace == "" {
+			return defaultAlias
+		}
+		var agents contentremixerv1alpha1.AgentList
+		if err := reader.List(ctx, &agents, client.InNamespace(namespace)); err != nil {
+			logf.FromContext(ctx).V(1).Info("graphic model resolve: list agents failed; using default",
+				"err", err, "default", defaultAlias)
+			return defaultAlias
+		}
+		for i := range agents.Items {
+			a := &agents.Items[i]
+			if a.Spec.SkillKind != contentremixerv1alpha1.SkillKindGraphic {
+				continue
+			}
+			if mp := strings.TrimSpace(a.Spec.ModelProfile); mp != "" && mp != "default" {
+				return mp
+			}
+			// A graphic Agent on the "default"/empty profile defers to the
+			// operator default; keep scanning in case another graphic Agent
+			// carries an explicit override.
+		}
+		return defaultAlias
+	}
 }
 
 // envInt returns the integer value of env var key, or def when unset/unparseable.

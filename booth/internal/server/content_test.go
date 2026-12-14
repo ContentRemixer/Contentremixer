@@ -206,6 +206,16 @@ func (f *memRepo) SetCommentResolved(_ context.Context, id, contentID string, re
 	return c, nil
 }
 
+func (f *memRepo) SetCommentAssignee(_ context.Context, id, contentID string, a *appcontent.Assignee) (appcontent.Comment, error) {
+	c, ok := f.comments[id]
+	if !ok || c.ContentID != contentID {
+		return appcontent.Comment{}, content.ErrNotFound
+	}
+	c.Assignee = a
+	f.comments[id] = c
+	return c, nil
+}
+
 func (f *memRepo) InsertThread(_ context.Context, t appcontent.ReviewThread, first appcontent.ReviewMessage) error {
 	f.threads[t.ID] = t
 	f.messages[t.ID] = append(f.messages[t.ID], first)
@@ -531,6 +541,85 @@ func TestContentRoutes_Lifecycle(t *testing.T) {
 	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, alice, `{"status":"accepted"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner accept: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestContentRoutes_RepliesAndAssign covers the ISI-8261 WS1 routes over HTTP:
+// a reply created via parentId nests under its root in the list-with-replies
+// view, the owner can assign/unassign a thread, and a stranger is refused.
+func TestContentRoutes_RepliesAndAssign(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+	bob := tokenFor(t, codec, "bob", auth.RoleDevRel)
+
+	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"notes","bodyMd":"# intro"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create content: %d %s", rec.Code, rec.Body.String())
+	}
+	var doc appcontent.Content
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	// Root comment, then a reply to it via parentId.
+	rec = do(t, h, "POST", "/v1/content/"+doc.ID+"/comments", alice, `{"body":"tighten","anchor":{"start":0,"end":6}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("root comment: %d %s", rec.Code, rec.Body.String())
+	}
+	var root appcontent.Comment
+	if err := json.Unmarshal(rec.Body.Bytes(), &root); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(t, h, "POST", "/v1/content/"+doc.ID+"/comments", alice, `{"body":"agreed","parentId":"`+root.ID+`"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("reply: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// list-with-replies nests the reply under its root.
+	rec = do(t, h, "GET", "/v1/content/"+doc.ID+"/comments", alice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	var threads []appcontent.Comment
+	if err := json.Unmarshal(rec.Body.Bytes(), &threads); err != nil {
+		t.Fatal(err)
+	}
+	if len(threads) != 1 || len(threads[0].Replies) != 1 || threads[0].Replies[0].Body != "agreed" {
+		t.Fatalf("replies not nested: %+v", threads)
+	}
+
+	// Owner assigns the thread to an agent; it round-trips.
+	rec = do(t, h, "POST", "/v1/content/"+doc.ID+"/comments/"+root.ID+"/assign", alice,
+		`{"assignee":{"kind":"agent","ref":"content-writer","label":"Content Writer"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign: %d %s", rec.Code, rec.Body.String())
+	}
+	var assigned appcontent.Comment
+	if err := json.Unmarshal(rec.Body.Bytes(), &assigned); err != nil {
+		t.Fatal(err)
+	}
+	if assigned.Assignee == nil || assigned.Assignee.Ref != "content-writer" {
+		t.Fatalf("assignee not set: %+v", assigned.Assignee)
+	}
+
+	// A stranger (not §6.3-admitted to the doc) is refused.
+	rec = do(t, h, "POST", "/v1/content/"+doc.ID+"/comments/"+root.ID+"/assign", bob,
+		`{"assignee":{"kind":"agent","ref":"content-writer","label":"Content Writer"}}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("stranger assign: want 403, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unassign (null assignee) clears it.
+	rec = do(t, h, "POST", "/v1/content/"+doc.ID+"/comments/"+root.ID+"/assign", alice, `{"assignee":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unassign: %d %s", rec.Code, rec.Body.String())
+	}
+	var cleared appcontent.Comment
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Assignee != nil {
+		t.Fatalf("assignee not cleared: %+v", cleared.Assignee)
 	}
 }
 

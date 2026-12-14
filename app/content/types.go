@@ -407,6 +407,26 @@ type Comment struct {
 	Mentions      []Mention `json:"mentions,omitempty"`
 	Resolved      bool      `json:"resolved"`
 	CreatedAt     time.Time `json:"createdAt"`
+	// ParentID links a reply to its root comment (ISI-8261 WS1, spec §2: every
+	// comment is a thread; a reply is a child of the root). Empty on a root.
+	ParentID string `json:"parentId,omitempty"`
+	// Assignee is the one DevRel/Admin/Agent a thread (root) is handed to
+	// (spec §4). Nil = unassigned. Only meaningful on a root comment.
+	Assignee *Assignee `json:"assignee,omitempty"`
+	// Replies are a root's ordered reply chain, oldest-first. Populated by the
+	// list-comments-with-replies path (nested view); empty on a reply itself.
+	Replies []Comment `json:"replies,omitempty"`
+}
+
+// Assignee is who a comment thread is handed to (ISI-8261 WS1, spec §4). Kind
+// reuses the @mention namespace — MentionAgent for a specific agent persona,
+// MentionPerson for a human (DevRel/Admin are person-role audiences, spec §4).
+// Ref is the directory id (agent://<ref> / person://<ref>); Label is the display
+// name captured at assign time. Assigning an agent is the hook WS2 dispatches on.
+type Assignee struct {
+	Kind  MentionKind `json:"kind"`
+	Ref   string      `json:"ref"`
+	Label string      `json:"label"`
 }
 
 // ReviewThread is one peer-review thread on a document. Messages carry the

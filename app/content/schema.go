@@ -79,6 +79,20 @@ ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS mentions JSONB;
 -- the new struct field with no migration.
 ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS anchor_stale BOOLEAN NOT NULL DEFAULT false;
 
+-- ISI-8261 (WS1): threaded replies + assignment on comments (unified comment
+-- model, spec §2/§3). A reply is a comment whose parent_comment_id points at the
+-- root (self-ref, ON DELETE CASCADE so deleting a thread drops its replies);
+-- existing rows keep NULL and read back as roots. assignee_* carries the one
+-- assignee a thread (root) can have: kind is the mention namespace
+-- ('agent'|'person' — DevRel/Admin are person-role audiences, spec §4), ref is
+-- the directory id, label the display name. Additive + idempotent; pre-ISI-8261
+-- rows read back empty assignee (unassigned).
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS parent_comment_id TEXT REFERENCES booth.comments(id) ON DELETE CASCADE;
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS assignee_kind  TEXT NOT NULL DEFAULT '';
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS assignee_ref   TEXT NOT NULL DEFAULT '';
+ALTER TABLE booth.comments ADD COLUMN IF NOT EXISTS assignee_label TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS comments_parent_idx ON booth.comments (parent_comment_id);
+
 -- Peer-review threads and their messages.
 CREATE TABLE IF NOT EXISTS booth.review_threads (
     id         TEXT        PRIMARY KEY,

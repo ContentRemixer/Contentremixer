@@ -36,6 +36,7 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	mux.Handle("GET /v1/content/{id}/comments", s.protect(s.listComments))
 	mux.Handle("POST /v1/content/{id}/comments", s.protect(s.createComment))
 	mux.Handle("POST /v1/content/{id}/comments/{commentId}/resolve", s.protect(s.resolveComment))
+	mux.Handle("POST /v1/content/{id}/comments/{commentId}/assign", s.protect(s.assignComment))
 	mux.Handle("GET /v1/content/{id}/reviews", s.protect(s.listReviews))
 	mux.Handle("POST /v1/content/{id}/reviews", s.protect(s.createReview))
 	mux.Handle("POST /v1/content/{id}/reviews/{threadId}/resolve", s.protect(s.resolveReview))
@@ -315,6 +316,28 @@ func (s *Server) resolveComment(w http.ResponseWriter, r *http.Request) {
 		resolved = *req.Resolved
 	}
 	c, err := s.content.ResolveComment(r.Context(), sess, r.PathValue("id"), r.PathValue("commentId"), resolved)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// assignComment sets or clears a comment thread's assignee (ISI-8261 WS1). The
+// body is {"assignee": {kind,ref,label}} to assign, or {"assignee": null} (or an
+// empty body) to unassign. Only the thread owner or an admin may (re)assign.
+func (s *Server) assignComment(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	var req content.AssignCommentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	c, err := s.content.AssignComment(r.Context(), sess, r.PathValue("id"), r.PathValue("commentId"), req.Assignee)
 	if err != nil {
 		s.writeContentErr(w, err)
 		return

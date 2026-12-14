@@ -199,6 +199,19 @@ export interface Mention {
   end: number;
 }
 
+/**
+ * Who a comment thread is handed to (ISI-8261 WS1, UX spec §4). Mirrors
+ * app/content.Assignee. kind reuses the @mention namespace — "agent" for a
+ * specific persona, "person" for a human (DevRel/Admin are person-role
+ * audiences); ref is the directory id, label the display name. Assigning an
+ * agent is the hook WS2 dispatches on.
+ */
+export interface Assignee {
+  kind: MentionKind;
+  ref: string;
+  label: string;
+}
+
 export interface Comment {
   id: string;
   contentId: string;
@@ -208,6 +221,12 @@ export interface Comment {
   mentions?: Mention[];
   resolved: boolean;
   createdAt: string;
+  /** Set on a reply; links it to its root comment (ISI-8261 WS1). */
+  parentId?: string;
+  /** The one assignee a thread (root) is handed to; absent = unassigned. */
+  assignee?: Assignee;
+  /** A root's ordered reply chain (list-with-replies view); absent on a reply. */
+  replies?: Comment[];
 }
 
 /** One row of the @mention directory (GET /v1/mention-directory). */
@@ -347,6 +366,20 @@ export interface CreateCommentRequest {
   anchor: Anchor;
   /** Structured @mention spans parsed from body at submit (plan §6 P2). */
   mentions?: Mention[];
+  /**
+   * Set to reply to a root comment (ISI-8261 WS1). A reply inherits the root's
+   * anchor (its own anchor is ignored); replying to a reply is rejected.
+   */
+  parentId?: string;
+}
+
+/**
+ * POST /v1/content/{id}/comments/{commentId}/assign payload (ISI-8261 WS1). A
+ * null/undefined assignee unassigns; a set assignee hands the thread to that
+ * DevRel/Admin/Agent. Only the thread owner or an admin may (re)assign.
+ */
+export interface AssignCommentRequest {
+  assignee: Assignee | null;
 }
 
 export interface CreateReviewRequest {

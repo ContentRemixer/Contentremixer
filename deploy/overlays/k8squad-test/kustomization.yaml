@@ -166,13 +166,23 @@ patches:
           #     Service DNS directly, NOT the kgateway Gateway — the agentgateway
           #     front-door path is still in flight (ISI-8173/ISI-8176); the
           #     operator->CP hop is in-cluster and needs no L7 edge.
-          #   - MEDIA_ACTOR_IMAGE: the ISI-8177 cap-fixed Graphic Designer image
-          #     (800px RENDER_MAX_WIDTH + 512KiB data-URL cap). Digest-pinned so
-          #     the dispatched actor Job is immutable.
+          #   - MEDIA_ACTOR_IMAGE: ISI-8301 (deploy ISI-8293/WS-B1) bumps the
+          #     Graphic Designer image from the ISI-8177 captioned-card build
+          #     (sha256:64267dd2…) to the ISI-8298 model-backed generator
+          #     sha-51e45bba92a4 / sha256:1350209e… (LLM→SVG via svggen). Digest-
+          #     pinned so the dispatched actor Job is immutable; the multi-arch
+          #     index was verified (anon manifest HTTP 200) before this pin.
+          #   - MEDIA_IMAGE_MODEL: ISI-8302 seam — the LiteLLM chat alias the
+          #     generator renders the SVG through. Set to `default` (the served
+          #     chat route). Empty keeps the skill on the captioned-card fallback,
+          #     so this is what activates the real graphic generator. LITELLM_*
+          #     are injected by the operator (ISI-8302) alongside it.
           - name: SUBSTRATE_ENDPOINT
             value: "http://substrate-control-plane.contentremixer.svc.cluster.local:8080"
           - name: MEDIA_ACTOR_IMAGE
-            value: "ghcr.io/contentremixer/media-actor@sha256:64267dd28bd5105885356659a5d58cf98c15eb5ca041c8c387e2be94e317b7d8"
+            value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
+          - name: MEDIA_IMAGE_MODEL
+            value: "default"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
@@ -657,7 +667,16 @@ images:
     # never sets it. Tracked for engineering as a blocker on ISI-8265. The booth
     # FE/BE (replies, assignment, lifecycle chips) and migrations are unaffected
     # and strictly newer than 7a808111b671, so this pin stands.
-    newTag: sha-f689b322d7ad
+    #
+    # ISI-8301 (deploy ISI-8293): bump f689b322d7ad -> 48774741ea85 (main HEAD,
+    # PR #237 merge). Carries WS-A1 retry_count reset (PR #236 — rework runs no
+    # longer cap+silently-fail on re-entry to `requested`) and WS-A2 FE rework-
+    # progress polling (PR #234 — regen progress appears without a manual reload),
+    # plus every booth/app commit since f689b322 (8277/8280/8287/8302). booth-
+    # image-publish.yml run for 48774741ea85 completed success; anon manifest
+    # HTTP 200 verified before this pin. Applied imperatively (rendered Deployment
+    # manifest, image-bump-only diff), NOT a broad apply -k (cm-hash caution).
+    newTag: sha-48774741ea85
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -835,7 +854,19 @@ images:
     # (LiteLLM) -> reply posted as child comment + parent auto-resolved -> request
     # delivered; test rows cleaned. Applied `kubectl set image` (ISI-8171 etcd-
     # overload caution), NOT a broad apply -k.
-    newTag: sha-841ed8ec736a
+    #
+    # ISI-8301 (deploy ISI-8293): bump 841ed8ec736a -> 48774741ea85 (main HEAD,
+    # PR #237 merge). Authoritative change is ISI-8302 (PR #237): the operator
+    # Spawn() now injects MEDIA_IMAGE_MODEL + LITELLM_ENDPOINT/LITELLM_API_KEY into
+    # the media-actor Job, which is what lets the ISI-8298 generator reach the
+    # LiteLLM gateway and emit a real SVG (the older operator never forwarded the
+    # model seam, so the skill always fell back to the captioned card). image-
+    # publish.yml run for 48774741ea85 completed success; content-operator anon
+    # manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin. Live
+    # rollout verified: operator pod 1/1, lease acquired ~80s after cutover,
+    # controllers started clean. Applied imperatively (rendered Deployment
+    # manifest), NOT a broad apply -k.
+    newTag: sha-48774741ea85
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

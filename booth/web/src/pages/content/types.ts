@@ -282,6 +282,11 @@ export interface AgentRequest {
   /** Set when the request was raised from a mention in a review thread; the
    * agent's deliverable posts back into this thread. */
   threadId?: string;
+  /** Set when the request was dispatched from a COMMENT-thread assignment
+   * (ISI-8262 WS2): the agent's deliverable posts back as a child comment and
+   * the comment is auto-resolved on deliver. Mutually exclusive with threadId.
+   * Drives the comment-thread agent-lifecycle chip (ISI-8264 WS4, spec §5). */
+  commentId?: string;
   /** First-class delivered-design asset (ISI-8207/8208 BE; ISI-8209 render).
    * Populated when a design was delivered (status delivered/accepted): the
    * generated image is a stored blob served by URL (assetUrl →

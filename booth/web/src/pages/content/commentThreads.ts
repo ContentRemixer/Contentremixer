@@ -2,7 +2,7 @@
 // the component so the state merges — which have a real failure mode — are
 // unit-checkable (commentThreads.selfcheck.ts).
 
-import type { Assignee, Comment } from "./types";
+import type { AgentRequest, Assignee, Comment, IllustrationStatus } from "./types";
 
 /**
  * Map an AssignAgent pick (the ui Mentionable/Assignee shape: id/name/isAgent)
@@ -36,4 +36,55 @@ export function applyRootUpdate(roots: Comment[], updated: Comment): Comment[] {
   return roots.map((c) =>
     c.id === updated.id ? { ...updated, replies: c.replies ?? updated.replies } : c,
   );
+}
+
+/** A comment thread's agent-lifecycle chip (spec §5), derived from the linked
+ * AgentRequest's status. */
+export interface LifecycleChip {
+  label: string;
+  tone: "info" | "success" | "warning";
+  /** A run is in flight (in_progress) — render a live dot. */
+  busy?: boolean;
+}
+
+/**
+ * Map a comment-linked AgentRequest status to its thread lifecycle chip
+ * (spec §5). Returns null for `cancelled` (the thread reads as unassigned /
+ * reopened). `delivered`/`accepted` coincide with the comment being
+ * auto-resolved (WS2), where the CommentThread already shows Resolved/Reopen —
+ * callers gate on `comment.resolved` so the chip only fronts the pre-resolution
+ * states (assigned / working / failed).
+ */
+export function lifecycleChip(status: IllustrationStatus): LifecycleChip | null {
+  switch (status) {
+    case "requested":
+      return { label: "Assigned", tone: "info" };
+    case "in_progress":
+      return { label: "Agent working…", tone: "info", busy: true };
+    case "delivered":
+      return { label: "Replied", tone: "info" };
+    case "accepted":
+      return { label: "Resolved", tone: "success" };
+    case "failed":
+      return { label: "Run failed", tone: "warning" };
+    case "cancelled":
+      return null;
+  }
+}
+
+/**
+ * Index the most-recent comment-linked AgentRequest by commentId (latest
+ * updatedAt wins — a re-dispatch supersedes), so each thread can look up its
+ * live lifecycle state. Requests without a commentId (design/thread work) are
+ * skipped; callers also use the presence of a commentId to keep those out of
+ * the Art tab (ISI-8262 comment tasks are not illustrations).
+ */
+export function agentRequestsByComment(reqs: AgentRequest[]): Record<string, AgentRequest> {
+  const out: Record<string, AgentRequest> = {};
+  for (const r of reqs) {
+    if (!r.commentId) continue;
+    const cur = out[r.commentId];
+    if (!cur || r.updatedAt > cur.updatedAt) out[r.commentId] = r;
+  }
+  return out;
 }

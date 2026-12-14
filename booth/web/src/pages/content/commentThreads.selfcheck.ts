@@ -4,8 +4,14 @@
 // It fails loudly (throws) if reply-nesting, assignee mapping, or the
 // reply-preserving root update regresses.
 
-import { appendReply, applyRootUpdate, toAssignee } from "./commentThreads";
-import type { Comment } from "./types";
+import {
+  appendReply,
+  applyRootUpdate,
+  toAssignee,
+  lifecycleChip,
+  agentRequestsByComment,
+} from "./commentThreads";
+import type { AgentRequest, Comment } from "./types";
 
 function assert(ok: boolean, label: string) {
   if (!ok) throw new Error(`FAIL: ${label}`);
@@ -60,5 +66,25 @@ assert(assigned[0].replies!.length === 2, "applyRootUpdate keeps replies through
 // When the root had no local replies, fall back to whatever the server sent.
 const fresh = applyRootUpdate([root("r9")], root("r9", { replies: [root("srv")] }));
 assert(fresh[0].replies!.length === 1 && fresh[0].replies![0].id === "srv", "applyRootUpdate falls back to server replies");
+
+// lifecycleChip: status → chip (spec §5); cancelled renders nothing.
+assert(lifecycleChip("requested")!.label === "Assigned", "lifecycleChip(requested)=Assigned");
+assert(lifecycleChip("in_progress")!.busy === true, "lifecycleChip(in_progress) is a live/busy dot");
+assert(lifecycleChip("failed")!.tone === "warning", "lifecycleChip(failed)=warning");
+assert(lifecycleChip("cancelled") === null, "lifecycleChip(cancelled)=null (reads as unassigned)");
+
+// agentRequestsByComment: index by commentId, latest updatedAt wins, skip
+// requests with no commentId (design/thread work stays in the Art tab).
+const ar = (over: Partial<AgentRequest>): AgentRequest => ({
+  id: "x", contentId: "c1", owner: "alice", assignedAgent: "Content Writer",
+  kind: "generic", status: "requested", brief: "", createdAt: "", updatedAt: "", ...over,
+});
+const idx = agentRequestsByComment([
+  ar({ id: "req-old", commentId: "cm1", status: "failed", updatedAt: "2026-12-14T01:00:00Z" }),
+  ar({ id: "req-new", commentId: "cm1", status: "in_progress", updatedAt: "2026-12-14T02:00:00Z" }),
+  ar({ id: "design1", status: "delivered", updatedAt: "2026-12-14T03:00:00Z" }), // no commentId
+]);
+assert(idx["cm1"].id === "req-new", "agentRequestsByComment: latest updatedAt wins");
+assert(Object.keys(idx).length === 1, "agentRequestsByComment: skips requests with no commentId");
 
 console.log("commentThreads.selfcheck: all assertions passed");

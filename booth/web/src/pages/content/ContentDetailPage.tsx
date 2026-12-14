@@ -58,7 +58,7 @@ import { InsertDesignDialog } from "./InsertDesignDialog";
 import type { InsertPlacement } from "./InsertDesignDialog";
 import { RequestChangesDialog } from "./RequestChangesDialog";
 import { insertImageIntoBody } from "./insertImage";
-import { appendReply, applyRootUpdate } from "./commentThreads";
+import { appendReply, applyRootUpdate, agentRequestsByComment } from "./commentThreads";
 import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
@@ -794,6 +794,12 @@ export function ContentDetailPage() {
   const openThreadCount =
     comments.filter((c) => !c.resolved).length +
     reviews.filter((t) => t.status !== "resolved").length;
+  // Comment-dispatched agent tasks (ISI-8262 WS2) ride the same AgentRequest
+  // table but belong to a comment thread, not the Art rail. Split them: the Art
+  // tab shows only design/thread requests (no commentId); comment-linked ones
+  // drive their thread's §5 lifecycle chip (ISI-8264 WS4).
+  const artRequests = useMemo(() => illustrations.filter((r) => !r.commentId), [illustrations]);
+  const agentByComment = useMemo(() => agentRequestsByComment(illustrations), [illustrations]);
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
   // Edit gate (ISI-8181 S3, plan decision Q2): the body is editable while a
@@ -1099,7 +1105,7 @@ export function ContentDetailPage() {
                   </span>
                 ) : null}
               </TabsTrigger>
-              <TabsTrigger value="art">Art ({illustrations.length})</TabsTrigger>
+              <TabsTrigger value="art">Art ({artRequests.length})</TabsTrigger>
               <TabsTrigger value="history">History ({revisions.length})</TabsTrigger>
             </TabsList>
 
@@ -1142,6 +1148,7 @@ export function ContentDetailPage() {
                 onResolve={resolveComment}
                 onReply={replyComment}
                 onAssign={assignComment}
+                agentByComment={agentByComment}
               />
               <div className="flex flex-col gap-2">
                 <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
@@ -1234,7 +1241,7 @@ export function ContentDetailPage() {
 
             <TabsContent value="art" className="mt-4">
               <IllustrationList
-                requests={illustrations}
+                requests={artRequests}
                 busyId={illusBusyId}
                 editable={editable}
                 onUpdateStatus={updateIllustration}

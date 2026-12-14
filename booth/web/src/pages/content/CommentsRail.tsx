@@ -1,9 +1,9 @@
 import { cx, CommentComposer, CommentThread, Button, Badge, AssignAgent } from "../../ui";
 import type { Mentionable, MentionSpan } from "../../ui";
 import { SparkleIcon } from "../../components/icons";
-import { toAssignee } from "./commentThreads";
+import { toAssignee, lifecycleChip } from "./commentThreads";
 import { timeAgo } from "./time";
-import type { Comment, Anchor, Assignee } from "./types";
+import type { AgentRequest, Comment, Anchor, Assignee } from "./types";
 
 // Comments rail for the B3 reader: the list of anchored comment threads plus,
 // when the reader has a live selection, a composer to file a new one against it.
@@ -32,6 +32,10 @@ export interface CommentsRailProps {
   replyBusyId?: string | null;
   /** Thread currently awaiting an (un)assign round-trip. */
   assignBusyId?: string | null;
+  /** Live agent-lifecycle state per thread, keyed by comment id: the
+   * most-recent comment-linked AgentRequest (ISI-8262 WS2). Drives the §5
+   * status chip. Absent/empty when no thread has been handed to an agent. */
+  agentByComment?: Record<string, AgentRequest>;
   onFocus: (commentId: string) => void;
   onSubmit: (body: string, mentions: MentionSpan[]) => void;
   onCancelCompose: () => void;
@@ -57,6 +61,32 @@ function AssigneeChip({ assignee }: { assignee: Assignee }) {
   return <Badge tone="neutral">{assignee.label}</Badge>;
 }
 
+// The agent-lifecycle state of an agent-assigned thread (spec §5), derived from
+// the linked AgentRequest's status (requested→Assigned, in_progress→working,
+// failed→run failed). Shown only pre-resolution — once WS2 auto-resolves the
+// comment on deliver, the CommentThread's Resolved/Reopen footer takes over.
+function LifecycleBadge({ req }: { req: AgentRequest }) {
+  const chip = lifecycleChip(req.status);
+  if (!chip) return null;
+  return (
+    <Badge tone={chip.tone} dot={chip.busy}>
+      {chip.label}
+    </Badge>
+  );
+}
+
+// Compose the thread-header status: the assignee identity, plus the live agent
+// lifecycle chip when a thread was handed to an agent and is still open.
+function threadStatus(c: Comment, req: AgentRequest | undefined) {
+  if (!c.assignee && !req) return undefined;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {c.assignee ? <AssigneeChip assignee={c.assignee} /> : null}
+      {req && !c.resolved ? <LifecycleBadge req={req} /> : null}
+    </span>
+  );
+}
+
 export function CommentsRail({
   comments,
   pendingAnchor,
@@ -67,6 +97,7 @@ export function CommentsRail({
   busyCommentId,
   replyBusyId,
   assignBusyId,
+  agentByComment,
   onFocus,
   onSubmit,
   onCancelCompose,
@@ -144,7 +175,7 @@ export function CommentsRail({
               className={cx("w-full", stale && "opacity-70")}
               comments={items}
               mentionables={mentionables}
-              statusChip={c.assignee ? <AssigneeChip assignee={c.assignee} /> : undefined}
+              statusChip={threadStatus(c, agentByComment?.[c.id])}
               // Re-assignment is allowed while a thread is open (spec §4); once
               // resolved the picker is hidden to keep the closed card tidy.
               assignControl={

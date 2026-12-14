@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
+  cx,
   Badge,
   Button,
   Input,
@@ -50,9 +51,11 @@ import { InsertDesignDialog } from "./InsertDesignDialog";
 import type { InsertPlacement } from "./InsertDesignDialog";
 import { RequestChangesDialog } from "./RequestChangesDialog";
 import { insertImageIntoBody } from "./insertImage";
+import { appendReply, applyRootUpdate } from "./commentThreads";
 import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
+  Assignee,
   Comment,
   Content,
   ContentStatus,
@@ -137,6 +140,8 @@ export function ContentDetailPage() {
 
   const [commentBusy, setCommentBusy] = useState(false);
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
+  const [replyBusyId, setReplyBusyId] = useState<string | null>(null);
+  const [assignBusyId, setAssignBusyId] = useState<string | null>(null);
   const [busyThreadId, setBusyThreadId] = useState<string | null>(null);
   const [reviewCreating, setReviewCreating] = useState(false);
   const [illusBusyId, setIllusBusyId] = useState<string | null>(null);
@@ -415,11 +420,50 @@ export function ContentDetailPage() {
     setBusyCommentId(commentId);
     try {
       const updated = await contentApi.resolveComment(id, commentId, resolved);
-      setComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      // resolveComment returns the root without its reply chain; preserve the
+      // locally-nested replies so resolving/reopening never drops them.
+      setComments((prev) => applyRootUpdate(prev, updated));
     } catch (err) {
       toast({ tone: "warning", title: "Could not update comment", description: errMsg(err) });
     } finally {
       setBusyCommentId(null);
+    }
+  }
+
+  // Post a reply onto a root comment thread (ISI-8264 WS4). The server inherits
+  // the root's anchor; the returned reply is nested into the root's reply chain
+  // so the thread re-renders without a full reload.
+  async function replyComment(commentId: string, text: string, mentions: MentionSpan[]) {
+    setReplyBusyId(commentId);
+    try {
+      const reply = await contentApi.replyComment(
+        id,
+        commentId,
+        text,
+        mentions.length > 0 ? mentions : undefined,
+      );
+      setComments((prev) => appendReply(prev, commentId, reply));
+    } catch (err) {
+      toast({ tone: "warning", title: "Could not post reply", description: errMsg(err) });
+    } finally {
+      setReplyBusyId(null);
+    }
+  }
+
+  // Set (or, with a null assignee, clear) a comment thread's assignee (ISI-8264
+  // WS4, spec §4). Assigning an agent is the hook WS2 dispatches an AgentRequest
+  // on; here WS4 only persists the assignee and reflects it on the thread.
+  async function assignComment(commentId: string, assignee: Assignee | null) {
+    setAssignBusyId(commentId);
+    try {
+      const updated = await contentApi.assignComment(id, commentId, assignee);
+      // Preserve the locally-nested reply chain: the assign endpoint returns the
+      // root without its replies populated.
+      setComments((prev) => applyRootUpdate(prev, updated));
+    } catch (err) {
+      toast({ tone: "warning", title: "Could not assign comment", description: errMsg(err) });
+    } finally {
+      setAssignBusyId(null);
     }
   }
 
@@ -727,6 +771,11 @@ export function ContentDetailPage() {
   // Only blocking findings (block/unknown severity, unwaived) gate publish; warn
   // is advisory (findingBlocks mirrors the server gate, ISI-8053).
   const unresolvedFindings = findings.filter(findingBlocks).length;
+  // Comments tab count = open threads across both surfaces (spec §6): open
+  // anchored comment threads plus open general (review) threads.
+  const openThreadCount =
+    comments.filter((c) => !c.resolved).length +
+    reviews.filter((t) => t.status !== "resolved").length;
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
   // Edit gate (ISI-8181 S3, plan decision Q2): the body is editable while a
@@ -1001,9 +1050,27 @@ export function ContentDetailPage() {
         <aside className="lg:sticky lg:top-4 lg:self-start">
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList className="w-full">
-              <TabsTrigger value="comments">Comments ({comments.length})</TabsTrigger>
+              {/* Comments count = open threads, anchored + general combined
+                  (spec §6): the one conversation surface. */}
+              <TabsTrigger value="comments">Comments ({openThreadCount})</TabsTrigger>
+              {/* Review is the gate, not a discussion list (spec §6): no thread
+                  count — a verdict dot (pending/approved) plus the scrub
+                  findings-to-resolve pill. */}
               <TabsTrigger value="review">
-                Review ({reviews.length})
+                Review
+                <span
+                  className={cx(
+                    "ml-1 inline-block h-1.5 w-1.5 rounded-full",
+                    content.status === "approved" || content.status === "published"
+                      ? "bg-success"
+                      : "bg-text-muted/50",
+                  )}
+                  title={
+                    content.status === "approved" || content.status === "published"
+                      ? "Approved"
+                      : "Pending verdict"
+                  }
+                />
                 {unresolvedFindings > 0 ? (
                   <span
                     className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warn/15 px-1 text-[10px] font-semibold text-warn"
@@ -1032,7 +1099,11 @@ export function ContentDetailPage() {
               </div>
             ) : null}
 
-            <TabsContent value="comments" className="mt-4">
+            {/* Comments = the single conversation + task surface (spec §2/§6):
+                anchored comment threads (with replies + assignment) first, then
+                the general (unanchored) threads folded in from the former
+                "Review threads". Both read as one Comments list. */}
+            <TabsContent value="comments" className="mt-4 flex flex-col gap-5">
               <CommentsRail
                 comments={comments}
                 pendingAnchor={pendingAnchor}
@@ -1041,6 +1112,8 @@ export function ContentDetailPage() {
                 activeCommentId={activeCommentId}
                 busy={commentBusy}
                 busyCommentId={busyCommentId}
+                replyBusyId={replyBusyId}
+                assignBusyId={assignBusyId}
                 onFocus={setActiveCommentId}
                 onSubmit={submitComment}
                 onCancelCompose={() => {
@@ -1048,7 +1121,23 @@ export function ContentDetailPage() {
                   setComposerSeed("");
                 }}
                 onResolve={resolveComment}
+                onReply={replyComment}
+                onAssign={assignComment}
               />
+              <div className="flex flex-col gap-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                  General threads
+                </p>
+                <ReviewThreadList
+                  threads={reviews}
+                  mentionables={mentionables}
+                  busyThreadId={busyThreadId}
+                  creating={reviewCreating}
+                  onReply={replyReview}
+                  onResolve={resolveReview}
+                  onCreate={createReview}
+                />
+              </div>
             </TabsContent>
 
             <TabsContent value="review" className="mt-4 flex flex-col gap-4">
@@ -1081,16 +1170,6 @@ export function ContentDetailPage() {
                   else if (note.trim()) void createReview("Review note", note.trim());
                 }}
               />
-              <ReviewThreadList
-                threads={reviews}
-                mentionables={mentionables}
-                busyThreadId={busyThreadId}
-                creating={reviewCreating}
-                onReply={replyReview}
-                onResolve={resolveReview}
-                onCreate={createReview}
-              />
-
               {/* Terminal action (C3, ISI-7970): approving opens exactly one PR
                   to the draft's target. Disabled — with the reason shown — until
                   the scrub gate is clear and a target is set. */}

@@ -22,6 +22,10 @@ type fakeStore struct {
 	rows     map[string]*appcontent.IllustrationRequest
 	threads  map[string]appcontent.ReviewThread
 	messages []appcontent.ReviewMessage
+	// comments / resolved record the comment-dispatch delivery (ISI-8262): the
+	// agent reply posted as a child comment and the auto-resolve flag by comment id.
+	comments []appcontent.Comment
+	resolved map[string]bool
 	// getThreadErr, when set for an id, is returned by GetThread.
 	getThreadErr map[string]error
 	// attachments / assetRefs record the first-class design-asset writes (ISI-8208)
@@ -37,6 +41,7 @@ func newFakeStore() *fakeStore {
 		getThreadErr: map[string]error{},
 		attachments:  map[string]appcontent.Attachment{},
 		assetRefs:    map[string]appcontent.AssetRef{},
+		resolved:     map[string]bool{},
 	}
 }
 
@@ -123,6 +128,26 @@ func (s *fakeStore) InsertMessage(_ context.Context, m appcontent.ReviewMessage)
 	return nil
 }
 
+func (s *fakeStore) InsertComment(_ context.Context, c appcontent.Comment) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Mirror the store's ON CONFLICT (id) DO NOTHING idempotency.
+	for _, existing := range s.comments {
+		if existing.ID == c.ID {
+			return nil
+		}
+	}
+	s.comments = append(s.comments, c)
+	return nil
+}
+
+func (s *fakeStore) SetCommentResolved(_ context.Context, id, contentID string, resolved bool) (appcontent.Comment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resolved[id] = resolved
+	return appcontent.Comment{ID: id, ContentID: contentID, Resolved: resolved}, nil
+}
+
 func (s *fakeStore) InsertAttachment(_ context.Context, a appcontent.Attachment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,6 +228,43 @@ func TestPollOnce_HappyPath(t *testing.T) {
 	}
 	if m.ThreadID != "thread-7" || m.AuthorSubject != "agent://writer" || m.Body != "Here is the tighter intro." {
 		t.Errorf("posted message mismatch: %+v", m)
+	}
+}
+
+// TestPollOnce_CommentDispatch proves ISI-8262 WS2 delivery: a request linked to
+// a COMMENT (CommentID set) posts its deliverable as a reply (child of the root
+// comment, authored by the agent) AND auto-resolves the comment, then advances to
+// delivered. No review-thread message is posted on this path.
+func TestPollOnce_CommentDispatch(t *testing.T) {
+	s := newFakeStore()
+	s.put(appcontent.IllustrationRequest{
+		ID: "comreq-c1", ContentID: "content-42", CommentID: "c1",
+		Kind: appcontent.KindGeneric, AssignedAgent: "Content Writer",
+		Brief: "please tighten this", Status: appcontent.IllustrationRequested,
+	})
+	f := &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "Tightened draft here.", Model: "claude-sonnet"}}
+
+	newConsumer(s, f, 3).pollOnce(context.Background())
+
+	if got := s.status("comreq-c1"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+	if len(s.messages) != 0 {
+		t.Fatalf("comment-dispatch must not post a review-thread message, got %d", len(s.messages))
+	}
+	if len(s.comments) != 1 {
+		t.Fatalf("want exactly one reply comment, got %d", len(s.comments))
+	}
+	reply := s.comments[0]
+	if reply.ParentID != "c1" || reply.ContentID != "content-42" ||
+		reply.AuthorSubject != "Content Writer" || reply.Body != "Tightened draft here." {
+		t.Fatalf("reply comment mismatch: %+v", reply)
+	}
+	if reply.ID != "fulfill-comment-comreq-c1-0" {
+		t.Fatalf("reply id not round-keyed: %q", reply.ID)
+	}
+	if !s.resolved["c1"] {
+		t.Fatalf("comment c1 was not auto-resolved")
 	}
 }
 

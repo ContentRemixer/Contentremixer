@@ -66,6 +66,15 @@ type Store interface {
 	// idempotent by message id (ON CONFLICT DO NOTHING), which the loop relies on
 	// for a crash-safe post-then-mark delivery.
 	InsertMessage(ctx context.Context, m appcontent.ReviewMessage) error
+	// InsertComment appends the deliverable as a reply in a COMMENT thread
+	// (ISI-8262 WS2: a request dispatched from a comment assignment). It is
+	// idempotent by comment id (ON CONFLICT DO NOTHING), so a crash-safe
+	// post-then-resolve-then-mark delivery never double-posts.
+	InsertComment(ctx context.Context, c appcontent.Comment) error
+	// SetCommentResolved flips a comment's resolved flag (ISI-8262): on delivery
+	// of a comment-dispatched request the loop auto-resolves the comment. It is
+	// naturally idempotent (a repeated SET resolved=true is a no-op).
+	SetCommentResolved(ctx context.Context, id, contentID string, resolved bool) (appcontent.Comment, error)
 	// InsertAttachment stores a design deliverable's bytes as a blob served by
 	// URL (ISI-8207/8208). Keyed on a deterministic id (asset-<requestID>) so a
 	// retried delivery UPSERTs the same row rather than leaking duplicate blobs.
@@ -300,7 +309,32 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 		return err
 	}
 
-	if req.ThreadID != "" {
+	if req.CommentID != "" {
+		// ISI-8262 (WS2): a request dispatched from a comment assignment delivers
+		// back into that COMMENT thread, not a review thread. Post the deliverable
+		// as a reply (child of the root comment) and auto-resolve the comment —
+		// BOTH before MarkDelivered, same fail-closed ordering as the thread path:
+		// a failure here leaves the row in_progress (requeued) rather than
+		// "delivered" with no reply / an un-resolved comment. The reply id is keyed
+		// on the request AND the rework round (count of revision notes) so a re-run
+		// after a reopen (RequeueByComment) posts a FRESH reply while a retry within
+		// the same round stays idempotent (InsertComment is ON CONFLICT DO NOTHING).
+		reply := appcontent.Comment{
+			ID:            fmt.Sprintf("fulfill-comment-%s-%d", req.ID, len(req.RevisionNotes)),
+			ContentID:     req.ContentID,
+			AuthorSubject: req.AssignedAgent,
+			Body:          deliverableBody(d, assetURL),
+			ParentID:      req.CommentID,
+		}
+		if err := c.Store.InsertComment(ctx, reply); err != nil {
+			return fmt.Errorf("insert deliverable reply: %w", err)
+		}
+		if _, err := c.Store.SetCommentResolved(ctx, req.CommentID, req.ContentID, true); err != nil {
+			return fmt.Errorf("auto-resolve comment: %w", err)
+		}
+		c.Log.Info("fulfillment: posted deliverable reply + auto-resolved comment",
+			"requestID", req.ID, "commentID", req.CommentID, "model", d.Model)
+	} else if req.ThreadID != "" {
 		// AC3 tenancy: re-assert the thread still belongs to this request's
 		// content immediately before posting, and REFUSE on mismatch. This is the
 		// review-critical invariant — enforced here and nowhere else.

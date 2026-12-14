@@ -319,6 +319,18 @@ func (f *memRepo) RequestChanges(_ context.Context, id string, note appcontent.R
 	return true, nil
 }
 
+func (f *memRepo) RequeueByComment(_ context.Context, commentID string, note appcontent.RevisionNote) (bool, error) {
+	for id, r := range f.requests {
+		if r.CommentID == commentID && r.Status == appcontent.IllustrationDelivered {
+			r.RevisionNotes = append(r.RevisionNotes, note)
+			r.Status = appcontent.IllustrationRequested
+			f.requests[id] = r
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (f *memRepo) SetIllustrationRequestThread(_ context.Context, id, threadID string) error {
 	r, ok := f.requests[id]
 	if !ok {

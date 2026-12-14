@@ -111,6 +111,11 @@ type Repository interface {
 	// requested (status-guarded, so a retry is a no-op). It reports whether this
 	// call fired the transition.
 	RequestChanges(ctx context.Context, id string, note appcontent.RevisionNote) (bool, error)
+	// RequeueByComment (ISI-8262 WS2) is the comment-reopen re-run: it moves the
+	// request linked to a reopened comment delivered → requested (appending the
+	// reopen note), reusing the ISI-8230 loop. No-op (fired=false) when the comment
+	// has no linked, delivered request.
+	RequeueByComment(ctx context.Context, commentID string, note appcontent.RevisionNote) (bool, error)
 	// SetIllustrationRequestThread (ISI-8256) links a review thread to an existing
 	// request row — used by request-changes when the request was created without
 	// one (standard UI flow) so feedback lands in a visible thread.
@@ -828,6 +833,19 @@ func (s *Store) ResolveComment(ctx context.Context, sess auth.Session, contentID
 		s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
 		return appcontent.Comment{}, err
 	}
+	// ISI-8262 (WS2): reopening an agent-resolved comment re-runs the agent.
+	// Reuse the ISI-8230 request-changes loop keyed on the comment — if a linked
+	// request is `delivered`, flip it back to `requested` (the reopen note becomes
+	// the revision feedback the consumer folds in, ISI-8232) so the fulfillment
+	// loop re-claims and re-runs it. A no-op when the comment has no linked
+	// delivered request, so it is safe on every reopen.
+	if !resolved {
+		note := appcontent.RevisionNote{Note: "(reopened for re-run)", By: sess.Subject, At: time.Now().UTC()}
+		if _, err := s.db.RequeueByComment(ctx, commentID, note); err != nil {
+			s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
+			return appcontent.Comment{}, err
+		}
+	}
 	s.audit(ctx, sess, verbUpdate, kindComment, commentID, true)
 	return c, nil
 }
@@ -878,6 +896,46 @@ func (s *Store) AssignComment(ctx context.Context, sess auth.Session, contentID,
 	if err != nil {
 		s.audit(ctx, sess, verbUpdate, kindComment, commentID, false)
 		return appcontent.Comment{}, err
+	}
+	// ISI-8262 (WS2): assigning an agent to a comment thread dispatches the
+	// existing fulfillment engine. Spawn a linked AgentRequest (kind=generic,
+	// routed purely by assigned agent) carrying the comment link; the fulfillment
+	// consumer claims it, runs the agent on the comment's ask, posts its reply
+	// back into this thread and auto-resolves the comment (consumer deliver()).
+	// The request id is keyed on the comment so re-asserting the SAME assignment
+	// is idempotent (InsertIllustrationRequest is ON CONFLICT DO NOTHING) and a
+	// reopen re-queues THIS row (RequeueByComment). Only an agent assignee
+	// dispatches; a person assignee / unassign is a plain assignment.
+	//
+	// ponytail: re-assigning an EXISTING linked request to a DIFFERENT agent, and
+	// cancelling it on unassign, are out of WS2's acceptance (assign→create,
+	// deliver→resolve, reopen→requeue). The idempotent create leaves the first
+	// agent's request in place; WS4 (lifecycle chips) owns re-route/cancel.
+	if a != nil && a.Kind == appcontent.MentionAgent {
+		brief := c.Body
+		if strings.TrimSpace(brief) == "" {
+			brief = "Address this comment thread."
+		}
+		agentLabel := a.Label
+		if agentLabel == "" {
+			agentLabel = a.Ref
+		}
+		r := appcontent.IllustrationRequest{
+			ID:            "comreq-" + commentID,
+			ContentID:     contentID,
+			OwnerSubject:  c.AuthorSubject, // the thread owner controls the lifecycle
+			AssignedAgent: agentLabel,
+			Kind:          appcontent.KindGeneric,
+			Status:        appcontent.IllustrationRequested,
+			Brief:         brief,
+			Anchor:        &c.Anchor,
+			CommentID:     commentID,
+		}
+		if err := s.db.InsertIllustrationRequest(ctx, r); err != nil {
+			s.audit(ctx, sess, verbCreate, kindIllustration, r.ID, false)
+			return appcontent.Comment{}, err
+		}
+		s.audit(ctx, sess, verbCreate, kindIllustration, r.ID, true)
 	}
 	s.audit(ctx, sess, verbUpdate, kindComment, commentID, true)
 	return c, nil

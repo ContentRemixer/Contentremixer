@@ -161,6 +161,15 @@ ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS asset_height IN
 -- array so successive rounds stay visible rather than overwriting. Additive +
 -- idempotent; pre-ISI-8230 rows read back NULL (an empty slice in the model).
 ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS revision_notes JSONB;
+-- ISI-8262 (WS2): a request dispatched from a COMMENT thread (assign-to-agent)
+-- links back to the root comment here, so on delivery the agent reply posts as a
+-- child comment and the comment is auto-resolved, and a reopen re-queues THIS row
+-- (RequeueByComment). ON DELETE SET NULL so dropping a comment orphans the link
+-- rather than cascading away the request. Additive + idempotent; NULL for every
+-- pre-ISI-8262 (review-thread / illustration) request.
+ALTER TABLE booth.illustration_requests ADD COLUMN IF NOT EXISTS comment_id TEXT REFERENCES booth.comments(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS illustration_requests_comment_idx
+    ON booth.illustration_requests (comment_id);
 CREATE INDEX IF NOT EXISTS illustration_requests_assignee_idx
     ON booth.illustration_requests (assigned_agent, status);
 CREATE INDEX IF NOT EXISTS illustration_requests_owner_idx

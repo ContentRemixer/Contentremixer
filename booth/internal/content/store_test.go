@@ -403,6 +403,23 @@ func (f *fakeRepo) RequestChanges(_ context.Context, id string, note appcontent.
 	return true, nil
 }
 
+func (f *fakeRepo) RequeueByComment(_ context.Context, commentID string, note appcontent.RevisionNote) (bool, error) {
+	if f.fail {
+		return false, errRepo
+	}
+	// Mirror the store's single status-guarded statement keyed on comment_id: only
+	// a linked `delivered` row transitions, so a reopen with no such row is a no-op.
+	for id, r := range f.requests {
+		if r.CommentID == commentID && r.Status == appcontent.IllustrationDelivered {
+			r.RevisionNotes = append(r.RevisionNotes, note)
+			r.Status = appcontent.IllustrationRequested
+			f.requests[id] = r
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (f *fakeRepo) SetIllustrationRequestThread(_ context.Context, id, threadID string) error {
 	if f.fail {
 		return errRepo
@@ -1001,6 +1018,76 @@ func TestGate_AssignComment(t *testing.T) {
 	// A comment can't be assigned through the wrong document id.
 	if _, err := s.AssignComment(ctx, admin("root"), other.ID, root.ID, agent); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-doc assign: want ErrNotFound, got %v", err)
+	}
+}
+
+// TestGate_AssignAgentDispatchesRequest covers ISI-8262 WS2: assigning an agent
+// to a comment spawns a linked, deterministic-id AgentRequest (kind=generic,
+// brief=comment body, owner=thread owner); re-asserting the same assignment is
+// idempotent; a person assignee dispatches nothing; and reopening the comment
+// after delivery re-queues the linked request (delivered → requested).
+func TestGate_AssignAgentDispatchesRequest(t *testing.T) {
+	s, repo, _ := newTestGate()
+	ctx := context.Background()
+	doc := mustCreate(t, s, devrel("alice"), "A1")
+	root, err := s.CreateComment(ctx, devrel("alice"), doc.ID, CreateCommentRequest{Body: "please tighten this"})
+	if err != nil {
+		t.Fatalf("root: %v", err)
+	}
+
+	// A person assignee is a plain assignment — no request dispatched.
+	person := &appcontent.Assignee{Kind: appcontent.MentionPerson, Ref: "bob", Label: "Bob"}
+	if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, person); err != nil {
+		t.Fatalf("assign person: %v", err)
+	}
+	if len(repo.requests) != 0 {
+		t.Fatalf("person assign dispatched a request: %+v", repo.requests)
+	}
+
+	// Assigning an agent spawns exactly one linked request.
+	agent := &appcontent.Assignee{Kind: appcontent.MentionAgent, Ref: "content-writer", Label: "Content Writer"}
+	if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, agent); err != nil {
+		t.Fatalf("assign agent: %v", err)
+	}
+	wantID := "comreq-" + root.ID
+	r, ok := repo.requests[wantID]
+	if !ok {
+		t.Fatalf("no request created with id %q; have %v", wantID, repo.requests)
+	}
+	if r.CommentID != root.ID || r.Kind != appcontent.KindGeneric || r.AssignedAgent != "Content Writer" ||
+		r.Status != appcontent.IllustrationRequested || r.Brief != "please tighten this" || r.OwnerSubject != "alice" {
+		t.Fatalf("request fields wrong: %+v", r)
+	}
+
+	// Re-asserting the same agent assignment is idempotent (ON CONFLICT DO NOTHING).
+	if _, err := s.AssignComment(ctx, devrel("alice"), doc.ID, root.ID, agent); err != nil {
+		t.Fatalf("re-assign agent: %v", err)
+	}
+	if len(repo.requests) != 1 {
+		t.Fatalf("re-assign spawned a duplicate request: %+v", repo.requests)
+	}
+
+	// Simulate the consumer delivering: the row is now `delivered`. Reopening the
+	// comment re-queues it (the ISI-8230 loop keyed on the comment, ISI-8262).
+	deliv := repo.requests[wantID]
+	deliv.Status = appcontent.IllustrationDelivered
+	repo.requests[wantID] = deliv
+	if _, err := s.ResolveComment(ctx, devrel("alice"), doc.ID, root.ID, false); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got := repo.requests[wantID]
+	if got.Status != appcontent.IllustrationRequested {
+		t.Fatalf("reopen did not re-queue: status=%s", got.Status)
+	}
+	if len(got.RevisionNotes) != 1 || got.RevisionNotes[0].By != "alice" {
+		t.Fatalf("reopen note not appended: %+v", got.RevisionNotes)
+	}
+	// Reopening again when NOT delivered is a safe no-op (no extra note).
+	if _, err := s.ResolveComment(ctx, devrel("alice"), doc.ID, root.ID, false); err != nil {
+		t.Fatalf("reopen no-op: %v", err)
+	}
+	if n := len(repo.requests[wantID].RevisionNotes); n != 1 {
+		t.Fatalf("reopen on non-delivered row re-queued: notes=%d", n)
 	}
 }
 

@@ -223,6 +223,33 @@ export function ContentDetailPage() {
     void reload();
   }, [reload]);
 
+  // Rework/delivery progress polling (ISI-8296). A design request sits in a
+  // non-terminal state ("requested" → "in_progress") while the fulfillment
+  // consumer runs the agent — on first delivery and, after Request changes
+  // (ISI-8233), on each rework round (~30s+ later). The consumer then flips the
+  // request to "delivered" and posts a new asset + comment. Without polling the
+  // user sees nothing until a manual reload, so a rework reads as "nothing
+  // happened" and a "failed" exhaustion stays silent. Refresh the requests (and
+  // comments, which carry the agent's new note) while any request is working;
+  // the effect keys off a derived boolean so a settled queue stops the timer.
+  // Mirrors the scrape-job polling in PersonaSourcesPanel.
+  const illusWorking = illustrations.some(
+    (r) => r.status === "requested" || r.status === "in_progress",
+  );
+  useEffect(() => {
+    if (!illusWorking) return;
+    const timer = window.setInterval(() => {
+      void Promise.allSettled([
+        contentApi.listIllustrationRequests(id),
+        contentApi.listComments(id),
+      ]).then(([ir, cs]) => {
+        if (ir.status === "fulfilled") setIllustrations(ir.value);
+        if (cs.status === "fulfilled") setComments(cs.value);
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [illusWorking, id]);
+
   // Load the @mention directory the comment/review composers source. A failure
   // is surfaced and retryable (ISI-8205) rather than silently swallowed — the
   // old silent catch made an empty popover look identical whether the fetch

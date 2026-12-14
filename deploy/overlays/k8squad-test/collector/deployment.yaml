@@ -43,10 +43,23 @@ spec:
           # not docker.io). Carries every component in otel-collector-config.yaml
           # (validated in CI by .github/scripts/validate-collector-config.sh) —
           # no custom OCB build (§8). PINNED BY DIGEST for provenance/immutability
-          # (security pass, ISI-7161): the :0.116.0 tag is a human-readable hint,
+          # (security pass, ISI-7161): the 0.116.1 tag is a human-readable hint,
           # the @sha256 is what actually runs and cannot be moved under us. Bump =
           # edit both in a reviewed PR; a Collector bump can change config schema.
-          image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.116.0@sha256:70217a89d27c678ead44f196d80aa8c2717cb68d0301dbdc40331dbec0a3e605
+          #
+          # ISI-8282 (2026-12-14): bumped 0.116.0 -> 0.116.1 (patch). The pinned
+          # 0.116.0 image is a KNOWN-BAD upstream build: its otelcol-contrib binary
+          # is a dynamically-linked PIE (PT_INTERP=/lib64/ld-linux-x86-64.so.2) but
+          # the FROM-scratch image ships no loader, so the container cannot exec on
+          # these nodes — `exec /otelcol-contrib: no such file or directory`
+          # (amd64 AND arm64 variants both affected). This stayed latent for months
+          # because the pod was stuck in CreateContainerConfigError (missing
+          # dynatrace-otlp Secret) and never reached the exec step until the Secret
+          # was restored. 0.116.1 reverts the binary to statically linked (no
+          # PT_INTERP) and runs on scratch; it is a patch over 0.116.0 so the
+          # collector config schema is unchanged. Verified: 0.116.1 execs and the
+          # pipeline exports pgvector + k8s_cluster metrics to Dynatrace live.
+          image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.116.1@sha256:d0ebf65280da2e1b1491d1b93648281afd353d4b9ea19160090303cec9a233bd
           args: ["--config=/etc/otel/otel-collector-config.yaml"]
           ports:
             - name: otlp-grpc

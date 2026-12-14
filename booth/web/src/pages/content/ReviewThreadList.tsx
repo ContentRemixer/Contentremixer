@@ -82,13 +82,13 @@ export function ReviewThreadList({
         </div>
       ) : (
         <Button variant="secondary" size="sm" className="self-start" onClick={() => setOpen(true)}>
-          Start a review thread
+          Start a general thread
         </Button>
       )}
 
       {threads.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-text-muted">
-          No review threads yet.
+          No general threads yet. Start one for a page-level discussion.
         </p>
       ) : (
         threads.map((t) => {

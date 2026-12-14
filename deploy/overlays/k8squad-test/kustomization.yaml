@@ -815,7 +815,27 @@ images:
     # smoke; WS2 unit tests passed on a fake Fulfiller. Tracked as an engineering
     # blocker on ISI-8265 (owner: Architect). This operator build is still the
     # correct main-HEAD app image, so the pin stands.
-    newTag: sha-672c1116b70b
+    #
+    # ISI-8277 (2026-12-14, fix for the KNOWN GAP above): bumped 672c1116b70b ->
+    # 841ed8ec736a (PR #229 merge, merge commit 841ed8ec736a on main). Resolves
+    # the prose-fulfillment fail-closed: the fix adds writer.ProseWriter (gates on
+    # NONE of the recycle OutputFormat/ContentStyle/title routing, only requires
+    # non-empty Notes) and wires ContentFulfiller{Writer: &writer.ProseWriter{...}}
+    # in app/cmd/main.go in place of the recycle runWriter, plus a regression test
+    # (app/internal/dispatch/prose_fulfill_test.go) running the REAL fulfiller over
+    # the REAL ProseWriter. app/-only delta (no booth/**, no new CRD/webhook, no DB
+    # schema change) so this is an operator-ONLY bump; booth stays at
+    # sha-f689b322d7ad above (no lockstep required). image-publish.yml ran on the
+    # #229 main push (touches app/**) success; tag sha-841ed8ec736a verified
+    # present in GHCR (multi-arch OCI index amd64+arm64, manifest HTTP 200) before
+    # this pin. Live rollout verified: operator pod 1/1, lease acquired
+    # (contentremixer-operator.lock) ~70s after cutover, controllers + fulfillment
+    # consumer started clean. WS5 E2E ACCEPTANCE NOW PASSES: seeded comment ->
+    # agent-assigned generic request -> consumer claimed -> ProseWriter generated
+    # (LiteLLM) -> reply posted as child comment + parent auto-resolved -> request
+    # delivered; test rows cleaned. Applied `kubectl set image` (ISI-8171 etcd-
+    # overload caution), NOT a broad apply -k.
+    newTag: sha-841ed8ec736a
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

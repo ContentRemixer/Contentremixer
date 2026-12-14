@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 
 import { buildCardSvg, parseBrief, CARD } from "./lib/card.mjs";
 import { publishAsset, reportResult } from "./lib/publish.mjs";
+import { generateSvg } from "./lib/svggen.mjs";
 
 // --- config -----------------------------------------------------------------
 
@@ -37,6 +38,16 @@ export function resolveConfig(env = process.env) {
     repo: env.ASSET_REPO || env.WORKORDER_REPO || "",
     branch: env.ASSET_BRANCH || "media-assets",
     githubToken: env.GITHUB_TOKEN || "",
+    // The model seam (ISI-8298 / "ISI-8150 S5"). MEDIA_IMAGE_MODEL is the model
+    // alias the `graphic` Agent CRD's ModelProfile routes to; the gateway origin
+    // + key reuse the SAME env the prose writer uses (app/cmd/main.go
+    // LITELLM_ENDPOINT / LITELLM_API_KEY → http://litellm:4000). When imageModel
+    // AND llmEndpoint are both set the generator is model-backed and fails
+    // closed; otherwise run() falls back to the deterministic captioned card.
+    imageModel: env.MEDIA_IMAGE_MODEL || "",
+    llmEndpoint: env.LITELLM_ENDPOINT || "",
+    llmKey: env.LITELLM_API_KEY || "",
+    llmTimeoutMs: Number(env.MEDIA_IMAGE_TIMEOUT_MS) || 0,
   };
 }
 
@@ -95,6 +106,7 @@ export const defaultDeps = {
   rasterize: rasterizeSvg,
   publish: publishAsset,
   report: reportResult,
+  generate: generateSvg,
   log: (...a) => console.log("[graphic]", ...a),
 };
 
@@ -112,12 +124,24 @@ export async function run(cfg, deps = defaultDeps) {
   // card as a revision so it reads as distinct from the round-0 deliverable.
   const effectiveBrief = feedback ? `${brief}\n\nRequested changes: ${feedback}` : brief;
 
+  // The generator is model-backed when a credential is configured (ISI-8298):
+  // MEDIA_IMAGE_MODEL routed through the LiteLLM gateway (LITELLM_ENDPOINT).
+  // Without both, we fall back to the deterministic captioned card — the card
+  // is the no-credential fallback ONLY, never a silent cover for a bad model
+  // response (generateSvg fails closed on empty/text-only/unsafe output).
+  const modelBacked = Boolean(cfg.imageModel && cfg.llmEndpoint);
+
   deps.log(
-    `actor=${cfg.actorId} sink=${cfg.sink} revision=${!!feedback} brief="${effectiveBrief.slice(0, 60)}"`,
+    `actor=${cfg.actorId} sink=${cfg.sink} mode=${modelBacked ? `model:${cfg.imageModel}` : "card"} ` +
+      `revision=${!!feedback} brief="${effectiveBrief.slice(0, 60)}"`,
   );
 
-  // 1. GENERATE — deterministic SVG card from brief (+ anchor, + rework critique).
-  const svg = buildCardSvg({ brief: effectiveBrief, anchor, revision: !!feedback });
+  // 1. GENERATE — a real SVG diagram/flowchart/illustration from the model, or
+  //    (no credential) the deterministic captioned card from brief + anchor +
+  //    rework critique. Either way the output is a standalone SVG string.
+  const svg = modelBacked
+    ? await deps.generate(cfg, { brief: effectiveBrief, anchor, feedback })
+    : buildCardSvg({ brief: effectiveBrief, anchor, revision: !!feedback });
 
   // 2. RASTERIZE — SVG → PNG bytes.
   const png = await deps.rasterize(svg, CARD);

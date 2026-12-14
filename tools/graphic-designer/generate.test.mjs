@@ -235,6 +235,104 @@ test("run: a rework round folds the critique into the card and flags it a revisi
   assert.ok(rendered.includes("ANCHORED SPAN"), "the original anchor still renders alongside the critique");
 });
 
+test("run: model-backed when MEDIA_IMAGE_MODEL + LITELLM_ENDPOINT set, card otherwise (ISI-8298)", async () => {
+  const DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630"><rect width="1200" height="630"/><line x1="0" y1="0" x2="1" y2="1"/></svg>`;
+  // credential configured → generator stage is called, card builder is NOT.
+  let generated = false;
+  let rasterized;
+  await run(
+    {
+      actorId: "a",
+      notes: "Diagram the API",
+      sink: "data",
+      endpoint: "http://cp",
+      imageModel: "gpt-img",
+      llmEndpoint: "http://litellm:4000",
+    },
+    {
+      generate: async (cfg, { brief }) => {
+        generated = true;
+        assert.equal(cfg.imageModel, "gpt-img");
+        assert.ok(brief.includes("Diagram the API"));
+        return DIAGRAM;
+      },
+      rasterize: async (svg) => {
+        rasterized = svg;
+        return Buffer.from([0x89, 1]);
+      },
+      publish: async () => "data:image/png;base64,AAAA",
+      report: async () => 200,
+      log: () => {},
+    },
+  );
+  assert.ok(generated, "model-backed path invoked the generator");
+  assert.equal(rasterized, DIAGRAM, "the model SVG is what gets rasterized");
+
+  // no credential → deterministic card (generator never called).
+  let generatedNoCred = false;
+  let cardSvg;
+  await run(
+    { actorId: "a", notes: "Just a brief", sink: "data", endpoint: "http://cp" },
+    {
+      generate: async () => {
+        generatedNoCred = true;
+        return "unused";
+      },
+      rasterize: async (svg) => {
+        cardSvg = svg;
+        return Buffer.from([0x89, 1]);
+      },
+      publish: async () => "u",
+      report: async () => 200,
+      log: () => {},
+    },
+  );
+  assert.equal(generatedNoCred, false, "no credential → generator never called");
+  assert.ok(cardSvg.includes("ContentRemixer · Graphic Designer"), "fell back to the captioned card");
+});
+
+test("run: model-backed generator failure propagates and NEVER reports (fail closed, ISI-8298)", async () => {
+  let reported = false;
+  await assert.rejects(
+    run(
+      {
+        actorId: "a",
+        notes: "Diagram the API",
+        endpoint: "http://cp",
+        imageModel: "gpt-img",
+        llmEndpoint: "http://litellm:4000",
+      },
+      {
+        generate: async () => {
+          throw new Error("no structural shapes (fail closed)");
+        },
+        rasterize: async () => Buffer.from([1]),
+        publish: async () => "u",
+        report: async () => {
+          reported = true;
+          return 200;
+        },
+        log: () => {},
+      },
+    ),
+    /no structural shapes/,
+  );
+  assert.equal(reported, false, "a failed model generation must not report an asset");
+});
+
+test("resolveConfig maps the ISI-8298 model seam env", () => {
+  const cfg = resolveConfig({
+    MEDIA_IMAGE_MODEL: "gpt-img",
+    LITELLM_ENDPOINT: "http://litellm:4000",
+    LITELLM_API_KEY: "sk-x",
+    MEDIA_IMAGE_TIMEOUT_MS: "30000",
+  });
+  assert.equal(cfg.imageModel, "gpt-img");
+  assert.equal(cfg.llmEndpoint, "http://litellm:4000");
+  assert.equal(cfg.llmKey, "sk-x");
+  assert.equal(cfg.llmTimeoutMs, 30000);
+});
+
 test("run: fails closed on empty brief and NEVER reports", async () => {
   let reported = false;
   await assert.rejects(

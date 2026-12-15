@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Avatar,
   AssetTile,
@@ -12,7 +12,9 @@ import {
 } from "../../ui";
 import type { BadgeTone } from "../../ui";
 import { PlusIcon, LayersIcon } from "../../components/icons";
+import { Spinner } from "../../components/Loader";
 import { timeAgo } from "./time";
+import { isActiveRun, runPhaseLabel, formatElapsed } from "./inflight";
 import type { IllustrationRequest, IllustrationStatus } from "./types";
 
 // Illustration-requests rail (plan §3.2 B3): the "request illustration" work
@@ -66,17 +68,35 @@ export function IllustrationList({
   // prompt. Local state keeps the whole flow inside this rail (the PATCH itself
   // is the same delivered→cancelled transition the parent already owns).
   const [rejectTarget, setRejectTarget] = useState<IllustrationRequest | null>(null);
+  // In-flight signalling (ISI-8314, Mock 4): the running cards show a live
+  // elapsed clock, so tick a `now` every second while any request is working.
+  // The timer only runs while something is in flight — a settled queue stops it.
+  const inFlight = requests.filter((r) => isActiveRun(r.status)).length;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (inFlight === 0) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [inFlight]);
   return (
     <div className="flex flex-col gap-3">
-      <Button
-        variant="secondary"
-        size="sm"
-        className="self-start"
-        iconLeft={<PlusIcon size={15} />}
-        onClick={onRequestNew}
-      >
-        Request illustration
-      </Button>
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          iconLeft={<PlusIcon size={15} />}
+          onClick={onRequestNew}
+        >
+          Request illustration
+        </Button>
+        {/* Header count of live work (Mock 4): "N in flight" while any request
+            is queued/running. Absent (idle) otherwise. */}
+        {inFlight > 0 ? (
+          <Badge tone="info" dot>
+            {inFlight} in flight
+          </Badge>
+        ) : null}
+      </div>
 
       {requests.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-text-muted">
@@ -122,6 +142,33 @@ export function IllustrationList({
                 <p className="line-clamp-2 border-l-2 border-accent/40 pl-2 text-xs italic text-text-muted">
                   “{r.anchor.quote}”
                 </p>
+              ) : null}
+
+              {/* Running card (ISI-8314, Mock 4 note 2): while an agent works a
+                  request that has not yet delivered an asset, a pulsing skeleton
+                  stands in for the thumbnail, with an "Agent working…" chip (the
+                  same info chip as the comment lifecycle, Mock 3) and a live
+                  "<agent> · queued → running · MM:SS" elapsed line. Once the
+                  design lands the real thumbnail below replaces the skeleton. */}
+              {open && !r.assetUrl ? (
+                <div className="mt-1 flex items-center gap-3">
+                  <span
+                    className="h-16 w-16 shrink-0 animate-pulse rounded-md border border-border bg-surface-2 motion-reduce:animate-none"
+                    aria-hidden
+                  />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Spinner size={13} />
+                      <Badge tone="info" dot>
+                        Agent working…
+                      </Badge>
+                    </span>
+                    <span className="text-xs text-text-muted">
+                      {r.assignedAgent} <span aria-hidden>·</span> {runPhaseLabel(r.status)}{" "}
+                      <span aria-hidden>·</span> {formatElapsed(r.createdAt, now)}
+                    </span>
+                  </div>
+                </div>
               ) : null}
 
               {r.assetUrl ? (

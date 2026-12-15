@@ -770,6 +770,11 @@ func (s *Store) scanRequest(row scanner) (IllustrationRequest, error) {
 	}
 	r.Kind = AgentRequestKind(kind)
 	r.Status = IllustrationStatus(status)
+	// Derive the WS0 scheduling phase (ISI-8313): in-flight requests carry
+	// queued/running; settled ones get "" (omitted on the wire). This is the
+	// single materialization point for both the list and get read paths the FE
+	// comment chip consumes, so the phase is always consistent with the status.
+	r.Phase = ActiveRunPhase(r.Status)
 	if threadID != nil {
 		r.ThreadID = *threadID
 	}

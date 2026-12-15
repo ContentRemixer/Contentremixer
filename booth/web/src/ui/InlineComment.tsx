@@ -490,6 +490,9 @@ export interface CommentThreadProps {
   statusChip?: ReactNode;
   /** Thread-header assignment control (the AssignAgent picker, spec §4). */
   assignControl?: ReactNode;
+  /** Right-aligned footer action for an open thread, e.g. the Re-run button on a
+   * failed agent run (ISI-8313, spec §5 / Mock 3). Rendered next to Resolve. */
+  footerAction?: ReactNode;
   className?: string;
 }
 
@@ -506,6 +509,7 @@ export function CommentThread({
   mentionables,
   statusChip,
   assignControl,
+  footerAction,
   className,
 }: CommentThreadProps) {
   return (
@@ -547,10 +551,17 @@ export function CommentThread({
               onSubmit={onReply}
             />
           ) : null}
-          {onResolve ? (
-            <Button variant="secondary" size="sm" className="self-start" onClick={onResolve}>
-              Resolve
-            </Button>
+          {onResolve || footerAction ? (
+            <div className="flex items-center justify-between gap-2">
+              {onResolve ? (
+                <Button variant="secondary" size="sm" onClick={onResolve}>
+                  Resolve
+                </Button>
+              ) : (
+                <span />
+              )}
+              {footerAction ?? null}
+            </div>
           ) : null}
         </div>
       )}

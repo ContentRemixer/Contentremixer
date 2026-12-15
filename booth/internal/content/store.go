@@ -1435,8 +1435,12 @@ func allowedTransition(isAdmin, isOwner, isAssignee bool, from, to appcontent.Il
 	case appcontent.IllustrationRequested:
 		// ISI-8230: the owner may send a DELIVERED design back for rework,
 		// re-entering `requested` so the fulfillment consumer re-runs the designer.
-		// Only from delivered, owner-only — never a free "reset" of an in-flight row.
-		return isOwner && from == appcontent.IllustrationDelivered
+		// ISI-8313: the owner may also RE-RUN a FAILED agent run (the comment
+		// lifecycle "Re-run", spec §5) — re-entering `requested` re-dispatches the
+		// consumer with a fresh retry budget (UpdateIllustrationRequest resets
+		// retry_count on any →requested move, ISI-8295). Owner-only from a terminal
+		// delivered/failed state — never a free "reset" of a queued/in-flight row.
+		return isOwner && (from == appcontent.IllustrationDelivered || from == appcontent.IllustrationFailed)
 	case appcontent.IllustrationCancelled:
 		return isOwner
 	default:

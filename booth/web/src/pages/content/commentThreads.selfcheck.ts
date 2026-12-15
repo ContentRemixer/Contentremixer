@@ -67,11 +67,22 @@ assert(assigned[0].replies!.length === 2, "applyRootUpdate keeps replies through
 const fresh = applyRootUpdate([root("r9")], root("r9", { replies: [root("srv")] }));
 assert(fresh[0].replies!.length === 1 && fresh[0].replies![0].id === "srv", "applyRootUpdate falls back to server replies");
 
-// lifecycleChip: status → chip (spec §5); cancelled renders nothing.
-assert(lifecycleChip("requested")!.label === "Assigned", "lifecycleChip(requested)=Assigned");
-assert(lifecycleChip("in_progress")!.busy === true, "lifecycleChip(in_progress) is a live/busy dot");
-assert(lifecycleChip("failed")!.tone === "warning", "lifecycleChip(failed)=warning");
-assert(lifecycleChip("cancelled") === null, "lifecycleChip(cancelled)=null (reads as unassigned)");
+// lifecycleChip: aligned to the WS0 substrate scheduling phase (ISI-8313, Mock 3).
+// The in-flight distinction is driven by the `phase` field, NOT re-derived from
+// status on the FE.
+assert(lifecycleChip({ status: "requested", phase: "queued" })!.label === "Assigned", "lifecycleChip(queued)=Assigned");
+assert(lifecycleChip({ status: "requested", phase: "queued" })!.tone === "neutral", "lifecycleChip(queued) tone=neutral");
+assert(lifecycleChip({ status: "in_progress", phase: "running" })!.busy === true, "lifecycleChip(running) is a live/busy chip");
+assert(lifecycleChip({ status: "in_progress", phase: "running" })!.label === "Agent working…", "lifecycleChip(running)=Agent working…");
+// Settled states fall through to status (no phase on the wire).
+assert(lifecycleChip({ status: "delivered" })!.label === "Replied", "lifecycleChip(delivered)=Replied");
+assert(lifecycleChip({ status: "accepted" })!.label === "Resolved", "lifecycleChip(accepted)=Resolved");
+assert(lifecycleChip({ status: "accepted" })!.tone === "success", "lifecycleChip(accepted) tone=success");
+assert(lifecycleChip({ status: "failed" })!.tone === "warning", "lifecycleChip(failed)=warning");
+assert(lifecycleChip({ status: "cancelled" }) === null, "lifecycleChip(cancelled)=null (reads as unassigned)");
+// Back-compat: a payload predating the phase field still resolves via status.
+assert(lifecycleChip({ status: "requested" })!.label === "Assigned", "lifecycleChip(requested, no phase)=Assigned");
+assert(lifecycleChip({ status: "in_progress" })!.busy === true, "lifecycleChip(in_progress, no phase)=busy");
 
 // agentRequestsByComment: index by commentId, latest updatedAt wins, skip
 // requests with no commentId (design/thread work stays in the Art tab).

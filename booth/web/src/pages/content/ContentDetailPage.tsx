@@ -1221,6 +1221,7 @@ export function ContentDetailPage() {
                 busyCommentId={busyCommentId}
                 replyBusyId={replyBusyId}
                 assignBusyId={assignBusyId}
+                rerunBusyId={illusBusyId}
                 onFocus={setActiveCommentId}
                 onSubmit={submitComment}
                 onCancelCompose={() => {
@@ -1230,6 +1231,7 @@ export function ContentDetailPage() {
                 onResolve={resolveComment}
                 onReply={replyComment}
                 onAssign={assignComment}
+                onRerun={(reqId) => void updateIllustration(reqId, "requested")}
                 agentByComment={agentByComment}
               />
               <div className="flex flex-col gap-2">

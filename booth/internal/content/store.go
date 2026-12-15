@@ -61,6 +61,7 @@ const (
 	kindVerdict      = "ReviewVerdict"
 	kindIllustration = "IllustrationRequest"
 	kindPipelineRun  = "PipelineRun"
+	kindActiveRuns   = "ActiveRuns"
 	kindRevision     = "ContentRevision"
 	kindAttachment   = "Attachment"
 )
@@ -89,6 +90,10 @@ type Repository interface {
 	GetRevision(ctx context.Context, contentID string, revisionNo int) (appcontent.Revision, error)
 
 	ListRuns(ctx context.Context, ownerFilter string) ([]appcontent.RunRecord, error)
+
+	// ActiveRunsSummary is the Phase-2 WS0 aggregate (ISI-8310): the tenant-wide
+	// active-run count + live-doc list, scoped by content owner ("" = all).
+	ActiveRunsSummary(ctx context.Context, ownerFilter string) (appcontent.ActiveRunsSummary, error)
 
 	InsertComment(ctx context.Context, c appcontent.Comment) error
 	ListComments(ctx context.Context, contentID string) ([]appcontent.Comment, error)
@@ -358,6 +363,26 @@ func (s *Store) ListRuns(ctx context.Context, sess auth.Session) ([]appcontent.R
 		return nil, err
 	}
 	s.audit(ctx, sess, verbList, kindPipelineRun, "", true)
+	return out, nil
+}
+
+// ActiveRunsSummary returns the Phase-2 WS0 active-runs aggregate (ISI-8310) the
+// caller is §6.3-admitted to: tenant-wide for an Admin, scoped to the caller's
+// own drafts for a DevRel — the SAME content-owner tenancy ListContents applies,
+// so the returned Docs line up 1:1 with the drafts the caller can see and back
+// the content-list badge directly. One grouped query (no N+1); counts only
+// in-flight runs (requested/in_progress).
+func (s *Store) ActiveRunsSummary(ctx context.Context, sess auth.Session) (appcontent.ActiveRunsSummary, error) {
+	ownerFilter := ""
+	if sess.Role != auth.RoleAdmin {
+		ownerFilter = sess.Subject
+	}
+	out, err := s.db.ActiveRunsSummary(ctx, ownerFilter)
+	if err != nil {
+		s.audit(ctx, sess, verbList, kindActiveRuns, "", false)
+		return appcontent.ActiveRunsSummary{}, err
+	}
+	s.audit(ctx, sess, verbList, kindActiveRuns, "", true)
 	return out, nil
 }
 

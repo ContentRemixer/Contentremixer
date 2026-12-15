@@ -24,6 +24,12 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	// ISI-8063: recycle pipeline runs that never deposited a draft (hard
 	// failures / in-flight), merged with deposited drafts by the Requests view.
 	mux.Handle("GET /v1/pipeline-runs", s.protect(s.listPipelineRuns))
+	// ISI-8310 (Phase-2 WS0): the active-agent-runs aggregate — tenant-wide
+	// total + live-doc list (with per-doc queued/running split). WS1/WS2 index
+	// `docs[]` by contentId for the content-list badge; the global popover reads
+	// the top-level totals + docs. WS3's per-thread chip maps a single request's
+	// `status` to a phase via appcontent.ActiveRunPhase.
+	mux.Handle("GET /v1/active-runs", s.protect(s.activeRuns))
 	mux.Handle("POST /v1/content", s.protect(s.createContent))
 	mux.Handle("GET /v1/content/{id}", s.protect(s.getContent))
 	mux.Handle("PUT /v1/content/{id}", s.protect(s.updateContent))
@@ -115,6 +121,24 @@ func (s *Server) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	if out == nil {
 		out = []appcontent.RunRecord{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// activeRuns serves the Phase-2 WS0 active-agent-runs aggregate (ISI-8310). The
+// summary is a single object (never nil): its Docs slice is the per-document
+// aggregate the content-list badge indexes by contentId, and the top-level
+// totals feed the global "agents working" popover.
+func (s *Server) activeRuns(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	out, err := s.content.ActiveRunsSummary(r.Context(), sess)
+	if err != nil {
+		s.writeContentErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

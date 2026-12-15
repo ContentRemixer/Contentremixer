@@ -112,6 +112,44 @@ func (f *memRepo) ListRuns(_ context.Context, ownerFilter string) ([]appcontent.
 	return out, nil
 }
 
+// ActiveRunsSummary mirrors the real SQL (ISI-8310): in-flight requests joined to
+// their content, scoped by content owner, split by phase.
+func (f *memRepo) ActiveRunsSummary(_ context.Context, ownerFilter string) (appcontent.ActiveRunsSummary, error) {
+	if f.fail {
+		return appcontent.ActiveRunsSummary{}, errBoom
+	}
+	byContent := map[string]*appcontent.ActiveRunDoc{}
+	var sum appcontent.ActiveRunsSummary
+	for _, r := range f.requests {
+		if !appcontent.IsActiveRun(r.Status) {
+			continue
+		}
+		c, ok := f.contents[r.ContentID]
+		if !ok || (ownerFilter != "" && c.OwnerSubject != ownerFilter) {
+			continue
+		}
+		d := byContent[c.ID]
+		if d == nil {
+			d = &appcontent.ActiveRunDoc{ContentID: c.ID, Title: c.Title, Owner: c.OwnerSubject}
+			byContent[c.ID] = d
+		}
+		d.Total++
+		sum.Total++
+		if appcontent.ActiveRunPhase(r.Status) == appcontent.PhaseQueued {
+			d.Queued++
+			sum.Queued++
+		} else {
+			d.Running++
+			sum.Running++
+		}
+	}
+	sum.Docs = make([]appcontent.ActiveRunDoc, 0, len(byContent))
+	for _, d := range byContent {
+		sum.Docs = append(sum.Docs, *d)
+	}
+	return sum, nil
+}
+
 func (f *memRepo) UpdateContent(_ context.Context, id string, patch appcontent.ContentPatch) (appcontent.Content, error) {
 	c, ok := f.contents[id]
 	if !ok {
@@ -928,5 +966,48 @@ func TestContentRoutes_StoreError(t *testing.T) {
 	rec := do(t, h, "GET", "/v1/content", alice, "")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("store error: want 500, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestContentRoutes_ActiveRuns exercises the ISI-8310 endpoint end-to-end: a
+// freshly-created agent request (status requested) shows up as one queued active
+// run on its document in GET /v1/active-runs, with the doc named for the popover.
+func TestContentRoutes_ActiveRuns(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+
+	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"Live Doc","bodyMd":"# intro"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create content: %d %s", rec.Code, rec.Body.String())
+	}
+	var doc appcontent.Content
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode content: %v", err)
+	}
+
+	// No runs yet → empty, well-formed summary (docs is [] not null).
+	rec = do(t, h, "GET", "/v1/active-runs", alice, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"docs":[]`) {
+		t.Fatalf("empty active-runs: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = do(t, h, "POST", "/v1/agent-requests", alice, `{"contentId":"`+doc.ID+`","brief":"rewrite the CTA"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent request: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = do(t, h, "GET", "/v1/active-runs", alice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active-runs: %d %s", rec.Code, rec.Body.String())
+	}
+	var sum appcontent.ActiveRunsSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+	if sum.Total != 1 || sum.Queued != 1 || sum.Running != 0 || len(sum.Docs) != 1 {
+		t.Fatalf("summary = %+v, want total 1 queued 1 running 0 over 1 doc", sum)
+	}
+	if d := sum.Docs[0]; d.ContentID != doc.ID || d.Title != "Live Doc" || d.Queued != 1 {
+		t.Fatalf("live doc = %+v, want queued run on %q (Live Doc)", d, doc.ID)
 	}
 }

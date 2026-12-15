@@ -768,3 +768,74 @@ func TestStore_Revisions(t *testing.T) {
 		t.Fatalf("legacy baseline body: %q", b0.BodyMD)
 	}
 }
+
+// TestStore_ActiveRunsSummary exercises the ISI-8310 aggregate against real SQL:
+// the single grouped query counts only in-flight runs (requested/in_progress),
+// splits them by phase per content, scopes by content owner, and rolls up the
+// tenant-wide totals + live-doc list. Settled rows (delivered/…) never count.
+func TestStore_ActiveRunsSummary(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	if err := st.InsertContent(ctx, Content{ID: "ca", OwnerSubject: "alice", Title: "Alice Doc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertContent(ctx, Content{ID: "cb", OwnerSubject: "bob", Title: "Bob Doc"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id, content, owner string, status IllustrationStatus) {
+		t.Helper()
+		if err := st.InsertIllustrationRequest(ctx, IllustrationRequest{
+			ID: id, ContentID: content, OwnerSubject: owner, AssignedAgent: "Content Writer",
+			Kind: KindContent, Status: status, Brief: "b",
+		}); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	// ca: 2 queued + 1 running = 3 active. cb: 1 running. A delivered row on ca
+	// must be ignored.
+	mk("a1", "ca", "alice", IllustrationRequested)
+	mk("a2", "ca", "alice", IllustrationRequested)
+	mk("a3", "ca", "alice", IllustrationInProgress)
+	mk("a4", "ca", "alice", IllustrationDelivered) // settled — excluded
+	mk("b1", "cb", "bob", IllustrationInProgress)
+
+	// Tenant-wide (owner filter ""): both docs, totals rolled up.
+	all, err := st.ActiveRunsSummary(ctx, "")
+	if err != nil {
+		t.Fatalf("summary all: %v", err)
+	}
+	if all.Total != 4 || all.Queued != 2 || all.Running != 2 {
+		t.Fatalf("tenant totals = {total:%d queued:%d running:%d}, want {4 2 2}", all.Total, all.Queued, all.Running)
+	}
+	if len(all.Docs) != 2 {
+		t.Fatalf("len(Docs) = %d, want 2", len(all.Docs))
+	}
+	byID := map[string]ActiveRunDoc{}
+	for _, d := range all.Docs {
+		byID[d.ContentID] = d
+	}
+	if ca := byID["ca"]; ca.Total != 3 || ca.Queued != 2 || ca.Running != 1 || ca.Title != "Alice Doc" || ca.Owner != "alice" {
+		t.Fatalf("ca doc = %+v, want {ca Alice Doc alice 3 2 1}", ca)
+	}
+	if cb := byID["cb"]; cb.Total != 1 || cb.Running != 1 {
+		t.Fatalf("cb doc = %+v, want total 1 running 1", cb)
+	}
+
+	// Owner-scoped (bob): only cb, and the tenant totals shrink to bob's slice.
+	bob, err := st.ActiveRunsSummary(ctx, "bob")
+	if err != nil {
+		t.Fatalf("summary bob: %v", err)
+	}
+	if bob.Total != 1 || len(bob.Docs) != 1 || bob.Docs[0].ContentID != "cb" {
+		t.Fatalf("bob summary = %+v, want only cb", bob)
+	}
+
+	// An owner with no active runs gets an empty (well-formed) summary.
+	none, err := st.ActiveRunsSummary(ctx, "nobody")
+	if err != nil {
+		t.Fatalf("summary nobody: %v", err)
+	}
+	if none.Total != 0 || none.Docs == nil || len(none.Docs) != 0 {
+		t.Fatalf("empty summary = %+v, want zero totals and non-nil empty Docs", none)
+	}
+}

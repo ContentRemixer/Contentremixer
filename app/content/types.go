@@ -517,9 +517,17 @@ type AgentRequest struct {
 	AssignedAgent string             `json:"assignedAgent"`
 	Kind          AgentRequestKind   `json:"kind"`
 	Status        IllustrationStatus `json:"status"`
-	Brief         string             `json:"brief"`
-	Anchor        *Anchor            `json:"anchor,omitempty"`
-	ThreadID      string             `json:"threadId,omitempty"`
+	// Phase is the coarse, UI-facing substrate scheduling phase of an IN-FLIGHT
+	// run (ISI-8313 / ISI-8260 §5), derived from Status via ActiveRunPhase:
+	// `queued` (requested) or `running` (in_progress). Empty for every settled
+	// request (delivered/accepted/failed/cancelled). It is the WS0 (ISI-8310)
+	// source of truth the comment lifecycle chip reads for the Assigned-vs-Working
+	// distinction instead of re-deriving the mapping from Status on the FE; the
+	// chip falls back to Status for the terminal (Replied/Resolved/Failed) states.
+	Phase    ActivePhase `json:"phase,omitempty"`
+	Brief    string      `json:"brief"`
+	Anchor   *Anchor     `json:"anchor,omitempty"`
+	ThreadID string      `json:"threadId,omitempty"`
 	// CommentID, when set, links the request to the COMMENT thread it was
 	// dispatched from (ISI-8262 WS2): assigning an agent to a comment spawns a
 	// request carrying this link, and on delivery the agent's reply posts back as

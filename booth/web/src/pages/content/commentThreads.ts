@@ -2,7 +2,7 @@
 // the component so the state merges — which have a real failure mode — are
 // unit-checkable (commentThreads.selfcheck.ts).
 
-import type { AgentRequest, Assignee, Comment, IllustrationStatus } from "./types";
+import type { AgentRequest, Assignee, Comment } from "./types";
 
 /**
  * Map an AssignAgent pick (the ui Mentionable/Assignee shape: id/name/isAgent)
@@ -38,27 +38,47 @@ export function applyRootUpdate(roots: Comment[], updated: Comment): Comment[] {
   );
 }
 
-/** A comment thread's agent-lifecycle chip (spec §5), derived from the linked
- * AgentRequest's status. */
+/** A comment thread's agent-lifecycle chip (spec §5 / Mock 3), aligned to the
+ * substrate scheduling phase of the linked AgentRequest. */
 export interface LifecycleChip {
   label: string;
-  tone: "info" | "success" | "warning";
-  /** A run is in flight (in_progress) — render a live dot. */
+  tone: "neutral" | "info" | "success" | "warning";
+  /** A run is in flight (phase=running) — render a spinner rather than a dot. */
   busy?: boolean;
 }
 
 /**
- * Map a comment-linked AgentRequest status to its thread lifecycle chip
- * (spec §5). Returns null for `cancelled` (the thread reads as unassigned /
- * reopened). `delivered`/`accepted` coincide with the comment being
- * auto-resolved (WS2), where the CommentThread already shows Resolved/Reopen —
- * callers gate on `comment.resolved` so the chip only fronts the pre-resolution
- * states (assigned / working / failed).
+ * Map a comment-linked AgentRequest to its thread lifecycle chip, aligned to the
+ * WS0 substrate scheduling phases (ISI-8313 / ISI-8260 §5, Mock 3):
+ *
+ *   queued   → Assigned        (neutral)
+ *   running  → Agent working…  (info, spinner)
+ *   delivered→ Replied         (info)
+ *   resolved → Resolved        (success)
+ *   error    → Run failed      (warning, offers Re-run)
+ *
+ * The in-flight distinction is driven by the server `phase` field (the WS0
+ * source of truth, `ActiveRunPhase`) rather than re-deriving queued-vs-running
+ * from `status` on the FE. `phase` is present only while a run is in flight;
+ * settled requests omit it and fall through to the `status` mapping for the
+ * terminal chips. The `requested`/`in_progress` status cases are kept as a
+ * back-compat fallback for a payload that predates the phase field.
+ *
+ * Returns null for `cancelled` (the thread reads as unassigned / reopened).
+ * `delivered`/`accepted` coincide with the comment being auto-resolved (WS2),
+ * where the CommentThread already shows Resolved/Reopen — callers gate on
+ * `comment.resolved` so the chip only fronts the pre-resolution states.
  */
-export function lifecycleChip(status: IllustrationStatus): LifecycleChip | null {
-  switch (status) {
+export function lifecycleChip(req: Pick<AgentRequest, "status" | "phase">): LifecycleChip | null {
+  switch (req.phase) {
+    case "queued":
+      return { label: "Assigned", tone: "neutral" };
+    case "running":
+      return { label: "Agent working…", tone: "info", busy: true };
+  }
+  switch (req.status) {
     case "requested":
-      return { label: "Assigned", tone: "info" };
+      return { label: "Assigned", tone: "neutral" };
     case "in_progress":
       return { label: "Agent working…", tone: "info", busy: true };
     case "delivered":

@@ -1,6 +1,6 @@
 import { cx, CommentComposer, CommentThread, Button, Badge, AssignAgent } from "../../ui";
 import type { Mentionable, MentionSpan } from "../../ui";
-import { SparkleIcon } from "../../components/icons";
+import { SparkleIcon, RefreshIcon } from "../../components/icons";
 import { toAssignee, lifecycleChip } from "./commentThreads";
 import { timeAgo } from "./time";
 import type { AgentRequest, Comment, Anchor, Assignee } from "./types";
@@ -39,12 +39,17 @@ export interface CommentsRailProps {
   onFocus: (commentId: string) => void;
   onSubmit: (body: string, mentions: MentionSpan[]) => void;
   onCancelCompose: () => void;
+  /** Request currently awaiting a re-run round-trip, keyed by request id. */
+  rerunBusyId?: string | null;
   /** Toggle a comment's resolved flag (ISI-7821 P4). */
   onResolve: (commentId: string, resolved: boolean) => void;
   /** Post a reply onto a root thread (ISI-8264 WS4). */
   onReply: (commentId: string, body: string, mentions: MentionSpan[]) => void;
   /** Set (or, with null, clear) the thread assignee (ISI-8264 WS4, spec §4). */
   onAssign: (commentId: string, assignee: Assignee | null) => void;
+  /** Re-run a FAILED agent run on a thread (ISI-8313, spec §5 / Mock 3): the
+   * linked request re-enters `requested` and the consumer re-dispatches. */
+  onRerun?: (requestId: string) => void;
 }
 
 // The assignee chip shown on a thread header: an agent is violet + sparkle (it
@@ -61,15 +66,18 @@ function AssigneeChip({ assignee }: { assignee: Assignee }) {
   return <Badge tone="neutral">{assignee.label}</Badge>;
 }
 
-// The agent-lifecycle state of an agent-assigned thread (spec §5), derived from
-// the linked AgentRequest's status (requested→Assigned, in_progress→working,
-// failed→run failed). Shown only pre-resolution — once WS2 auto-resolves the
-// comment on deliver, the CommentThread's Resolved/Reopen footer takes over.
+// The agent-lifecycle state of an agent-assigned thread (spec §5 / Mock 3),
+// aligned to the substrate scheduling phase of the linked AgentRequest:
+// queued→Assigned, running→Agent working…, delivered→Replied, resolved→Resolved,
+// error→Run failed. A running chip shows a spinner; the settled chips a static
+// dot. Shown only pre-resolution — once WS2 auto-resolves the comment on deliver,
+// the CommentThread's Resolved/Reopen footer takes over.
 function LifecycleBadge({ req }: { req: AgentRequest }) {
-  const chip = lifecycleChip(req.status);
+  const chip = lifecycleChip(req);
   if (!chip) return null;
   return (
-    <Badge tone={chip.tone} dot={chip.busy}>
+    <Badge tone={chip.tone} dot={!chip.busy}>
+      {chip.busy ? <RefreshIcon size={11} className="animate-spin" /> : null}
       {chip.label}
     </Badge>
   );
@@ -97,6 +105,7 @@ export function CommentsRail({
   busyCommentId,
   replyBusyId,
   assignBusyId,
+  rerunBusyId,
   agentByComment,
   onFocus,
   onSubmit,
@@ -104,6 +113,7 @@ export function CommentsRail({
   onResolve,
   onReply,
   onAssign,
+  onRerun,
 }: CommentsRailProps) {
   return (
     <div className="flex flex-col gap-3">
@@ -140,6 +150,10 @@ export function CommentsRail({
         // remap engine couldn't relocate it (ISI-8180 S2). The thread is kept but
         // no longer points anywhere in the body — mark it and drop "Jump to text".
         const stale = Boolean(c.anchor.stale);
+        // The linked agent run, if any. A `failed` run offers a Re-run action in
+        // the thread footer (ISI-8313, spec §5 / Mock 3): re-dispatch THIS row.
+        const req = agentByComment?.[c.id];
+        const canRerun = Boolean(onRerun) && req?.status === "failed" && !c.resolved;
         // The thread = root message + its ordered reply chain (ISI-8264 WS4).
         const items = [
           {
@@ -175,7 +189,19 @@ export function CommentsRail({
               className={cx("w-full", stale && "opacity-70")}
               comments={items}
               mentionables={mentionables}
-              statusChip={threadStatus(c, agentByComment?.[c.id])}
+              statusChip={threadStatus(c, req)}
+              footerAction={
+                canRerun && req ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={rerunBusyId === req.id}
+                    onClick={() => onRerun?.(req.id)}
+                  >
+                    Re-run
+                  </Button>
+                ) : undefined
+              }
               // Re-assignment is allowed while a thread is open (spec §4); once
               // resolved the picker is hidden to keep the closed card tidy.
               assignControl={

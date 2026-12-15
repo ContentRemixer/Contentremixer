@@ -34,6 +34,16 @@ export type IllustrationStatus =
   | "failed";
 
 /**
+ * ActivePhase is the coarse substrate scheduling phase of an IN-FLIGHT agent run
+ * (ISI-8310 WS0 / ISI-8313), mirroring the server `ActiveRunPhase`: `queued`
+ * (request accepted, not yet claimed) → the "Assigned" chip; `running` (claimed,
+ * run in flight) → the "Agent working…" chip. Settled requests carry no phase
+ * (the field is omitted), so the comment lifecycle chip falls back to `status`
+ * for the terminal Replied/Resolved/Failed states.
+ */
+export type ActivePhase = "queued" | "running";
+
+/**
  * AgentRequestKind types an anchored work request by discipline (ISI-7820):
  * "design" is the original illustration flow; the others route the same tracked
  * work to other agents. Omitting kind on create defaults to "design".
@@ -292,6 +302,11 @@ export interface AgentRequest {
   assignedAgent: string;
   kind: AgentRequestKind;
   status: IllustrationStatus;
+  /** Coarse substrate scheduling phase of an in-flight run (ISI-8313, server
+   * ActiveRunPhase): `queued`/`running` while the agent is working, omitted once
+   * settled. The comment lifecycle chip reads this for the Assigned-vs-Working
+   * split (the WS0 source of truth) and falls back to `status` for the rest. */
+  phase?: ActivePhase;
   brief: string;
   anchor?: Anchor;
   /** Set when the request was raised from a mention in a review thread; the

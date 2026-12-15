@@ -1,7 +1,7 @@
 import { cx, CommentComposer, CommentThread, Button, Badge, AssignAgent } from "../../ui";
 import type { Mentionable, MentionSpan } from "../../ui";
 import { SparkleIcon, RefreshIcon } from "../../components/icons";
-import { toAssignee, lifecycleChip } from "./commentThreads";
+import { toAssignee, lifecycleChip, commentAssignableMentionables } from "./commentThreads";
 import { timeAgo } from "./time";
 import type { AgentRequest, Comment, Anchor, Assignee } from "./types";
 
@@ -207,7 +207,7 @@ export function CommentsRail({
               assignControl={
                 c.resolved ? undefined : (
                   <AssignAgent
-                    assignees={mentionables ?? []}
+                    assignees={commentAssignableMentionables(mentionables ?? [])}
                     selectedId={c.assignee?.ref}
                     busy={assignBusyId === c.id}
                     label="Assign"

@@ -14,6 +14,20 @@ export function toAssignee(a: { id: string; name: string; isAgent?: boolean }): 
 }
 
 /**
+ * The directory entries a comment thread can actually be assigned to (ISI-8318).
+ * Assigning an agent dispatches a kind=generic request the ContentFulfiller
+ * satisfies with PROSE (ISI-8262/8287), so a media persona (Graphic Designer,
+ * Video Creator) can't be fulfilled through a comment — the backend rejects it
+ * and visuals belong on the Art tab. Drop media agents so the assignee picker
+ * only offers agents that can run; people (no `produces`) pass through.
+ */
+export function commentAssignableMentionables<T extends { isAgent?: boolean; produces?: string }>(
+  mentionables: T[],
+): T[] {
+  return mentionables.filter((m) => !(m.isAgent && m.produces === "media"));
+}
+
+/**
  * Nest a freshly posted reply under its root, leaving other roots untouched.
  * The server returns the reply with parentId set; we append it to the root's
  * ordered chain so the thread re-renders without a full reload.

@@ -245,6 +245,9 @@ export interface MentionEntry {
   name: string;
   role?: string;
   isAgent: boolean;
+  /** For an agent, what it emits ("text"/"media"). The assignee picker uses it
+   *  to drop media personas, which can't be comment-assigned (ISI-8287/8318). */
+  produces?: "text" | "media";
 }
 
 /** The @mention directory: agents and people as separate groups. */

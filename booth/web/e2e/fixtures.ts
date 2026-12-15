@@ -91,10 +91,10 @@ export function defaults(overrides: Partial<MockData> = {}): MockData {
     scrapeJobPollStatus: "succeeded",
     mentionDirectory: {
       agents: [
-        { id: "graphic-designer", name: "Graphic Designer", role: "Agent", isAgent: true },
-        { id: "content-writer", name: "Content Writer", role: "Agent", isAgent: true },
-        { id: "video-creator", name: "Video Creator", role: "Agent", isAgent: true },
-        { id: "code-reviewer", name: "Code Reviewer", role: "Agent", isAgent: true },
+        { id: "graphic-designer", name: "Graphic Designer", role: "Agent", isAgent: true, produces: "media" },
+        { id: "content-writer", name: "Content Writer", role: "Agent", isAgent: true, produces: "text" },
+        { id: "video-creator", name: "Video Creator", role: "Agent", isAgent: true, produces: "media" },
+        { id: "code-reviewer", name: "Code Reviewer", role: "Agent", isAgent: true, produces: "text" },
       ],
       people: [],
     },

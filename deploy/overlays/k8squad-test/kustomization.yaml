@@ -720,7 +720,35 @@ images:
     # verified present in GHCR (multi-arch OCI index, manifest HTTP 200) before
     # this pin. Applied imperatively via `kubectl set image` (ISI-8171
     # etcd-overload caution), NOT a broad apply -k.
-    newTag: sha-510b20dc6c89
+    #
+    # ISI-8315 (2026-12-15, Phase-2 WS5 deploy: agent-activity visibility): bump
+    # 510b20dc6c89 -> 71c78a03c350 (main HEAD, PR #247 merge 71c78a0). Ships the
+    # full ISI-8257 Phase-2 agent-activity UI chain: WS0 ISI-8310 (PR #243) new
+    # GET /v1/active-runs aggregate (app/content/activeruns.go — tenant-wide +
+    # per-doc counts, in-flight statuses requested/in_progress only), WS1
+    # ISI-8311 (#244) content-list per-doc "N agents working" badge, WS2 ISI-8312
+    # (#245) global topbar agents pill + live-docs popover, WS3 ISI-8313 (#247)
+    # comment lifecycle chip (Assigned->Working->Replied->Resolved), WS4 ISI-8314
+    # (#246) Review/Art tabs in-flight signalling. BOOTH-ONLY: the diff
+    # 518dc1b..71c78a0 touches only app/content/** (the active-runs aggregate +
+    # types, used by booth) and booth/** (FE + API). The substrate-phase contract
+    # (app/internal/substrate/contract.go) and the operator/dispatch code are
+    # UNCHANGED — WS0/WS3 derive the UI phase from existing illustration_requests
+    # rows, they do not alter what the substrate/operator writes — so the
+    # operator pin below stays at sha-23645f75ca6a (NOT a lockstep bump) per the
+    # acceptance criteria. No new CRD/webhook; no migration (the aggregate reads
+    # existing booth.illustration_requests + booth.contents). booth-image-
+    # publish.yml run for 71c78a03c350 completed success; anon multi-arch OCI
+    # index verified in GHCR (linux/amd64 sha256:f7d4e56cc3c4 + linux/arm64
+    # sha256:be50e8ea9706) before this pin. Applied imperatively via `kubectl set
+    # image` (ISI-8171 etcd-overload caution), NOT a broad apply -k. Live rollout
+    # verified: pod on sha-71c78a03c350, 1/1, 0 restarts; GET /v1/active-runs
+    # route live (401 auth-required, not 404); served FE bundle index-1oMtVl9t.js
+    # matches the built artifact on main; the endpoint aggregate query validated
+    # against the live DB for both idle (0 in-flight -> empty, clean idle state)
+    # and active (seeded in_progress row -> 1 run w/ title+owner, rolled back)
+    # states.
+    newTag: sha-71c78a03c350
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

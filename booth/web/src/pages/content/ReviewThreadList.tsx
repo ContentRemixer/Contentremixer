@@ -106,7 +106,7 @@ export function ReviewThreadList({
                 resolved={resolved}
                 busy={busyThreadId === t.id}
                 mentionables={mentionables}
-                comments={t.messages.map((m) => ({
+                comments={(t.messages ?? []).map((m) => ({
                   id: m.id,
                   author: { name: m.author, isAgent: m.isAgent },
                   body: m.body,

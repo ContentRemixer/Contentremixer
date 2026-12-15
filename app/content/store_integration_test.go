@@ -258,6 +258,12 @@ func TestStore_CommentsAndThreads(t *testing.T) {
 	if err != nil || got.Status != ThreadResolved {
 		t.Fatalf("get thread: %v %+v", err, got)
 	}
+	// ISI-8307: GetThread must hydrate messages (not leave Messages nil →
+	// JSON null → Review-tab null.map crash). The create/reply/resolve store
+	// responses are built from GetThread.
+	if len(got.Messages) != 2 {
+		t.Fatalf("GetThread should hydrate messages, got %d: %+v", len(got.Messages), got.Messages)
+	}
 }
 
 func TestStore_IllustrationRequests(t *testing.T) {

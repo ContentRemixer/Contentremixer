@@ -1184,6 +1184,11 @@ func TestGate_ReviewThreads(t *testing.T) {
 	if th.Status != appcontent.ThreadOpen || th.CreatedBy != "alice" {
 		t.Fatalf("thread wrong: %+v", th)
 	}
+	// ISI-8307: the create response must carry its opening message, not
+	// Messages: null — otherwise the Review tab crashes (null.map).
+	if len(th.Messages) != 1 || th.Messages[0].Body != "reorder sections" {
+		t.Fatalf("create should carry the opening message: %+v", th.Messages)
+	}
 	th, err = s.CreateReview(ctx, devrel("alice"), mine.ID, CreateReviewRequest{ThreadID: th.ID, Body: "agreed"})
 	if err != nil {
 		t.Fatalf("reply: %v", err)

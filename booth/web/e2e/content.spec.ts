@@ -128,12 +128,13 @@ test.describe("B3 content", () => {
     await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
   });
 
-  // ISI-8205 regression: typing `@` in a document-review composer must offer the
-  // agent directory. The review-note and thread-reply composers were rendered
-  // WITHOUT the mentionables prop, so `@` there silently offered nothing — the
-  // reported "no agents suggested". The review-note composer is the smallest
-  // check that fails if the directory stops being threaded through.
-  test("typing @ in the review-note composer offers agents", async ({ page }) => {
+  // ISI-8318 (supersedes the ISI-8205 variant): a review note only records a
+  // verdict — it never dispatches — so the review-note composer must NOT offer
+  // agents. That `@agent` surface looked like a request but silently dropped it
+  // ("nothing happens"). The directory is still threaded through (people remain,
+  // preserving the ISI-8205 plumbing guarantee); only agents are filtered, and
+  // an inline hint points users to add a comment + Assign instead.
+  test("typing @ in the review-note composer offers people but not agents", async ({ page }) => {
     const d = doc();
     await installApi(
       page,
@@ -141,16 +142,27 @@ test.describe("B3 content", () => {
         session: DEVREL,
         content: [d],
         contentDetail: { "doc-1": { doc: d, comments: [], reviews: [], illustrations: [] } },
+        mentionDirectory: {
+          agents: [
+            { id: "graphic-designer", name: "Graphic Designer", role: "Agent", isAgent: true, produces: "media" },
+            { id: "content-writer", name: "Content Writer", role: "Agent", isAgent: true, produces: "text" },
+          ],
+          people: [{ id: "priya", name: "Priya", role: "devrel", isAgent: false }],
+        },
       }),
     );
     await openReader(page);
     await page.getByRole("tab", { name: /Review/ }).click();
+    // The inline hint makes the review-vs-comments boundary explicit.
+    await expect(page.getByText(/notify or dispatch an agent/)).toBeVisible();
     const note = page.getByPlaceholder("Leave a review note…");
     await note.click();
     await note.pressSequentially("@");
-    // The agent half of the directory is offered (board-approved personas).
-    await expect(page.getByText("Graphic Designer")).toBeVisible();
-    await expect(page.getByText("Content Writer")).toBeVisible();
+    // People are still offered (directory still threaded through, ISI-8205)…
+    await expect(page.getByText("Priya")).toBeVisible();
+    // …but no agent persona is — a review note can't dispatch one (ISI-8318).
+    await expect(page.getByText("Content Writer")).toHaveCount(0);
+    await expect(page.getByText("Graphic Designer")).toHaveCount(0);
   });
 
   // ISI-8205 regression: a failed directory load must be observable, not

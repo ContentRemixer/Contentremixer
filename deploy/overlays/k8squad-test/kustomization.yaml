@@ -706,7 +706,21 @@ images:
     # booth-image-publish.yml run for 3483662ec3bf completed success; anon
     # manifest HTTP 200 verified before this pin. Applied imperatively (rendered
     # Deployment manifest, image-bump-only diff), NOT a broad apply -k.
-    newTag: sha-3483662ec3bf
+    #
+    # ISI-8307 (2026-12-15, fix Review-tab blank-page crash): bump 3483662ec3bf ->
+    # 510b20dc6c89 (main HEAD, PR #241 merge 510b20d). Booth-only change
+    # (app/content.GetThread now hydrates messages via messagesFor + FE
+    # ReviewThreadList null-coalesce guard + go:embed dist rebuild); no new
+    # CRD/webhook/schema, so the operator pin below stays at sha-23645f75ca6a
+    # (NOT a lockstep bump). Fixes: submitting a review note returned a thread
+    # with Messages:null -> ReviewThreadList null.map -> React unmount -> blank
+    # /content/{id}; the reply + resolve paths shared the same latent crash and
+    # are covered by the single GetThread fix. booth-image-publish.yml ran on the
+    # #241 main push (touches booth/** + app/**) success; tag sha-510b20dc6c89
+    # verified present in GHCR (multi-arch OCI index, manifest HTTP 200) before
+    # this pin. Applied imperatively via `kubectl set image` (ISI-8171
+    # etcd-overload caution), NOT a broad apply -k.
+    newTag: sha-510b20dc6c89
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

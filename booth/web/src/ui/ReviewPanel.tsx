@@ -46,7 +46,10 @@ export interface ReviewPanelProps {
   busy?: boolean;
   /** Current user submits a verdict with an optional note. */
   onSubmitReview?: (verdict: Exclude<ReviewVerdict, "pending">, note: string) => void;
-  /** Agents + people the review-note composer's `@` autocomplete offers. */
+  /** People the review-note composer's `@` autocomplete offers. Agents are
+   *  filtered out (ISI-8318): a review note only records a verdict — it never
+   *  dispatches — so offering `@agent` here silently dropped the request. To
+   *  ask an agent to act, users add a comment and use Assign. */
   mentionables?: Mentionable[];
   className?: string;
 }
@@ -110,7 +113,9 @@ export function ReviewPanel({
       ) : onSubmitReview ? (
         <div className="border-t border-border px-4 py-3">
           <CommentComposer
-            mentionables={mentionables}
+            // Agents are dropped from the directory here (ISI-8318): a review
+            // note records a verdict only, so an `@agent` would silently no-op.
+            mentionables={mentionables?.filter((m) => !m.isAgent)}
             placeholder="Leave a review note…"
             submitLabel="Comment"
             busy={busy}
@@ -134,6 +139,10 @@ export function ReviewPanel({
               Request changes
             </Button>
           </div>
+          <p className="mt-2 text-xs text-text-muted">
+            A review note records your verdict — it doesn’t notify or dispatch an
+            agent. To ask an agent to act, add a comment and use <strong>Assign</strong>.
+          </p>
         </div>
       ) : null}
     </section>

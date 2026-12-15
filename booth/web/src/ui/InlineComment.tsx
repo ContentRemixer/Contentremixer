@@ -18,6 +18,10 @@ export interface Mentionable {
   role?: string;
   isAgent?: boolean;
   avatarUrl?: string;
+  /** What an agent persona emits ("text"/"media"). A comment assignment is
+   *  fulfilled with prose only (ISI-8287), so media personas can't be assigned
+   *  to a comment — the assignee picker drops them (ISI-8318). Empty for people. */
+  produces?: "text" | "media";
 }
 
 export type MentionKind = "agent" | "person";

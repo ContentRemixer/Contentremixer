@@ -10,6 +10,7 @@ import {
   toAssignee,
   lifecycleChip,
   agentRequestsByComment,
+  commentAssignableMentionables,
 } from "./commentThreads";
 import type { AgentRequest, Comment } from "./types";
 
@@ -97,5 +98,25 @@ const idx = agentRequestsByComment([
 ]);
 assert(idx["cm1"].id === "req-new", "agentRequestsByComment: latest updatedAt wins");
 assert(Object.keys(idx).length === 1, "agentRequestsByComment: skips requests with no commentId");
+
+// commentAssignableMentionables (ISI-8318): media agents can't be comment-
+// assigned (no comment→media fulfiller), so they're dropped from the assignee
+// picker; text agents and people pass through.
+const dir = [
+  { id: "graphic-designer", name: "Graphic Designer", isAgent: true, produces: "media" },
+  { id: "video-creator", name: "Video Creator", isAgent: true, produces: "media" },
+  { id: "content-writer", name: "Content Writer", isAgent: true, produces: "text" },
+  { id: "code-reviewer", name: "Code Reviewer", isAgent: true, produces: "text" },
+  { id: "priya", name: "Priya" }, // person: no isAgent, no produces
+];
+const assignable = commentAssignableMentionables(dir);
+assert(
+  assignable.map((m) => m.id).join(",") === "content-writer,code-reviewer,priya",
+  "commentAssignableMentionables: drops media agents, keeps text agents + people",
+);
+assert(
+  !assignable.some((m) => m.id === "video-creator" || m.id === "graphic-designer"),
+  "commentAssignableMentionables: no media persona survives",
+);
 
 console.log("commentThreads.selfcheck: all assertions passed");

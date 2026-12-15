@@ -259,11 +259,15 @@ export function ContentDetailPage() {
       .mentionDirectory()
       .then((d) => {
         if (!live) return;
-        const map = (e: { id: string; name: string; role?: string }, isAgent: boolean): Mentionable => ({
+        const map = (
+          e: { id: string; name: string; role?: string; produces?: "text" | "media" },
+          isAgent: boolean,
+        ): Mentionable => ({
           id: e.id,
           name: e.name,
           role: e.role,
           isAgent,
+          produces: e.produces,
         });
         setMentionables([
           ...d.agents.map((a) => map(a, true)),

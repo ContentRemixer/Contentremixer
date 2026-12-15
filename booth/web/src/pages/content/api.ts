@@ -4,6 +4,7 @@
 
 import { api } from "../../app/api";
 import type {
+  ActiveRunsSummary,
   Assignee,
   AssignCommentRequest,
   Comment,
@@ -30,6 +31,15 @@ const arr = <T>(v: T[] | null): T[] => v ?? [];
 
 export const contentApi = {
   list: () => api.get<Content[] | null>("/v1/content").then(arr),
+
+  // The tenant-wide active-agent-runs aggregate (ISI-8310 WS0): one call feeds
+  // both the content-list per-doc badge (ISI-8311) and the global popover (WS2).
+  // docs is never null server-side, but normalise defensively so callers index
+  // it without a null-branch.
+  activeRuns: () =>
+    api
+      .get<ActiveRunsSummary>("/v1/active-runs")
+      .then((s) => ({ ...s, docs: s.docs ?? [] })),
 
   // Recycle runs that never deposited a draft (hard failures / in-flight),
   // merged with the draft list by the Requests view (ISI-8063). §6.3-gated:

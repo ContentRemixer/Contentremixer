@@ -19,7 +19,7 @@ import {
   useToast,
 } from "../../ui";
 import type { BadgeTone } from "../../ui";
-import { PlusIcon } from "../../components/icons";
+import { PlusIcon, SparkleIcon } from "../../components/icons";
 import { FullScreenLoader } from "../../components/Loader";
 import { api, ApiError } from "../../app/api";
 import { contentApi } from "./api";
@@ -46,6 +46,28 @@ const sourceMeta: Record<ContentSource, { label: string; tone: BadgeTone }> = {
   manual: { label: "Manual", tone: "neutral" },
   recycle: { label: "Recycle", tone: "info" },
 };
+
+// The Phase-2 "an agent is working here" pill (ISI-8311 WS1; mocks ISI-8308
+// Mock 1). Info-tone badge with the shared agent-activity visual language — a
+// live ring (pulsing dot, stilled under prefers-reduced-motion) + the ✦ sparkle
+// glyph — showing the live in-flight run count for one document. Rendered ONLY
+// on rows with ≥1 active run; idle rows render nothing (no empty pill, no
+// "0 agents"), so the caller must gate on count > 0 before mounting this.
+function AgentsWorkingBadge({ count }: { count: number }) {
+  return (
+    <Badge
+      tone="info"
+      title={`${count} agent${count === 1 ? "" : "s"} working on this document`}
+    >
+      <span className="relative flex h-2 w-2" aria-hidden>
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-pill bg-sky-500 opacity-75 motion-reduce:hidden" />
+        <span className="relative inline-flex h-2 w-2 rounded-pill bg-sky-500" />
+      </span>
+      <SparkleIcon size={12} />
+      {count} agent{count === 1 ? "" : "s"} working
+    </Badge>
+  );
+}
 
 const STATUS_ORDER: ContentStatus[] = ["draft", "in_review", "approved", "published"];
 const sortLabels: Record<SortKey, string> = {
@@ -93,6 +115,9 @@ export function ContentListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [facets, setFacets] = useState<ContentFacets>(DEFAULT_FACETS);
+  // Per-document in-flight agent-run counts (ISI-8310 aggregate → ISI-8311 badge),
+  // indexed by contentId. A doc absent from the map (or 0) is idle → no pill.
+  const [activeByDoc, setActiveByDoc] = useState<Map<string, number>>(new Map());
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -103,7 +128,16 @@ export function ContentListPage() {
     setLoading(true);
     setError(null);
     try {
-      setItems(await contentApi.list());
+      const [list, runs] = await Promise.all([
+        contentApi.list(),
+        // The badge is a secondary signal — a failed aggregate must not blank the
+        // whole list, so degrade to "no agents working" rather than erroring out.
+        contentApi
+          .activeRuns()
+          .catch(() => ({ total: 0, queued: 0, running: 0, docs: [] })),
+      ]);
+      setItems(list);
+      setActiveByDoc(new Map(runs.docs.map((d) => [d.contentId, d.total])));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load content.");
     } finally {
@@ -249,6 +283,7 @@ export function ContentListPage() {
             const meta = statusMeta[c.status];
             const src = sourceMeta[c.source] ?? sourceMeta.manual;
             const unresolved = (c.scrubFindings ?? []).filter((f) => !f.waived).length;
+            const working = activeByDoc.get(c.id) ?? 0;
             return (
               <li key={c.id}>
                 <Card
@@ -264,6 +299,7 @@ export function ContentListPage() {
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <Badge tone={src.tone}>{src.label}</Badge>
+                    {working > 0 && <AgentsWorkingBadge count={working} />}
                     {unresolved > 0 && (
                       <Badge tone="warning">
                         {unresolved} finding{unresolved === 1 ? "" : "s"}

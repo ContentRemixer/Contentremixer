@@ -349,6 +349,35 @@ export interface RevisionNote {
 
 export type IllustrationRequest = AgentRequest;
 
+/**
+ * ActiveRunDoc is one live document in the active-runs aggregate (ISI-8310 WS0;
+ * GET /v1/active-runs). A draft with ≥1 in-flight agent run, with the count split
+ * by phase (queued vs running). Running + queued === total by construction. The
+ * content-list badge (ISI-8311 WS1) indexes Docs by contentId and renders total.
+ */
+export interface ActiveRunDoc {
+  contentId: string;
+  title: string;
+  owner: string;
+  total: number;
+  queued: number;
+  running: number;
+}
+
+/**
+ * ActiveRunsSummary is the tenant-wide active-runs aggregate (ISI-8310): the
+ * single source of truth every Phase-2 "agent working" surface consumes. The
+ * top-level totals feed the global popover (WS2); docs is the per-document list
+ * (each draft with ≥1 active run) the content-list badge (WS1) indexes. docs is
+ * never null (server marshals [] when nothing is running).
+ */
+export interface ActiveRunsSummary {
+  total: number;
+  queued: number;
+  running: number;
+  docs: ActiveRunDoc[];
+}
+
 // --- request payloads -------------------------------------------------------
 
 export interface CreateContentRequest {

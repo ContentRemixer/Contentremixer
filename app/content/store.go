@@ -493,7 +493,10 @@ VALUES ($1, $2, $3, $4, now())`,
 	return nil
 }
 
-// GetThread returns one thread by id (without messages), or ErrNotFound.
+// GetThread returns one thread by id with its messages attached oldest-first
+// (like ListThreads), or ErrNotFound. Hydrating messages here keeps the
+// create/reply/resolve responses non-nil — a message-less thread marshals
+// Messages as JSON null and crashes the Review tab's unguarded map (ISI-8307).
 func (s *Store) GetThread(ctx context.Context, id string) (ReviewThread, error) {
 	row := s.pool.QueryRow(ctx, `
 SELECT id, content_id, subject, status, created_by, created_at, updated_at
@@ -507,6 +510,11 @@ SELECT id, content_id, subject, status, created_by, created_at, updated_at
 		return ReviewThread{}, fmt.Errorf("content: get thread: %w", err)
 	}
 	t.Status = ThreadStatus(status)
+	msgs, err := s.messagesFor(ctx, []string{t.ID})
+	if err != nil {
+		return ReviewThread{}, err
+	}
+	t.Messages = msgs[t.ID]
 	return t, nil
 }
 

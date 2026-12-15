@@ -748,7 +748,21 @@ images:
     # against the live DB for both idle (0 in-flight -> empty, clean idle state)
     # and active (seeded in_progress row -> 1 run w/ title+owner, rolled back)
     # states.
-    newTag: sha-71c78a03c350
+    #
+    # WHY BUMPED 71c78a03c350 -> d28b2a04741b (ISI-8318, PR #249): FE-only fix
+    # for the silent no-op agent-request surfaces the owner mistook for a broken
+    # feature. The review-note composer no longer offers `@agent` (a review note
+    # records a verdict, it never dispatches — only a Comments Assign does) and
+    # gains an inline hint; the comment Assign picker now hides media personas
+    # (Graphic Designer / Video Creator can't be comment-fulfilled — the ISI-8287
+    # guard already rejected them; they're dropped up front via the directory
+    # `produces` field). BOOTH-ONLY: the merge diff d28b2a0^..d28b2a0 touches
+    # only booth/** (FE + e2e + rebuilt dist); no app/** — so the operator
+    # (sha-23645f75ca6a) and substrate pins below stay put (NOT a lockstep bump).
+    # No CRD/webhook/migration. booth-image-publish.yml for d28b2a04741b verified
+    # in GHCR (anon multi-arch OCI index) before this pin; rollout applied via
+    # `kubectl set image` (ISI-8171 etcd-overload caution), verified live below.
+    newTag: sha-d28b2a04741b
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

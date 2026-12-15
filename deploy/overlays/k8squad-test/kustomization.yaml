@@ -696,15 +696,17 @@ images:
     # FE/BE (replies, assignment, lifecycle chips) and migrations are unaffected
     # and strictly newer than 7a808111b671, so this pin stands.
     #
-    # ISI-8301 (deploy ISI-8293): bump f689b322d7ad -> 48774741ea85 (main HEAD,
-    # PR #237 merge). Carries WS-A1 retry_count reset (PR #236 — rework runs no
-    # longer cap+silently-fail on re-entry to `requested`) and WS-A2 FE rework-
-    # progress polling (PR #234 — regen progress appears without a manual reload),
-    # plus every booth/app commit since f689b322 (8277/8280/8287/8302). booth-
-    # image-publish.yml run for 48774741ea85 completed success; anon manifest
-    # HTTP 200 verified before this pin. Applied imperatively (rendered Deployment
-    # manifest, image-bump-only diff), NOT a broad apply -k (cm-hash caution).
-    newTag: sha-48774741ea85
+    # ISI-8301 (deploy ISI-8293): bump 48774741ea85 -> 3483662ec3bf (main HEAD,
+    # PR #234 merge). This is the ACTUAL carry of WS-A1 retry_count reset
+    # (PR #236 — rework runs no longer cap+silently-fail on re-entry to
+    # `requested`) and WS-A2 FE rework-progress polling (PR #234 — regen
+    # progress appears without a manual reload). The previous deploy pinned
+    # 48774741ea85 (PR #237 merge) which predates both #236 and #234.
+    # 3483662ec3bf is the merge of PR #234 (the last booth/ commit in the chain).
+    # booth-image-publish.yml run for 3483662ec3bf completed success; anon
+    # manifest HTTP 200 verified before this pin. Applied imperatively (rendered
+    # Deployment manifest, image-bump-only diff), NOT a broad apply -k.
+    newTag: sha-3483662ec3bf
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -889,15 +891,15 @@ images:
     # (graphicModelResolver, --media-image-model / graphic Agent modelProfile)
     # and passes it in the spawn REQUEST; the substrate-control-plane's Spawn()
     # (below) injects MEDIA_IMAGE_MODEL + LITELLM_ENDPOINT/API_KEY into the actor
-    # Job from that request. BOTH must be on 48774741ea85 or the ISI-8298
-    # generator never receives the model env and the skill falls back to the
-    # captioned card (verified: old substrate-control-plane => actor mode=card).
-    # image-publish.yml run for 48774741ea85 completed success; content-operator
-    # anon manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin.
-    # Live rollout verified: operator pod 1/1, lease acquired, media path enabled
-    # ("fulfillment media path enabled" at startup). Applied imperatively
-    # (rendered Deployment manifest), NOT a broad apply -k.
-    newTag: sha-48774741ea85
+    # Job from that request.
+    #
+    # ISI-8301 (deploy ISI-8293 final): bump 48774741ea85 -> 23645f75ca6a
+    # (PR #236 merge — WS-A1 retry_count reset). 48774741ea85 predated #236 so
+    # the retry cap was never reset on re-entry to `requested`; this is the
+    # first operator build that carries the fix. content-operator anon manifest
+    # HTTP 200 (multi-arch amd64+arm64) verified before this pin. Applied
+    # imperatively (rendered Deployment manifest), NOT a broad apply -k.
+    newTag: sha-23645f75ca6a
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

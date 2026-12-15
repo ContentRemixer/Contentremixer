@@ -6,6 +6,7 @@ import type { BadgeTone } from "./Badge";
 import { Button } from "./Button";
 import { CommentComposer } from "./InlineComment";
 import type { InlineCommentAuthor, Mentionable } from "./InlineComment";
+import { Spinner } from "../components/Loader";
 
 // Peer-review thread (B4): reviewer verdicts + a decision footer. Maps to the
 // DB ReviewThread entity (W4/W5). Presentational — callbacks only.
@@ -38,6 +39,10 @@ export interface ReviewPanelProps {
   summary?: ReviewVerdict;
   /** Right-aligned header slot (e.g. an AssignAgent trigger). */
   headerAction?: ReactNode;
+  /** An agent is reworking a Request-changes verdict (ISI-8314, Mock 4 note 3):
+   * the verdict controls are replaced by a live working line until the rework
+   * lands as a reply, at which point the verdict re-opens. */
+  reworking?: boolean;
   busy?: boolean;
   /** Current user submits a verdict with an optional note. */
   onSubmitReview?: (verdict: Exclude<ReviewVerdict, "pending">, note: string) => void;
@@ -50,6 +55,7 @@ export function ReviewPanel({
   reviews,
   summary,
   headerAction,
+  reworking,
   busy,
   onSubmitReview,
   mentionables,
@@ -85,7 +91,23 @@ export function ReviewPanel({
         )}
       </ul>
 
-      {onSubmitReview ? (
+      {/* Reworking (ISI-8314, Mock 4 note 3): an agent is addressing a
+          Request-changes verdict, so the verdict controls stand down for a live
+          working line. They re-open (the block below) the moment the rework
+          lands as a reply and `reworking` clears. */}
+      {reworking ? (
+        <div className="flex items-start gap-2 border-t border-border px-4 py-3">
+          <Spinner size={16} />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-text">
+              Agent reworking the changes you requested…
+            </p>
+            <p className="mt-0.5 text-xs text-text-muted">
+              Verdict re-opens when the rework lands as a reply.
+            </p>
+          </div>
+        </div>
+      ) : onSubmitReview ? (
         <div className="border-t border-border px-4 py-3">
           <CommentComposer
             mentionables={mentionables}

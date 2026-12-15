@@ -1,6 +1,7 @@
 import { Logo } from "../components/Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { Notifications } from "./Notifications";
+import { AgentsWorkingPill } from "./AgentsWorkingPill";
 import { UserMenu } from "./UserMenu";
 
 export function TopBar({ onToggleSidebar }: { onToggleSidebar: () => void }) {
@@ -21,6 +22,7 @@ export function TopBar({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       </div>
 
       <div className="flex items-center gap-1 sm:gap-2">
+        <AgentsWorkingPill />
         <ThemeToggle />
         <Notifications />
         <div className="mx-1 h-6 w-px bg-border" aria-hidden="true" />

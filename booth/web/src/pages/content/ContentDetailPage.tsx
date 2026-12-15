@@ -43,7 +43,7 @@ import {
   LayersIcon,
   SparkleIcon,
 } from "../../components/icons";
-import { FullScreenLoader } from "../../components/Loader";
+import { FullScreenLoader, Spinner } from "../../components/Loader";
 import { ApiError } from "../../app/api";
 import { contentApi } from "./api";
 import { renderMarkdown, offsetFromPoint } from "./markdown";
@@ -59,6 +59,7 @@ import type { InsertPlacement } from "./InsertDesignDialog";
 import { RequestChangesDialog } from "./RequestChangesDialog";
 import { insertImageIntoBody } from "./insertImage";
 import { appendReply, applyRootUpdate, agentRequestsByComment } from "./commentThreads";
+import { isActiveRun, reworkInFlight } from "./inflight";
 import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
 import type {
   Anchor,
@@ -233,9 +234,7 @@ export function ContentDetailPage() {
   // comments, which carry the agent's new note) while any request is working;
   // the effect keys off a derived boolean so a settled queue stops the timer.
   // Mirrors the scrape-job polling in PersonaSourcesPanel.
-  const illusWorking = illustrations.some(
-    (r) => r.status === "requested" || r.status === "in_progress",
-  );
+  const illusWorking = illustrations.some((r) => isActiveRun(r.status));
   useEffect(() => {
     if (!illusWorking) return;
     const timer = window.setInterval(() => {
@@ -847,6 +846,23 @@ export function ContentDetailPage() {
   // bails before here). The lists are tiny, so recomputing per render is free.
   const artRequests = illustrations.filter((r) => !r.commentId);
   const agentByComment = agentRequestsByComment(illustrations);
+  // Phase-2 in-flight signalling (ISI-8314 WS4, Mock 4): each tab lights a live
+  // ring in its label + a running state in its body while an agent works it.
+  // Art lights when any art request is queued/running. Review lights when
+  // changes were requested AND a conversational agent run is reworking them —
+  // the ring + working line clear (the verdict re-opens) the moment it lands.
+  const artWorking = artRequests.some((r) => isActiveRun(r.status));
+  // Latest recorded verdict (newest-first) rolled up to the gate's header badge:
+  // an approved/published doc reads Approved, an open changes-requested reads
+  // Changes requested, otherwise Pending (Mock 4 note 4).
+  const latestVerdict = verdicts[0]?.verdict;
+  const verdictSummary =
+    content.status === "approved" || content.status === "published"
+      ? "approved"
+      : latestVerdict === "changes-requested"
+        ? "changes-requested"
+        : "pending";
+  const reviewReworking = verdictSummary === "changes-requested" && reworkInFlight(illustrations);
   const hasTarget = Boolean(content.targetRepo && content.targetPath);
   const isPublished = content.status === "published";
   // Edit gate (ISI-8181 S3, plan decision Q2): the body is editable while a
@@ -1151,8 +1167,27 @@ export function ContentDetailPage() {
                     {unresolvedFindings}
                   </span>
                 ) : null}
+                {/* Live ring while an agent is reworking a Request-changes
+                    verdict (ISI-8314, Mock 4 note 1). Clears when the rework
+                    lands and the verdict re-opens. */}
+                {reviewReworking ? (
+                  <span className="ml-1 inline-flex" title="An agent is reworking the requested changes">
+                    <Spinner size={12} />
+                  </span>
+                ) : null}
               </TabsTrigger>
-              <TabsTrigger value="art">Art ({artRequests.length})</TabsTrigger>
+              {/* Art tab keeps its count and gains a live ring while any
+                  illustration request is queued/running (ISI-8314, Mock 4
+                  note 1). The ring is the only in-flight affordance — removing
+                  it is the idle state. */}
+              <TabsTrigger value="art">
+                Art ({artRequests.length})
+                {artWorking ? (
+                  <span className="ml-1 inline-flex" title="An agent is working on a request">
+                    <Spinner size={12} />
+                  </span>
+                ) : null}
+              </TabsTrigger>
               <TabsTrigger value="history">History ({revisions.length})</TabsTrigger>
             </TabsList>
 
@@ -1241,11 +1276,8 @@ export function ContentDetailPage() {
                   }),
                 )}
                 mentionables={mentionables}
-                summary={
-                  content.status === "approved" || content.status === "published"
-                    ? "approved"
-                    : "pending"
-                }
+                summary={verdictSummary}
+                reworking={reviewReworking}
                 busy={statusBusy || reviewCreating}
                 onSubmitReview={(verdict, note) => {
                   void submitVerdict(verdict, note);

@@ -112,6 +112,46 @@ func (f *fakeRepo) ListRuns(_ context.Context, ownerFilter string) ([]appcontent
 	return out, nil
 }
 
+// ActiveRunsSummary mirrors the real SQL (ISI-8310): count in-flight requests
+// joined to their content, scoped by CONTENT owner, split by phase. The map
+// iteration order is non-deterministic but the real store sorts its output, so
+// callers index Docs by contentId rather than relying on order.
+func (f *fakeRepo) ActiveRunsSummary(_ context.Context, ownerFilter string) (appcontent.ActiveRunsSummary, error) {
+	if f.fail {
+		return appcontent.ActiveRunsSummary{}, errRepo
+	}
+	byContent := map[string]*appcontent.ActiveRunDoc{}
+	var sum appcontent.ActiveRunsSummary
+	for _, r := range f.requests {
+		if !appcontent.IsActiveRun(r.Status) {
+			continue
+		}
+		c, ok := f.contents[r.ContentID]
+		if !ok || (ownerFilter != "" && c.OwnerSubject != ownerFilter) {
+			continue
+		}
+		d := byContent[c.ID]
+		if d == nil {
+			d = &appcontent.ActiveRunDoc{ContentID: c.ID, Title: c.Title, Owner: c.OwnerSubject}
+			byContent[c.ID] = d
+		}
+		d.Total++
+		sum.Total++
+		if appcontent.ActiveRunPhase(r.Status) == appcontent.PhaseQueued {
+			d.Queued++
+			sum.Queued++
+		} else {
+			d.Running++
+			sum.Running++
+		}
+	}
+	sum.Docs = make([]appcontent.ActiveRunDoc, 0, len(byContent))
+	for _, d := range byContent {
+		sum.Docs = append(sum.Docs, *d)
+	}
+	return sum, nil
+}
+
 func (f *fakeRepo) UpdateContent(_ context.Context, id string, patch appcontent.ContentPatch) (appcontent.Content, error) {
 	if f.fail {
 		return appcontent.Content{}, errRepo
@@ -1991,5 +2031,36 @@ func TestGate_ReviewVerdicts(t *testing.T) {
 	got, err := s.ListReviewVerdicts(ctx, devrel("alice"), c.ID)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("list verdicts: %v / %+v", err, got)
+	}
+}
+
+// TestGate_ActiveRunsSummaryScoping proves the Phase-2 WS0 aggregate (ISI-8310)
+// applies the same §6.3 content-owner tenancy as ListContents: an Admin sees the
+// tenant-wide total; a DevRel sees only runs on their own drafts. Both calls are
+// audited.
+func TestGate_ActiveRunsSummaryScoping(t *testing.T) {
+	gate, repo, aud := newTestGate()
+	ctx := context.Background()
+	repo.contents["ca"] = appcontent.Content{ID: "ca", OwnerSubject: "alice", Title: "Alice Doc"}
+	repo.contents["cb"] = appcontent.Content{ID: "cb", OwnerSubject: "bob", Title: "Bob Doc"}
+	repo.requests["a1"] = appcontent.IllustrationRequest{ID: "a1", ContentID: "ca", OwnerSubject: "alice", Status: appcontent.IllustrationRequested}
+	repo.requests["a2"] = appcontent.IllustrationRequest{ID: "a2", ContentID: "ca", OwnerSubject: "alice", Status: appcontent.IllustrationInProgress}
+	repo.requests["b1"] = appcontent.IllustrationRequest{ID: "b1", ContentID: "cb", OwnerSubject: "bob", Status: appcontent.IllustrationInProgress}
+	repo.requests["b2"] = appcontent.IllustrationRequest{ID: "b2", ContentID: "cb", OwnerSubject: "bob", Status: appcontent.IllustrationDelivered} // settled
+
+	// Admin: tenant-wide (3 active across both docs).
+	all, err := gate.ActiveRunsSummary(ctx, admin("root"))
+	if err != nil || all.Total != 3 || len(all.Docs) != 2 {
+		t.Fatalf("admin summary = %+v (err %v), want total 3 over 2 docs", all, err)
+	}
+
+	// DevRel bob: only cb's single active run (the delivered one excluded).
+	bob, err := gate.ActiveRunsSummary(ctx, devrel("bob"))
+	if err != nil || bob.Total != 1 || len(bob.Docs) != 1 || bob.Docs[0].ContentID != "cb" {
+		t.Fatalf("bob summary = %+v (err %v), want only cb's 1 active run", bob, err)
+	}
+
+	if aud.find(verbList, kindActiveRuns, "", audit.DecisionAllow) == nil {
+		t.Fatalf("expected a successful %s %s audit entry", verbList, kindActiveRuns)
 	}
 }

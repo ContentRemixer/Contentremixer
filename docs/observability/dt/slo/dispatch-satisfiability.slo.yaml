@@ -1,0 +1,29 @@
+# ISI-8346 C4 — SLO: Dispatch satisfiability (the ISI-8318 guard)
+# Depends on A1 (contentremixer.dispatch.requests_total) being live in DT k8squad.
+# Apply:  dtctl --context k8squad apply -f dispatch-satisfiability.slo.yaml --plain
+# SLI = 1 - unsatisfiable/total, where unsatisfiable = outcome in {rejected_unsatisfiable, no_handler}.
+name: "ContentRemixer — Dispatch satisfiability (ISI-8323 C4)"
+description: >-
+  Fraction of agent-request dispatches that resolved to a fulfiller that could satisfy them.
+  unsatisfiable = outcome in {rejected_unsatisfiable, no_handler} — the ISI-8318 silent-no-op class.
+  SLI = 100 * (total - unsatisfiable) / total over the window. 99.9% target: in steady state the
+  ISI-8318 guard must read ~0 unsatisfiable. Signal: contentremixer.dispatch.requests_total (A1).
+criteria:
+  - timeframefrom: now-28d
+    timeframeto: now
+    target: 99.9
+    warning: 99.95
+tags:
+  - "project:contentremixer"
+  - "epic:ISI-8323"
+  - "slo:dispatch-satisfiability"
+customsli:
+  filterSegments: []
+  indicator: >-
+    timeseries { total=sum(contentremixer.dispatch.requests_total),
+    unsat=sum(contentremixer.dispatch.requests_total,
+    filter:{in(outcome,array("rejected_unsatisfiable","no_handler"))}) }, from:now()-28d
+    | summarize valid=sum(arraySum(total)), bad=sum(arraySum(unsat))
+    | fieldsAdd good=valid-bad, sli=if(valid>0,100.0*(valid-bad)/valid,else:100.0)
+    | fields good, valid, sli
+externalid: isi-8346-dispatch-satisfiability

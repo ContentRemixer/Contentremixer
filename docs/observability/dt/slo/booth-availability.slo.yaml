@@ -1,0 +1,31 @@
+# ISI-8346 C4 — SLO: Booth API availability (non-5xx)
+# Depends on A5 (booth otelhttp RED: http.server.request.duration + http.response.status_code) live in DT.
+# Apply:  dtctl --context k8squad apply -f booth-availability.slo.yaml --plain
+# SLI = 1 - 5xx/total request count. p95 latency budget is tracked by the companion
+# alerts/booth-latency-p95.anomaly.yaml (a latency budget reads naturally as a threshold alert).
+name: "ContentRemixer — Booth API availability (ISI-8323 C4)"
+description: >-
+  Fraction of booth HTTP server requests that did not return 5xx, measured from the otelhttp
+  RED histogram (http.server.request.duration, split by http.response.status_code). SLI =
+  100 * (total - 5xx) / total. NOTE: http.response.status_code is the expected otelhttp
+  semconv dimension; confirm the exact DT attribute name against live data at first apply (C1).
+criteria:
+  - timeframefrom: now-28d
+    timeframeto: now
+    target: 99.9
+    warning: 99.95
+tags:
+  - "project:contentremixer"
+  - "epic:ISI-8323"
+  - "slo:booth-availability"
+customsli:
+  filterSegments: []
+  indicator: >-
+    timeseries { total=sum(http.server.request.duration, rollup:count),
+    errors=sum(http.server.request.duration, rollup:count,
+    filter:{http.response.status_code>=500}) }, from:now()-28d,
+    filter:{service.name=="contentremixer-booth"}
+    | summarize valid=sum(arraySum(total)), bad=sum(arraySum(errors))
+    | fieldsAdd good=valid-bad, sli=if(valid>0,100.0*(valid-bad)/valid,else:100.0)
+    | fields good, valid, sli
+externalid: isi-8346-booth-availability

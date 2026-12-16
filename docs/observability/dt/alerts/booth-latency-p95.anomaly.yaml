@@ -1,0 +1,48 @@
+# ISI-8346 C4 — ALERT: Booth API p95 latency budget breach
+# Fires when booth p95 request latency exceeds the 1.5s budget sustained over 5m.
+# Budget is a placeholder; retune against the live latency distribution once A5 lands (C2 perf view).
+# Depends on A5 (booth otelhttp: http.server.request.duration) live in DT.
+# Apply:  dtctl --context k8squad apply -f booth-latency-p95.anomaly.yaml --plain --set budget=1.5
+schemaid: builtin:davis.anomaly-detectors
+schemaversion: 1.0.16
+scope: environment
+externalid: isi-8346-booth-latency-p95
+summary: "ContentRemixer — booth p95 latency budget breach"
+value:
+  analyzer:
+    input:
+      - key: query
+        value: >-
+          timeseries p95=percentile(http.server.request.duration, 95),
+          filter:{service.name=="contentremixer-booth"}, interval:1m
+      - key: threshold
+        value: "{{.budget | default \"1.5\"}}"
+      - key: alertCondition
+        value: ABOVE
+      - key: violatingSamples
+        value: "5"
+      - key: slidingWindow
+        value: "5"
+      - key: dealertingSamples
+        value: "5"
+      - key: alertOnMissingData
+        value: "false"
+    name: dt.statistics.ui.anomaly_detection.StaticThresholdAnomalyDetectionAnalyzer
+  description: >-
+    Fires when booth p95 request latency exceeds the 1.5s budget for 5m. Latency-budget
+    guard alongside the Booth availability SLO. Budget is a placeholder — retune against
+    the live distribution once A5 lands. Dormant until A5 (booth OTLP) rolls out.
+  enabled: true
+  eventTemplate:
+    properties:
+      - key: event.name
+        value: "ContentRemixer booth p95 latency budget breach"
+      - key: event.description
+        value: >-
+          Booth p95 request latency above the 1.5s budget for 5m. Check the C2 Performance
+          dashboard latency heatmap. See ISI-8323 plan §4.5/§6.
+  executionSettings:
+    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    queryOffset: 1
+  source: dtctl
+  title: "ContentRemixer — booth p95 latency budget breach"

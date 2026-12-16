@@ -1,0 +1,54 @@
+# ISI-8346 C4 — ALERT: Spawned-but-no-result gap (crash-loop detector, A4 input)
+# Fires when the count of spawned substrate actors persistently exceeds results received —
+# i.e. actors are spawned but never POST a result (crash loop). Natural in-flight lag is
+# absorbed by the 5m interval + violatingSamples:3 (=> gap must persist ~15m) and a gap
+# tolerance of 2 to ignore a single actor still running.
+# Depends on A3 (substrate.actors.spawned_total) + A3 (substrate.result.received_total) live.
+# Apply:  dtctl --context k8squad apply -f substrate-spawn-no-result-gap.anomaly.yaml --plain
+schemaid: builtin:davis.anomaly-detectors
+schemaversion: 1.0.16
+scope: environment
+externalid: isi-8346-substrate-spawn-no-result-gap
+summary: "ContentRemixer — spawned-but-no-result gap (crash-loop)"
+value:
+  analyzer:
+    input:
+      - key: query
+        value: >-
+          timeseries { spawned=sum(contentremixer.substrate.actors.spawned_total),
+          results=sum(contentremixer.substrate.result.received_total) }, interval:5m
+          | fieldsAdd gap=spawned[]-results[] | fieldsRemove spawned, results
+      - key: threshold
+        value: "2"
+      - key: alertCondition
+        value: ABOVE
+      - key: violatingSamples
+        value: "3"
+      - key: slidingWindow
+        value: "3"
+      - key: dealertingSamples
+        value: "3"
+      - key: alertOnMissingData
+        value: "false"
+    name: dt.statistics.ui.anomaly_detection.StaticThresholdAnomalyDetectionAnalyzer
+  description: >-
+    Fires when spawned substrate actors persistently exceed results received by >2 for ~15m
+    (3x 5m samples) — actors spawned but never POSTing a result (crash loop). Complements the
+    substrate-result-failure alert: catches the silent gap, not just explicit failures.
+    Dormant until A3/A4 (substrate spawn + result metrics) roll out. Gap tolerance and window
+    are placeholders — retune against live spawn/result cadence.
+  enabled: true
+  eventTemplate:
+    properties:
+      - key: event.name
+        value: "ContentRemixer spawned-but-no-result gap (crash-loop)"
+      - key: event.description
+        value: >-
+          Substrate spawned actors exceed results received by more than 2 for ~15m — a likely
+          actor crash loop. Check the C1 Health "actors live by phase" tile and actor Job logs.
+          See ISI-8323 plan §4.3/§4.4/§6.
+  executionSettings:
+    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    queryOffset: 1
+  source: dtctl
+  title: "ContentRemixer — spawned-but-no-result gap (crash-loop)"

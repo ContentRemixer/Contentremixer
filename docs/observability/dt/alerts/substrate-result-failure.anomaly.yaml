@@ -1,0 +1,47 @@
+# ISI-8346 C4 — ALERT: Substrate actor result failures
+# Fires when substrate result ingestion records failure/auth_rejected outcomes sustained over 3m.
+# Depends on A3 (contentremixer.substrate.result.received_total{outcome}) live in DT.
+# Apply:  dtctl --context k8squad apply -f substrate-result-failure.anomaly.yaml --plain
+schemaid: builtin:davis.anomaly-detectors
+schemaversion: 1.0.16
+scope: environment
+externalid: isi-8346-substrate-result-failure
+summary: "ContentRemixer — substrate result failures"
+value:
+  analyzer:
+    input:
+      - key: query
+        value: >-
+          timeseries fail=sum(contentremixer.substrate.result.received_total,
+          filter:{in(outcome,array("failure","auth_rejected"))}), by:{outcome}, interval:1m
+      - key: threshold
+        value: "0"
+      - key: alertCondition
+        value: ABOVE
+      - key: violatingSamples
+        value: "3"
+      - key: slidingWindow
+        value: "5"
+      - key: dealertingSamples
+        value: "5"
+      - key: alertOnMissingData
+        value: "false"
+    name: dt.statistics.ui.anomaly_detection.StaticThresholdAnomalyDetectionAnalyzer
+  description: >-
+    Fires when substrate result ingestion records failure or auth_rejected outcomes sustained
+    over a 3m window (violatingSamples:3 over 5m sliding). Media-actor success-rate guard.
+    Dormant until A3 (substrate OTLP + result metrics) rolls out.
+  enabled: true
+  eventTemplate:
+    properties:
+      - key: event.name
+        value: "ContentRemixer substrate result failures"
+      - key: event.description
+        value: >-
+          Substrate result ingestion saw outcome {dims:outcome}. Pivot from the substrate
+          result span to the actor run via the C3 diagnostic notebook. See ISI-8323 plan §4.3/§6.
+  executionSettings:
+    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    queryOffset: 1
+  source: dtctl
+  title: "ContentRemixer — substrate result failures"

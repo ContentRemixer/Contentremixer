@@ -1032,7 +1032,25 @@ images:
     # operator build once its image publishes — not required for B2's three-
     # service-name acceptance.) content-operator anon manifest HTTP 200 (multi-
     # arch) verified before this pin. Rollout via `kubectl set image`.
-    newTag: sha-173527565a38
+    #
+    # ISI-8356 (ISI-8323 follow-up): bump 173527565a38 -> 56242ec94d91 (newest
+    # main commit touching app/**: PR #257 merge 56242ec, weaver promotion). The
+    # 173527565a38 pin (A3, PR #255) was built ~6 min BEFORE A1 and A2 merged, so
+    # the running operator exported only the 3 pre-A1 metrics and emitted NOTHING
+    # for contentremixer.dispatch.requests_total (ISI-8318/A1, PR #261 7d22ac3)
+    # or contentremixer.run.transitions_total (A2 ISI-8336, 773e53e) — which is
+    # the entire point of the C1 Health + C3 Work dashboards (0 series over 7d on
+    # k8squad). This image carries A1 + A2 + A4 media.run_total (ISI-8339, PR #252
+    # 8347114) + the ISI-8340 weaver metricconv sweep (values unchanged). Nothing
+    # on main after 56242ec touches app/** (actor-run-span is Node tools/, C4 is
+    # docs, logs DaemonSet + collector-pin are deploy/collector), so this == the
+    # current-main operator. content-operator:sha-56242ec94d91 anon manifest
+    # HTTP 200 (multi-arch amd64+arm64) verified before this pin. Live rollout
+    # verified: operator pod 1/1, 0 restarts, controllers + fulfillment consumer +
+    # webhooks started clean; OTLP export to otel-collector:4317 unchanged.
+    # Applied via `kubectl set image` (ISI-8171 etcd-overload caution), NOT a
+    # broad apply -k.
+    newTag: sha-56242ec94d91
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor
@@ -1062,5 +1080,15 @@ images:
   # (A4 media.run_total, ISI-8339/8347114, is a later build whose image has not
   # published yet — follow-up bump, not a B2 blocker.) substrate-control-plane
   # anon manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin.
+  #
+  # ISI-8356 (ISI-8323 follow-up): bump 173527565a38 -> 56242ec94d91 in lockstep
+  # with the operator above (same main commit, PR #257 merge 56242ec). 173527565a38
+  # is the A3 build that first enabled OTLP on the substrate binary; 56242ec adds
+  # the A4 media.run_total counter (ISI-8339/8347114) at result ingestion plus
+  # the ISI-8340 weaver metricconv sweep (values unchanged). actors.live / spawn /
+  # result metrics + spans are unchanged from A3. substrate-control-plane:sha-
+  # 56242ec94d91 anon manifest HTTP 200 (multi-arch amd64+arm64) verified before
+  # this pin. Live rollout verified: substrate-control-plane pod 1/1, 0 restarts.
+  # Applied via `kubectl set image` (ISI-8171 etcd-overload caution).
   - name: ghcr.io/contentremixer/substrate-control-plane
-    newTag: sha-173527565a38
+    newTag: sha-56242ec94d91

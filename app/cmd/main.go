@@ -501,16 +501,39 @@ func main() {
 						"endpoint", substrateEndpoint, "image", mediaActorImage,
 						"defaultModel", mediaImageModel, "agentNamespace", nsForAgent)
 				}
+				// ISI-8335 (plan §4.1): wrap each fulfiller with the dispatch
+				// observability layer so the dispatched/unsatisfiable/error outcomes
+				// land on the requests_total counter + dispatch span. The no_handler
+				// (park) outcome is recorded directly by the consumer via
+				// DispatchMetrics below — it has no fulfiller to wrap.
+				// ISI-8277: use writer.ProseWriter (not runWriter) — the recycle writer
+				// is format-routed and fails closed on content/review/generic kinds.
+				dispatchLog := ctrl.Log.WithName("dispatch")
+				dispatchMetrics := dispatch.DefaultMetrics()
+				contentFulfiller := dispatch.InstrumentedFulfiller{
+					Fulfiller: dispatch.ContentFulfiller{Writer: &writer.ProseWriter{Generate: writer.LiteLLMGenerator(gatewayClient)}},
+					Target:    dispatch.TargetContentFulfiller,
+					Metrics:   dispatchMetrics,
+					Log:       dispatchLog,
+				}
+				var wrappedMediaFulfiller dispatch.Fulfiller
+				if mediaFulfiller != nil {
+					wrappedMediaFulfiller = dispatch.InstrumentedFulfiller{
+						Fulfiller: mediaFulfiller,
+						Target:    dispatch.TargetMediaActor,
+						Metrics:   dispatchMetrics,
+						Log:       dispatchLog,
+					}
+				}
 				consumer := &fulfill.Consumer{
-					Store:          contentStore,
-					Fulfiller:      dispatch.ContentFulfiller{Writer: &writer.ProseWriter{Generate: writer.LiteLLMGenerator(gatewayClient)}},
-					MediaFulfiller: mediaFulfiller,
-					PollInterval:   fulfillPollInterval,
-					MaxRetries:     fulfillMaxRetries,
-					Log:            ctrl.Log.WithName("fulfill"),
-					// S5 (ISI-8137): the fulfillment observability layer. A no-op until
-					// setupOTLP wires an exporter; live telemetry once it does.
-					Metrics: fulfill.DefaultMetrics(),
+					Store:           contentStore,
+					Fulfiller:       contentFulfiller,
+					MediaFulfiller:  wrappedMediaFulfiller,
+					PollInterval:    fulfillPollInterval,
+					MaxRetries:      fulfillMaxRetries,
+					Log:             ctrl.Log.WithName("fulfill"),
+					Metrics:         fulfill.DefaultMetrics(),
+					DispatchMetrics: dispatchMetrics,
 				}
 				if err := mgr.Add(consumer); err != nil {
 					setupLog.Error(err, "unable to add fulfillment consumer")

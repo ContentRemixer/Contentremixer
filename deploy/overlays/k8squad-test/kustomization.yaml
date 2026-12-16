@@ -21,6 +21,13 @@ resources:
   - collector/deployment.yaml
   - collector/service.yaml
   - collector/networkpolicy.yaml
+  # ISI-8348 (follow-up to ISI-8341 B1): per-node logs-only agent. The main
+  # Collector above is single-replica (stateful tail_sampling), so its filelog
+  # saw only its own node's pods; this DaemonSet tails every node's
+  # /var/log/pods and ships logs straight to Dynatrace. The main Collector's
+  # filelog was removed in the same change, so this is the sole filelog path
+  # (no duplicate ingestion). Reuses the otel-collector SA/RBAC.
+  - collector/logs-daemonset.yaml
   - postgres-exporter/deployment.yaml
   - postgres-exporter/service.yaml
   - postgres-exporter/networkpolicy.yaml
@@ -55,6 +62,12 @@ configMapGenerator:
   - name: otel-collector-config
     files:
       - otel-collector-config.yaml=collector/otel-collector-config.yaml
+  # ISI-8348 per-node log agent config (mounted by collector/logs-daemonset.yaml).
+  # Same stable-name trade-off as above: editing it needs a manual
+  # `kubectl -n contentremixer rollout restart daemonset/otel-logs`.
+  - name: otel-logs-config
+    files:
+      - logs-daemonset-config.yaml=collector/logs-daemonset-config.yaml
 
 # Pin the pgvector PVC to local-path (per-node local disk), NOT the
 # cluster-default nfs-csi: a single-replica Postgres fsyncing to shared NFS is

@@ -70,9 +70,9 @@ spec:
                   name: dynatrace-otlp
                   key: DT_API_TOKEN
             # GOMEMLIMIT backstops the memory_limiter processor against the pod
-            # limit so the Go runtime GCs before the kubelet OOM-kills us. Raised
-            # with the memory limit (ISI-8341 resize) for three concurrent OTLP
-            # producers + the filelog tailer.
+            # limit so the Go runtime GCs before the kubelet OOM-kills us. Sized
+            # (ISI-8341 resize) for three concurrent OTLP producers; filelog moved
+            # to the DaemonSet (ISI-8348) so this Collector no longer tails logs.
             - name: GOMEMLIMIT
               value: "768MiB"
           readinessProbe:
@@ -91,17 +91,15 @@ spec:
             - name: config
               mountPath: /etc/otel
               readOnly: true
-            # Node pod-log directory for the filelog receiver (ISI-8341 §5.2).
-            # Read-only: the Collector tails stdout JSON, never writes. containerd
-            # writes 0644 log files here, so the non-root uid (10001) can read
-            # them with no privilege escalation.
-            - name: varlogpods
-              mountPath: /var/log/pods
-              readOnly: true
+            # No /var/log/pods mount: filelog moved to the per-node DaemonSet
+            # agent (ISI-8348, collector/logs-daemonset.yaml). This Collector no
+            # longer tails host pod logs — it ingests OTLP from the producers and
+            # scrapes prometheus/k8s_cluster only.
           resources:
             # Resized for the three-producer Collect phase (ISI-8341 §5.5): the
             # operator (persona/RAG + dispatch), substrate, and booth all export
-            # OTLP concurrently, plus the filelog tailer reads node pod logs.
+            # OTLP concurrently. (filelog moved to the per-node DaemonSet agent in
+            # ISI-8348, so this Collector no longer tails node pod logs.)
             # memory_limiter (80% of the 1Gi limit) + GOMEMLIMIT=768MiB keep the
             # Go heap under the kubelet OOM line.
             requests:
@@ -119,9 +117,3 @@ spec:
         - name: config
           configMap:
             name: otel-collector-config
-        # Host pod-log dir for the filelog receiver (read-only hostPath). Scoped
-        # in the receiver's include glob to contentremixer_* pods only.
-        - name: varlogpods
-          hostPath:
-            path: /var/log/pods
-            type: Directory

@@ -1,0 +1,144 @@
+# Per-node LOG agent config for the ISI-8348 multi-node log coverage fix
+# (follow-up to ISI-8341 B1 / plan §5.2).
+#
+# WHY A SEPARATE AGENT: the main Collector (otel-collector-config.yaml) is a
+# SINGLE replica because its tail_sampling is stateful (a trace's spans must all
+# reach ONE instance). A single replica's filelog receiver only sees pods on ITS
+# OWN node, so on this 3-node k8Squad cluster it silently misses operator /
+# substrate / booth logs scheduled on another node. Logs, unlike traces, have NO
+# stateful requirement (tail_sampling is traces-only), so the node-agnostic fix
+# is a stateless logs-only agent running as a DaemonSet — one pod per node, each
+# tailing its own node's /var/log/pods — that ships logs straight to Dynatrace.
+#
+# DEDUPE (acceptance §3): the main Collector's `filelog/contentremixer` receiver
+# is REMOVED in the same change (see otel-collector-config.yaml), so this agent
+# is the ONLY filelog path cluster-wide — no node is read twice. The main
+# Collector keeps its OTLP logs receiver, dormant until the producers add a
+# LoggerProvider (the ISI-8348 Option-1 producer-OTLP path); if that lands, this
+# agent's filelog is disabled to keep a single path.
+#
+# This file is validated in CI exactly like the main config:
+# .github/scripts/validate-collector-config.sh runs `otelcol-contrib validate`
+# over BOTH, and .github/scripts/assert-collector-policies.py asserts the
+# ordering / placement / single-egress invariants on BOTH.
+
+extensions:
+  # Liveness/readiness for the agent pod (probes in logs-daemonset.yaml).
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  # Node pod logs — identical parsing to the B1 main-Collector filelog so the
+  # shaped output (and thus every DT query, e.g. dispatch.unsatisfiable by
+  # kind/target/outcome) is byte-for-byte the same regardless of which path a log
+  # took. The container operator lifts k8s.pod.name / k8s.namespace.name /
+  # k8s.container.name from the file path (world-readable 0644 containerd logs;
+  # mounted read-only, non-root uid, no privilege escalation — see the DaemonSet).
+  filelog/contentremixer:
+    include:
+      - /var/log/pods/contentremixer_*/*/*.log
+    exclude:
+      # Never ingest our own logs or the main Collector's — telemetry feedback loop.
+      - /var/log/pods/contentremixer_otel-logs-*/*/*.log
+      - /var/log/pods/contentremixer_otel-collector-*/*/*.log
+    # Tail only new lines; on an agent restart we do NOT replay historical logs
+    # into Dynatrace (cost + duplication guard) — same policy as the main config.
+    start_at: end
+    include_file_path: true
+    retry_on_failure:
+      enabled: true
+    operators:
+      - type: container
+        id: cri-parser
+        format: auto
+        add_metadata_from_filepath: true
+      - type: json_parser
+        id: body-json
+        if: 'body matches "^\\s*[{]"'
+        parse_from: body
+        parse_to: attributes
+      - type: severity_parser
+        id: level-sev
+        if: 'attributes["level"] != nil'
+        parse_from: attributes["level"]
+
+processors:
+  # MUST be FIRST — back-pressure before OOM (strategy §8).
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+
+  # k8s enrichment. Unlike the main Collector (which associates by OTLP
+  # connection — a no-op for file-sourced logs), a log agent associates by the
+  # pod identity the container operator already lifted from the file path, so
+  # deployment.name / node.name actually attach. filter.node_from_env_var scopes
+  # the informer to THIS node's pods (DaemonSet efficiency — no cluster-wide pod
+  # cache per node). NEVER resourcedetection (in-cluster only, §8).
+  k8sattributes:
+    auth_type: serviceAccount
+    passthrough: false
+    filter:
+      node_from_env_var: KUBE_NODE_NAME
+    extract:
+      metadata:
+        - k8s.namespace.name
+        - k8s.pod.name
+        - k8s.deployment.name
+        - k8s.node.name
+    pod_association:
+      - sources:
+          - from: resource_attribute
+            name: k8s.pod.name
+          - from: resource_attribute
+            name: k8s.namespace.name
+
+  # §5.1 multi-service intake — tie every log to this app's namespace, matching
+  # the main Collector so logs from both paths carry the same service.namespace.
+  resource/multiservice:
+    attributes:
+      - key: service.namespace
+        value: contentremixer
+        action: upsert
+
+  # §5.2 log shaping — promote the zap/slog message to the log body and stamp
+  # event.name so dispatch.unsatisfiable is a first-class, greppable event.
+  # kind/target/outcome ride as attributes (lifted by the filelog json_parser).
+  # Logs only. Identical to the main Collector's transform/logs.
+  transform/logs:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body, attributes["msg"]) where attributes["msg"] != nil
+          - set(attributes["event.name"], attributes["msg"]) where attributes["event.name"] == nil and attributes["msg"] != nil
+
+  # §5.3 PII defence-in-depth — redact email / phone shapes from attribute values.
+  # Logs (and traces) only, never metrics. Identical policy to the main Collector,
+  # so this agent's direct-to-DT egress is held to the same redaction bar.
+  redaction/pii:
+    allow_all_keys: true
+    blocked_values:
+      - "[\\w.%+-]+@[\\w.-]+\\.[A-Za-z]{2,}"
+      - "\\+?\\d[\\d ()-]{7,}\\d"
+
+  # MUST be LAST — amortise export (§8).
+  batch:
+    timeout: 5s
+
+exporters:
+  # Direct egress → Dynatrace Grail. Logs need no stateful collector hop, so this
+  # agent exports on its own (same dynatrace-otlp Secret as the main Collector,
+  # injected as env). Single backend, matching the main Collector (§5.4).
+  otlphttp/dynatrace:
+    endpoint: ${env:DT_OTLP_ENDPOINT}
+    headers:
+      Authorization: "Api-Token ${env:DT_API_TOKEN}"
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [filelog/contentremixer]
+      processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]
+      exporters: [otlphttp/dynatrace]

@@ -10,9 +10,10 @@ that emits type-safe Go stubs:
   (ISI-7156, strategy §4.7/§3).
 - **Phase-1 instrumentation** (`contentremixer.dispatch.*`, `contentremixer.run.*`,
   `contentremixer.substrate.*`, `contentremixer.media.*`) — ISI-8323 §4.1–§4.4, instrumented
-  by A1–A4 and promoted into this registry by A6 (ISI-8340). Includes the span names
-  (`dispatch.decision`, `substrate.spawn`, `substrate.result`, `media.actor.run`) and the
-  `dispatch.unsatisfiable` WARN log event — the ISI-8318 silent-no-op carrier.
+  by A1–A4 and promoted into this registry by A6 (ISI-8340), mirroring the shipped
+  instrumentation names exactly. Includes the span names (`dispatch.fulfill`,
+  `substrate.spawn`, `substrate.result`, `media.actor.run`) and the `dispatch.unsatisfiable`
+  WARN log event — the ISI-8318 silent-no-op carrier.
 
 This registry is the authoritative source for all custom metric/span/log-event names, units,
 instrument kinds, attribute enums and cardinality classes ("semantic conventions are
@@ -24,7 +25,7 @@ contracts"): the names are greppable constants, and a typo is a compile error.
 weaver/
 ├── registry/              # the semantic-convention registry (checked by `weaver registry check`)
 │   ├── manifest.yaml       # registry manifest (definition_manifest/2.0)
-│   ├── common.yaml         # shared attributes + bounded enums (incl. request.kind/id, thread.id, actor.id)
+│   ├── common.yaml         # shared persona/RAG attributes + bounded enums
 │   ├── otel-referenced.yaml# OTel attrs referenced (not owned) by custom metrics
 │   ├── persona.yaml        # contentremixer.persona.* metrics
 │   ├── rag.yaml            # contentremixer.rag.* metrics
@@ -41,21 +42,25 @@ weaver/
 Generated output: [`app/internal/telemetry/metricconv/metricconv.go`](../../../app/internal/telemetry/metricconv/metricconv.go)
 (`// Code generated … DO NOT EDIT`). The package is dependency-free (stdlib only): it
 exposes metric-name constants (`MetricPersonaReconcileTotal`, `MetricDispatchRequestsTotal`, …),
-span-name constants (`SpanDispatchDecision`, …), log-event-name constants
+span-name constants (`SpanDispatchFulfill`, …), log-event-name constants
 (`EventDispatchUnsatisfiable`), attribute-key constants (`AttrResult`, `AttrDispatchOutcome`, …),
 bounded enum types (`type Result string`, `type DispatchOutcome string`, …), and a `Metrics`
-registry with a `Lookup` helper. Instrument/span/log construction against an OTel meter/tracer
-is wired by each component's instrumentation (persona/RAG: O11y-2/O11y-3; dispatch/run/
-substrate/media: ISI-8323 A1–A4) on top of these constants.
+registry with a `Lookup` helper. The Phase-1 instrumentation references these constants
+directly (`app/internal/dispatch/metrics.go`, `app/internal/fulfill/metrics.go`,
+`app/internal/substrate/{metrics,server}.go`) — no stringly-typed names. Instrument/span/log
+construction against an OTel meter/tracer is wired by each component's instrumentation
+(persona/RAG: O11y-2/O11y-3; dispatch/run/substrate/media: ISI-8323 A1–A4) on top of them.
 
 ### Span & event groups
 
 Span and event names are modelled as `type: span` / `type: event` groups. A span group's
 on-the-wire name is its group `id` with the `span.` prefix stripped (so
-`span.dispatch.decision` → the `SpanDispatchDecision = "dispatch.decision"` constant); event
-groups carry an explicit `name`. Their unbounded attributes (`request.id`, `thread.id`,
-`actor.id`, `media.asset.bytes`, `dispatch.reason`) get `Attr*` constants too but are **span/
-log/exemplar-only** — never metric labels (cardinality policy below).
+`span.dispatch.fulfill` → the `SpanDispatchFulfill = "dispatch.fulfill"` constant); event
+groups carry an explicit `name`. Their unbounded attributes (`dispatch.request_id`,
+`dispatch.thread_id`, `substrate.actor_id`, `dispatch.reason`) get `Attr*` constants too but
+are **span/log/exemplar-only** — never metric labels (cardinality policy below). The Node
+`media.actor.run` span owns its own name constant on the tool side and emits bare attribute
+keys (`media.model`, `outcome`, `asset.bytes`), documented on that group's `brief`.
 
 ## Validate & regenerate
 
@@ -80,13 +85,12 @@ docs/observability/weaver/generate.sh
 | `source_url`     | unbounded      | span/log/exemplar ONLY — rejected from metric pipelines        |
 | `db.query.text`  | unbounded      | span-only, parameterized                                       |
 | `chunk.id`       | unbounded      | span/log/exemplar only                                         |
-| `request.id`, `thread.id`, `actor.id` | unbounded | span/log/exemplar ONLY — correlation ids, never metric labels |
-| `media.asset.bytes`  | unbounded (numeric) | span/exemplar only                                      |
-| `dispatch.reason`    | bounded (reason strings) | span/log only (feeds the `dispatch.unsatisfiable` event) |
+| `dispatch.request_id`, `dispatch.thread_id`, `substrate.actor_id` | unbounded | span attribute ONLY — correlation ids, never metric labels |
+| `dispatch.reason`    | unbounded (error string) | span + `dispatch.unsatisfiable` log event only |
 
-`owner_subject`, `source_url`, `db.query.text`, `chunk.id`, `request.id`, `thread.id`,
-`actor.id`, `media.asset.bytes` and `dispatch.reason` are **not** metric attributes and are
-therefore not emitted as metric labels by these stubs; they belong on spans/logs/exemplars
+`owner_subject`, `source_url`, `db.query.text`, `chunk.id`, `dispatch.request_id`,
+`dispatch.thread_id`, `substrate.actor_id` and `dispatch.reason` are **not** metric attributes
+and are therefore not emitted as metric labels by these stubs; they belong on spans/logs/exemplars
 and (for the Phase-1 ids) are declared on the span/event groups so they still get `Attr*`
 constants for consistent, typo-free use in span/log instrumentation.
 

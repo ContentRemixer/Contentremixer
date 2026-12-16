@@ -22,21 +22,24 @@ var knownAttributeKeys = map[string]bool{
 	AttrDbOperationName:         true,
 	AttrGenAiRequestModel:       true,
 	// Phase-1 instrumentation (ISI-8323 A1–A4), promoted by A6 (ISI-8340).
-	AttrRequestKind:        true,
-	AttrRequestId:          true,
-	AttrThreadId:           true,
-	AttrActorId:            true,
-	AttrDispatchTarget:     true,
-	AttrDispatchOutcome:    true,
-	AttrDispatchReason:     true,
-	AttrRunAgent:           true,
-	AttrRunFrom:            true,
-	AttrRunTo:              true,
-	AttrSubstrateOutcome:   true,
-	AttrSubstrateLivePhase: true,
-	AttrMediaModel:         true,
-	AttrMediaOutcome:       true,
-	AttrMediaAssetBytes:    true,
+	// Names mirror the shipped instrumentation exactly.
+	AttrDispatchKind:      true,
+	AttrDispatchTarget:    true,
+	AttrDispatchOutcome:   true,
+	AttrDispatchRequestId: true,
+	AttrDispatchThreadId:  true,
+	AttrDispatchReason:    true,
+	AttrFulfillmentKind:   true,
+	AttrRunAgent:          true,
+	AttrRunFrom:           true,
+	AttrRunTo:             true,
+	AttrSubstrateKind:     true,
+	AttrSubstrateResult:   true,
+	AttrSubstrateOutcome:  true,
+	AttrSubstratePhase:    true,
+	AttrSubstrateActorId:  true,
+	AttrMediaModel:        true,
+	AttrMediaOutcome:      true,
 }
 
 func TestMetricsNonEmpty(t *testing.T) {
@@ -103,14 +106,14 @@ func TestSchemaURLSet(t *testing.T) {
 // that dropped or renamed them must fail here.
 func TestSpanAndEventNames(t *testing.T) {
 	want := map[string]string{
-		"SpanDispatchDecision":       SpanDispatchDecision,
+		"SpanDispatchFulfill":        SpanDispatchFulfill,
 		"SpanSubstrateSpawn":         SpanSubstrateSpawn,
 		"SpanSubstrateResult":        SpanSubstrateResult,
 		"SpanMediaActorRun":          SpanMediaActorRun,
 		"EventDispatchUnsatisfiable": EventDispatchUnsatisfiable,
 	}
 	expect := map[string]string{
-		"SpanDispatchDecision":       "dispatch.decision",
+		"SpanDispatchFulfill":        "dispatch.fulfill",
 		"SpanSubstrateSpawn":         "substrate.spawn",
 		"SpanSubstrateResult":        "substrate.result",
 		"SpanMediaActorRun":          "media.actor.run",

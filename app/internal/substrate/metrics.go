@@ -31,6 +31,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/ContentRemixer/Contentremixer/app/internal/telemetry/metricconv"
 )
 
 // scopeName is the OTel instrumentation scope for every substrate instrument,
@@ -42,37 +44,38 @@ const scopeName = "github.com/ContentRemixer/Contentremixer/app/internal/substra
 // do); promotion into the Weaver registry is ISI-8323 A6, not a blocker here.
 const (
 	// MetricSpawnedTotal — spawn attempts, by kind and result{success|error}.
-	MetricSpawnedTotal = "contentremixer.substrate.actors.spawned_total"
+	MetricSpawnedTotal = metricconv.MetricSubstrateActorsSpawnedTotal
 	// MetricActorsLive — live (non-terminal) actor occupancy, by phase.
-	MetricActorsLive = "contentremixer.substrate.actors.live"
+	MetricActorsLive = metricconv.MetricSubstrateActorsLive
 	// MetricResultReceivedTotal — actor /result callbacks, by outcome.
-	MetricResultReceivedTotal = "contentremixer.substrate.result.received_total"
+	MetricResultReceivedTotal = metricconv.MetricSubstrateResultReceivedTotal
 	// MetricGCReapedTotal — actor records reaped (the external run-gc path /
 	// ISI-8174 or a future in-process reaper). No in-binary call site yet; the
 	// recorder exists so the series is ready when a reaper is wired.
-	MetricGCReapedTotal = "contentremixer.substrate.gc.reaped_total"
+	MetricGCReapedTotal = metricconv.MetricSubstrateGcReapedTotal
 	// MetricActorDuration — spawn→terminal wall-clock of one actor, by kind and
 	// outcome. instrument: histogram, unit: s
-	MetricActorDuration = "contentremixer.substrate.actor.duration"
+	MetricActorDuration = metricconv.MetricSubstrateActorDuration
 	// MetricMediaRunTotal — ingested media-actor results, by image model and
 	// outcome (ISI-8323 A4 §4.4). The control-plane-side half of the media-run
 	// signal: a run that completes POSTs its result and is counted here; a
 	// crash-looping actor that never POSTs is NOT counted, so it shows as a
 	// spawned-but-no-result gap against spawned_total (the C-phase crash-loop
 	// detector). instrument: counter, unit: 1
-	MetricMediaRunTotal = "contentremixer.media.run_total"
+	MetricMediaRunTotal = metricconv.MetricMediaRunTotal
 )
 
-// Attribute keys. Bounded by construction (see the cardinality note above).
+// Attribute keys, sourced from the generated Weaver registry constants (ISI-8340)
+// so the names are a contract, not string literals.
 const (
-	attrKind    = "contentremixer.substrate.kind"
-	attrResult  = "contentremixer.substrate.result"
-	attrOutcome = "contentremixer.substrate.outcome"
-	attrPhase   = "contentremixer.substrate.phase"
+	attrKind    = metricconv.AttrSubstrateKind
+	attrResult  = metricconv.AttrSubstrateResult
+	attrOutcome = metricconv.AttrSubstrateOutcome
+	attrPhase   = metricconv.AttrSubstratePhase
 	// media.run_total labels live in the media.* namespace (§4.6), distinct
 	// from the substrate.* keys above.
-	attrMediaModel   = "contentremixer.media.model"
-	attrMediaOutcome = "contentremixer.media.outcome"
+	attrMediaModel   = metricconv.AttrMediaModel
+	attrMediaOutcome = metricconv.AttrMediaOutcome
 )
 
 // modelNone is the `model` label for a media run that carried no image model

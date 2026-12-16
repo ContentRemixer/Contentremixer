@@ -36,6 +36,7 @@ import (
 	tnoop "go.opentelemetry.io/otel/trace/noop"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/internal/telemetry/metricconv"
 )
 
 // scopeName is the OTel instrumentation scope for every dispatch instrument,
@@ -49,22 +50,24 @@ const (
 	// and outcome. The denominator for the dispatch-health SLI and the signal that
 	// catches the ISI-8318 class (outcome=no_handler / rejected_unsatisfiable).
 	// instrument: counter, unit: 1
-	MetricRequestsTotal = "contentremixer.dispatch.requests_total"
+	MetricRequestsTotal = metricconv.MetricDispatchRequestsTotal
 	// MetricDuration — resolve→fulfill decision latency of one dispatch, labelled
 	// by kind and outcome.
 	// instrument: histogram, unit: s
-	MetricDuration = "contentremixer.dispatch.duration"
+	MetricDuration = metricconv.MetricDispatchDuration
 )
 
 // Attribute keys. Bounded by construction (see the cardinality note above).
+// Sourced from the generated Weaver registry constants (ISI-8340) so the names
+// are a contract, not string literals.
 const (
-	attrKind    = "contentremixer.dispatch.kind"
-	attrTarget  = "contentremixer.dispatch.target"
-	attrOutcome = "contentremixer.dispatch.outcome"
+	attrKind    = metricconv.AttrDispatchKind
+	attrTarget  = metricconv.AttrDispatchTarget
+	attrOutcome = metricconv.AttrDispatchOutcome
 	// Span-only (unbounded) attributes — NEVER used as metric labels.
-	attrRequestID = "contentremixer.dispatch.request_id"
-	attrThreadID  = "contentremixer.dispatch.thread_id"
-	attrReason    = "contentremixer.dispatch.reason"
+	attrRequestID = metricconv.AttrDispatchRequestId
+	attrThreadID  = metricconv.AttrDispatchThreadId
+	attrReason    = metricconv.AttrDispatchReason
 )
 
 // Target is the bounded resolved-fulfiller enum — the `target` label. It is the
@@ -269,7 +272,7 @@ func (f InstrumentedFulfiller) Fulfill(ctx context.Context, order FulfillmentOrd
 	// The span wraps the resolve→fulfill decision. request/thread id ride as span
 	// attributes (allowed — a trace explains WHICH request no-op'd) and never as
 	// metric labels (cardinality, §3.1).
-	ctx, span := f.metrics().Tracer().Start(ctx, "dispatch.fulfill", trace.WithAttributes(
+	ctx, span := f.metrics().Tracer().Start(ctx, metricconv.SpanDispatchFulfill, trace.WithAttributes(
 		attribute.String(attrKind, string(order.Kind)),
 		attribute.String(attrTarget, string(f.Target)),
 		attribute.String(attrRequestID, order.RequestID),
@@ -289,7 +292,7 @@ func (f InstrumentedFulfiller) Fulfill(ctx context.Context, order FulfillmentOrd
 		// level (see fulfill/consumer.go), so the structured event name carries the
 		// severity — the collector keys on "dispatch.unsatisfiable". Unbounded
 		// request id + reason are log fields, never metric labels.
-		f.Log.Info("dispatch.unsatisfiable",
+		f.Log.Info(metricconv.EventDispatchUnsatisfiable,
 			"requestID", order.RequestID,
 			"target", string(f.Target),
 			"kind", string(order.Kind),

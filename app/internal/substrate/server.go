@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ContentRemixer/Contentremixer/app/internal/telemetry/metricconv"
 )
 
 // Server implements the substrate control-plane HTTP contract (§3) over a
@@ -75,7 +77,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	// Span wrapping the spawn decision (ISI-8323 A3). The context it carries is
 	// what runtime.Spawn injects into the actor Job (W3C traceparent env), so an
 	// actor run is one trace dispatch → spawn → result (A4 consumes the far end).
-	ctx, span := s.tracer.Start(r.Context(), "substrate.spawn")
+	ctx, span := s.tracer.Start(r.Context(), metricconv.SpanSubstrateSpawn)
 	defer span.End()
 
 	var req SpawnRequest
@@ -105,7 +107,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	// Unbounded ids go on the span, never on a metric label (cardinality rule).
 	span.SetAttributes(
-		attribute.String("contentremixer.substrate.actor_id", a.ID),
+		attribute.String(metricconv.AttrSubstrateActorId, a.ID),
 		attribute.String(attrKind, a.ActorTemplate),
 	)
 	// Persist BEFORE spawning so a crash mid-spawn leaves a reap-able record.
@@ -186,7 +188,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // trusted to report for any actor id — per-actor-scoped tokens are a v2
 // hardening. An unconfigured token disables the endpoint entirely (fail-closed).
 func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
-	ctx, span := s.tracer.Start(r.Context(), "substrate.result")
+	ctx, span := s.tracer.Start(r.Context(), metricconv.SpanSubstrateResult)
 	defer span.End()
 
 	if !s.authzResult(w, r) {
@@ -198,7 +200,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	span.SetAttributes(attribute.String("contentremixer.substrate.actor_id", a.ID))
+	span.SetAttributes(attribute.String(metricconv.AttrSubstrateActorId, a.ID))
 	var rep ResultReport
 	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")

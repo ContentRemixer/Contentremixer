@@ -1,6 +1,7 @@
 # Run-lifecycle transition metric (contentremixer.run.*).
 # Phase-1 instrumentation, plan §4.2 — runs-per-agent / failure-rate / queue-depth.
-# Extends the fulfillment consumer (fulfill/metrics.go) with a state-transition counter.
+# Lives in app/internal/fulfill/metrics.go (extends the fulfillment consumer); promoted
+# by A6 (ISI-8340) to mirror the shipped names exactly.
 groups:
   # --- attributes -------------------------------------------------------------
   - id: registry.contentremixer.run
@@ -8,14 +9,40 @@ groups:
     stability: development
     brief: "Attributes for run-lifecycle transition telemetry."
     attributes:
+      - id: contentremixer.fulfillment.kind
+        type:
+          members:
+            - id: design
+              value: "design"
+              stability: development
+              brief: "Illustration/graphics request."
+            - id: content
+              value: "content"
+              stability: development
+              brief: "Writing/content request."
+            - id: review
+              value: "review"
+              stability: development
+              brief: "Review request."
+            - id: generic
+              value: "generic"
+              stability: development
+              brief: "Untyped request routed purely by assigned agent."
+        stability: development
+        brief: "Kind of request being fulfilled."
+        note: >
+          Cardinality class: bounded. Shared with the ISI-8137 fulfillment.* metrics
+          (queue_depth/duration/total — not in A6 scope); carried here because
+          run.transitions_total labels by it.
+
       - id: contentremixer.run.agent
         type: string
         stability: development
-        brief: "Agent roster slug the run belongs to."
+        brief: "Agent roster slug the run belongs to (roster-clamped; unknown → other)."
         note: >
-          Cardinality class: bounded (agent roster; spec §4.2 open question #4).
-          Metric label only while the roster is small; per-series budget capped.
-        examples: ["prosewriter", "graphic-designer", "content-reviewer"]
+          Cardinality class: bounded (agent roster, ISI-8323 §4.2). Metric label only
+          while the roster is small; the recorder clamps unknown agents to `other`.
+        examples: ["prosewriter", "graphic-designer", "content-reviewer", "other"]
 
       - id: contentremixer.run.from
         type:
@@ -64,11 +91,11 @@ groups:
     type: metric
     metric_name: contentremixer.run.transitions_total
     stability: development
-    brief: "Count of run-lifecycle state transitions by agent, from/to state and kind."
+    brief: "Count of run-lifecycle state transitions by agent, kind and from/to state."
     instrument: counter
     unit: "1"
     attributes:
       - ref: contentremixer.run.agent
+      - ref: contentremixer.fulfillment.kind
       - ref: contentremixer.run.from
       - ref: contentremixer.run.to
-      - ref: contentremixer.request.kind

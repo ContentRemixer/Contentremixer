@@ -72,6 +72,21 @@ test("buildCardSvg is deterministic, well-formed, escaped, and sized", () => {
   assert.ok(a.includes("&lt;rocket&gt;"));
 });
 
+test("buildCardSvg renders the ContentRemixer brand palette (ISI-8369)", () => {
+  const svg = buildCardSvg({ brief: "Draw a rocket", anchor: "the launch pad" });
+  // Dark brand ground + signature violet→magenta→orange accent bar.
+  assert.ok(svg.includes('stop-color="#1A1235"'), "brand dark ground");
+  assert.ok(svg.includes('stop-color="#7C3AED"'), "brand violet in the accent gradient");
+  assert.ok(svg.includes('stop-color="#EC4899"'), "brand magenta in the accent gradient");
+  assert.ok(svg.includes('stop-color="#F97316"'), "brand orange in the accent gradient");
+  assert.ok(svg.includes('fill="url(#accent)"'), "accent bar carries the brand gradient");
+  // Kicker and type are on the brand palette, not the old indigo theme.
+  assert.ok(svg.includes('fill="#EC4899"'), "kicker is brand magenta");
+  assert.ok(svg.includes('fill="#F5F3FF"'), "title is brand light");
+  assert.ok(!svg.includes("#5b7cfa"), "no off-brand indigo accent");
+  assert.ok(!svg.includes("#0b0e1a"), "no off-brand indigo ground");
+});
+
 test("buildCardSvg omits the anchor block when unanchored", () => {
   const svg = buildCardSvg({ brief: "no anchor here", anchor: "" });
   assert.ok(!svg.includes("ANCHORED SPAN"));
@@ -90,8 +105,8 @@ test("buildCardSvg keeps body text clear of the anchor box (ISI-8166)", () => {
     "vertical budget that remains above the anchored quote box at the bottom.";
   const svg = buildCardSvg({ brief, anchor: "the launch pad and the ingestion funnel downstream" });
 
-  // Isolate the body <text> node (fill #aeb6d4) and read its tspan baselines.
-  const body = svg.match(/<text[^>]*fill="#aeb6d4"[^>]*>([\s\S]*?)<\/text>/);
+  // Isolate the body <text> node (fill #C9BEE8) and read its tspan baselines.
+  const body = svg.match(/<text[^>]*fill="#C9BEE8"[^>]*>([\s\S]*?)<\/text>/);
   assert.ok(body, "body text node present");
   const baselines = [...body[1].matchAll(/y="(\d+)"/g)].map((m) => Number(m[1]));
   assert.ok(baselines.length > 0, "body must render at least one line");

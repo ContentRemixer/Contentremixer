@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sort"
 	"strings"
@@ -752,6 +754,91 @@ func TestContentRoutes_AttachmentServing(t *testing.T) {
 	}
 	if rec = do(t, h, "GET", "/v1/attachments/nope", alice, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing attachment: want 404, got %d", rec.Code)
+	}
+	// Even a full GET of an image now advertises byte ranges (ServeContent), so a
+	// seek-capable client may range-fetch any stored blob.
+	if rec = do(t, h, "GET", wantURL, alice, ""); rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("accept-ranges on image: want bytes, got %q", rec.Header().Get("Accept-Ranges"))
+	}
+}
+
+// getRange fetches an attachment with an explicit Range header — do() cannot set
+// extra headers, so the request is built inline.
+func getRange(t *testing.T, h http.Handler, path, bearer, rangeHdr string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", path, nil)
+	r.Header.Set("Authorization", "Bearer "+bearer)
+	r.Header.Set("Range", rangeHdr)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// TestContentRoutes_AttachmentRangeServing covers ISI-8365: a large-ish video/mp4
+// blob is stored first-class and served with HTTP range support so a <video>
+// element can seek. The same path serves image/* unaffected (full 200).
+func TestContentRoutes_AttachmentRangeServing(t *testing.T) {
+	h, codec, _ := newContentTestServer(t)
+	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
+	gd := tokenFor(t, codec, appcontent.DefaultAssigneeAgent, auth.RoleDevRel)
+
+	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"post","bodyMd":"# body"}`)
+	var doc appcontent.Content
+	_ = json.Unmarshal(rec.Body.Bytes(), &doc)
+
+	rec = do(t, h, "POST", "/v1/illustration-requests", alice,
+		`{"contentId":"`+doc.ID+`","brief":"sting","kind":"video"}`)
+	var req appcontent.IllustrationRequest
+	_ = json.Unmarshal(rec.Body.Bytes(), &req)
+
+	// A deterministic multi-KiB blob stands in for an mp4 (bigger than a single
+	// range window so a partial fetch is meaningful).
+	raw := make([]byte, 4096)
+	for i := range raw {
+		raw[i] = byte(i % 251)
+	}
+	b64 := base64.StdEncoding.EncodeToString(raw)
+	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, gd,
+		`{"status":"delivered","asset":{"mime":"video/mp4","data":"`+b64+`"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deliver video asset: %d %s", rec.Code, rec.Body.String())
+	}
+	url := "/v1/attachments/asset-" + req.ID
+
+	// Full GET: 200, stored mime preserved, byte ranges advertised, full blob.
+	rec = do(t, h, "GET", url, alice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("full serve: %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("content-type: want video/mp4, got %q", ct)
+	}
+	if rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("accept-ranges: want bytes, got %q", rec.Header().Get("Accept-Ranges"))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), raw) {
+		t.Fatalf("full body differs from stored blob (%d vs %d)", rec.Body.Len(), len(raw))
+	}
+
+	// A Range request returns 206 with exactly that window + a Content-Range.
+	rec = getRange(t, h, url, alice, "bytes=100-299")
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range serve: want 206, got %d", rec.Code)
+	}
+	if cr := rec.Header().Get("Content-Range"); cr != "bytes 100-299/4096" {
+		t.Fatalf("content-range: %q", cr)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("range content-type: want video/mp4, got %q", ct)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), raw[100:300]) {
+		t.Fatalf("range body differs from stored window")
+	}
+
+	// An unsatisfiable range is rejected 416 (not silently full-served).
+	rec = getRange(t, h, url, alice, "bytes=99999-")
+	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("bad range: want 416, got %d", rec.Code)
 	}
 }
 

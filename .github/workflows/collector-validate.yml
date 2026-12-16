@@ -12,11 +12,13 @@ on:
     paths:
       - "deploy/overlays/k8squad-test/collector/**"
       - ".github/scripts/validate-collector-config.sh"
+      - ".github/scripts/assert-collector-policies.py"
       - ".github/workflows/collector-validate.yml"
   pull_request:
     paths:
       - "deploy/overlays/k8squad-test/collector/**"
       - ".github/scripts/validate-collector-config.sh"
+      - ".github/scripts/assert-collector-policies.py"
       - ".github/workflows/collector-validate.yml"
 
 permissions:
@@ -33,3 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: validate collector config (component presence)
         run: .github/scripts/validate-collector-config.sh
+      - name: assert pipeline invariants (ordering + failure-mode retention)
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 .github/scripts/assert-collector-policies.py

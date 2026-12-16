@@ -43,10 +43,15 @@ spec:
           # not docker.io). Carries every component in otel-collector-config.yaml
           # (validated in CI by .github/scripts/validate-collector-config.sh) —
           # no custom OCB build (§8). PINNED BY DIGEST for provenance/immutability
-          # (security pass, ISI-7161): the :0.116.0 tag is a human-readable hint,
+          # (security pass, ISI-7161): the :0.116.1 tag is a human-readable hint,
           # the @sha256 is what actually runs and cannot be moved under us. Bump =
           # edit both in a reviewed PR; a Collector bump can change config schema.
-          image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.116.0@sha256:70217a89d27c678ead44f196d80aa8c2717cb68d0301dbdc40331dbec0a3e605
+          # ISI-8282 FOOTGUN (re-fixed in ISI-8342): 0.116.0 ships a BROKEN scratch
+          # image that CrashLoopBackOffs on this cluster; 0.116.1 is the verified
+          # working contrib tag. The B1 (ISI-8341) deployment.yaml rewrite reverted
+          # this pin to 0.116.0 and the B2 rollout reproduced the crashloop live —
+          # restored here so GitOps == the live, working 0.116.1 pin.
+          image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.116.1@sha256:d0ebf65280da2e1b1491d1b93648281afd353d4b9ea19160090303cec9a233bd
           args: ["--config=/etc/otel/otel-collector-config.yaml"]
           ports:
             - name: otlp-grpc

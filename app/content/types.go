@@ -147,6 +147,10 @@ const (
 	KindContent AgentRequestKind = "content"
 	// KindReview — a review request (e.g. the Code Reviewer).
 	KindReview AgentRequestKind = "review"
+	// KindVideo — a video-creation request (the media Video Creator;
+	// ISI-8354 Option C). Routes the same anchored-work machinery to the
+	// media actor like KindDesign, but produces a video asset.
+	KindVideo AgentRequestKind = "video"
 	// KindGeneric — an untyped request routed purely by assigned agent.
 	KindGeneric AgentRequestKind = "generic"
 )
@@ -154,7 +158,7 @@ const (
 // ValidAgentRequestKind reports whether k is a known request kind.
 func ValidAgentRequestKind(k AgentRequestKind) bool {
 	switch k {
-	case KindDesign, KindContent, KindReview, KindGeneric:
+	case KindDesign, KindContent, KindReview, KindVideo, KindGeneric:
 		return true
 	}
 	return false

@@ -39,6 +39,7 @@ const SKILL_KINDS = [
   "coding",
   "observability",
   "graphic",
+  "video",
   "writer",
 ] as const;
 

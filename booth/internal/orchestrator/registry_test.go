@@ -8,9 +8,10 @@ import (
 
 // TestRegistryMatchesKnownSkillKinds locks the run-time registry to the CRD enum
 // (ISI-7800 agent_types.go): every DAG kind must be a known skill kind, and the
-// only known kind WITHOUT a DAG impl must be "writer" (the linear content path).
-// A new skill kind added to the enum but not the registry — or vice versa — fails
-// here before it can drift into an Agent that resolves to nothing.
+// only known kinds WITHOUT a DAG impl are the non-DAG runtimes (NonDAGSkillKind:
+// "writer" linear path, "video" media actor). A new skill kind added to the enum
+// but neither registered nor declared non-DAG — or vice versa — fails here before
+// it can drift into an Agent that resolves to nothing.
 func TestRegistryMatchesKnownSkillKinds(t *testing.T) {
 	known := map[string]bool{}
 	for _, k := range v1alpha1.KnownSkillKinds {
@@ -22,12 +23,12 @@ func TestRegistryMatchesKnownSkillKinds(t *testing.T) {
 			t.Errorf("registered skill kind %q is not in v1alpha1.KnownSkillKinds", k)
 		}
 	}
-	// Every known kind resolves to an impl, except "writer".
+	// Every known kind resolves to an impl, except the declared non-DAG runtimes.
 	for k := range known {
 		_, ok := SkillForKind(k)
-		if k == string(v1alpha1.SkillKindWriter) {
+		if NonDAGSkillKind(k) {
 			if ok {
-				t.Errorf("writer kind unexpectedly has a DAG impl; it runs the linear content path")
+				t.Errorf("non-DAG kind %q unexpectedly has a DAG impl; it runs a non-engine runtime", k)
 			}
 			continue
 		}

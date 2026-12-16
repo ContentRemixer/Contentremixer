@@ -17,6 +17,7 @@ const (
 	SkillKindCoding        SkillKind = "coding"
 	SkillKindObservability SkillKind = "observability"
 	SkillKindGraphic       SkillKind = "graphic"
+	SkillKindVideo         SkillKind = "video"  // the media video creator (ISI-8354 Option C)
 	SkillKindWriter        SkillKind = "writer" // the Phase-1 linear content writer
 )
 
@@ -27,7 +28,7 @@ const (
 // registry fails closed. Same discipline as KnownOutputFormats.
 var KnownSkillKinds = []SkillKind{
 	SkillKindArchitect, SkillKindResearch, SkillKindCoding,
-	SkillKindObservability, SkillKindGraphic, SkillKindWriter,
+	SkillKindObservability, SkillKindGraphic, SkillKindVideo, SkillKindWriter,
 }
 
 // AgentSpec defines a configured specialist: a role label, the Go skill kind that
@@ -44,7 +45,7 @@ type AgentSpec struct {
 	Description string `json:"description,omitempty"`
 
 	// SkillKind selects the Go behaviour (closed set — see KnownSkillKinds).
-	// +kubebuilder:validation:Enum=architect;research;coding;observability;graphic;writer
+	// +kubebuilder:validation:Enum=architect;research;coding;observability;graphic;video;writer
 	SkillKind SkillKind `json:"skillKind"`
 
 	// SkillPacks are named markdown prompt packs layered on top of the skill's

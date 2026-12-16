@@ -28,6 +28,7 @@ package fulfill
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"go.opentelemetry.io/otel"
@@ -67,13 +68,58 @@ const (
 	// reached the terminal `failed` status, by kind.
 	// instrument: counter, unit: 1
 	MetricRetryExhaustedTotal = "contentremixer.fulfillment.retry_exhausted.total"
+	// MetricRunTransitions — count of run-lifecycle state transitions, labelled
+	// by agent (bounded roster), kind, and the from→to status pair (ISI-8336,
+	// plan §4.2). Runs-per-agent, failure-rate (to=failed / terminal), and
+	// queue-depth-per-agent (paired with MetricQueueDepth) are all derivable from
+	// this series. The consumer records the three transitions it owns —
+	// requested→in_progress (claim), in_progress→delivered, in_progress→failed;
+	// the full `from`/`to` label domain spans the lifecycle so transitions driven
+	// elsewhere (e.g. delivered→cancelled) share the same metric when recorded.
+	// instrument: counter, unit: 1
+	MetricRunTransitions = "contentremixer.run.transitions_total"
 )
 
 // Attribute keys. Bounded by construction (see the cardinality note above).
 const (
 	attrKind    = "contentremixer.fulfillment.kind"
 	attrOutcome = "contentremixer.fulfillment.outcome"
+	attrAgent   = "contentremixer.run.agent"
+	attrFrom    = "contentremixer.run.from"
+	attrTo      = "contentremixer.run.to"
 )
+
+// agentOther is the bounded-roster fallback for an AssignedAgent value outside
+// the known persona set. Clamping to a fixed roster (see normalizeAgent) keeps
+// the `agent` label low-cardinality even though AssignedAgent is a free-form
+// request field (booth defaults it to DefaultAssigneeAgent but a client may set
+// any string).
+const agentOther = "other"
+
+// normalizeAgent clamps a free-form AssignedAgent string to the bounded agent
+// roster the `agent` label is restricted to (plan §4.2 / §8.4 default roster:
+// Graphic Designer, ProseWriter, Content Reviewer, …). It slugifies the input
+// (lower-case, spaces/underscores → hyphens) so label- and ref-form aliases map
+// to one canonical slug, and folds the renamed Code Reviewer → Content Reviewer
+// persona (ISI-8299). Anything unrecognised collapses to agentOther, so an
+// unexpected assignee can never explode metric cardinality.
+func normalizeAgent(agent string) string {
+	s := strings.ToLower(strings.TrimSpace(agent))
+	s = strings.ReplaceAll(s, " ", "-")
+	s = strings.ReplaceAll(s, "_", "-")
+	switch s {
+	case "graphic-designer":
+		return "graphic-designer"
+	case "prosewriter", "content-writer":
+		return "prosewriter"
+	case "content-reviewer", "code-reviewer":
+		return "content-reviewer"
+	case "video-creator":
+		return "video-creator"
+	default:
+		return agentOther
+	}
+}
 
 // Outcome is the bounded terminal-result enum for a single handled row — the
 // `outcome` label on the duration histogram and total counter.
@@ -106,6 +152,7 @@ type Metrics struct {
 	duration       metric.Float64Histogram
 	total          metric.Int64Counter
 	retryExhausted metric.Int64Counter
+	runTransitions metric.Int64Counter
 }
 
 // New constructs the instrument set against mp. A nil provider falls back to the
@@ -142,6 +189,7 @@ func New(mp metric.MeterProvider) (*Metrics, error) {
 	m.duration = h
 	m.total = cnt(MetricTotal, "Count of handled fulfillment rows by kind and outcome.")
 	m.retryExhausted = cnt(MetricRetryExhaustedTotal, "Count of fulfillment rows that exhausted their retry budget and reached `failed`.")
+	m.runTransitions = cnt(MetricRunTransitions, "Count of run-lifecycle state transitions by agent, kind, and from→to status.")
 
 	return m, errors.Join(errs...)
 }
@@ -207,4 +255,21 @@ func (m *Metrics) RecordRetryExhausted(ctx context.Context, kind appcontent.Agen
 		return
 	}
 	m.retryExhausted.Add(ctx, 1, metric.WithAttributes(attribute.String(attrKind, string(kind))))
+}
+
+// RecordTransition records one run-lifecycle state transition (ISI-8336, plan
+// §4.2): the agent (clamped to the bounded roster by normalizeAgent), the
+// request kind, and the from→to status pair. Called at each transition the
+// consumer drives so runs-per-agent and per-agent failure rate are
+// reconstructable from the emitted series.
+func (m *Metrics) RecordTransition(ctx context.Context, agent string, kind appcontent.AgentRequestKind, from, to appcontent.IllustrationStatus) {
+	if m == nil {
+		return
+	}
+	m.runTransitions.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(attrAgent, normalizeAgent(agent)),
+		attribute.String(attrKind, string(kind)),
+		attribute.String(attrFrom, string(from)),
+		attribute.String(attrTo, string(to)),
+	))
 }

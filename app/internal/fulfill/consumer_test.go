@@ -570,6 +570,50 @@ func TestPollOnce_DesignFulfilledViaMedia(t *testing.T) {
 	}
 }
 
+// TestPollOnce_VideoRoutesToMedia (ISI-8360 / WS-2) proves a KindVideo row is
+// routed to the MediaFulfiller — the same media path as design — and never to
+// the prose Fulfiller. When the media path is unwired the row parks (fail-closed)
+// exactly like a design row.
+func TestPollOnce_VideoRoutesToMedia(t *testing.T) {
+	s := newFakeStore()
+	s.threads["thread-v"] = appcontent.ReviewThread{ID: "thread-v", ContentID: "content-v"}
+	s.put(appcontent.IllustrationRequest{
+		ID: "req-v", ContentID: "content-v", ThreadID: "thread-v",
+		Kind: appcontent.KindVideo, AssignedAgent: "Video Creator",
+		Brief: "A 15s launch teaser.", Status: appcontent.IllustrationRequested,
+	})
+	prose := &fakeFulfiller{} // must NOT run for a video row
+	media := &fakeFulfiller{deliverable: dispatch.Deliverable{AssetURL: "https://cdn/x/teaser.mp4"}}
+	c := &Consumer{Store: s, Fulfiller: prose, MediaFulfiller: media, MaxRetries: 3, Log: logr.Discard()}
+
+	c.pollOnce(context.Background())
+
+	if media.calls != 1 {
+		t.Errorf("video row must run the media fulfiller, calls = %d", media.calls)
+	}
+	if prose.calls != 0 {
+		t.Errorf("prose fulfiller must not run for a video row, calls = %d", prose.calls)
+	}
+	if got := s.status("req-v"); got != appcontent.IllustrationDelivered {
+		t.Fatalf("status = %q, want delivered", got)
+	}
+
+	// Unwired media path => video row parks (fail-closed), prose never runs.
+	s2 := newFakeStore()
+	s2.put(appcontent.IllustrationRequest{
+		ID: "req-v2", ContentID: "content-v", Kind: appcontent.KindVideo,
+		AssignedAgent: "Video Creator", Status: appcontent.IllustrationRequested,
+	})
+	parkProse := &fakeFulfiller{}
+	newConsumer(s2, parkProse, 3).pollOnce(context.Background())
+	if got := s2.status("req-v2"); got != appcontent.IllustrationRequested {
+		t.Fatalf("unwired video row must stay requested (parked), got %q", got)
+	}
+	if parkProse.calls != 0 {
+		t.Errorf("parked video row must not invoke the prose fulfiller, calls = %d", parkProse.calls)
+	}
+}
+
 // TestPollOnce_DesignDataURLStoredAsBlob proves the ISI-8208 default path: the
 // media actor's inline data: URL is decoded to a first-class blob (served by
 // GET /v1/attachments/{id}) and stamped onto the request's asset field — the

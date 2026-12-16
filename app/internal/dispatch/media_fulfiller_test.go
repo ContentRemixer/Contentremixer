@@ -90,6 +90,33 @@ func TestMediaFulfiller_SpawnBodyMapping(t *testing.T) {
 	}
 }
 
+// TestMediaFulfiller_RoutesVideoKind (ISI-8360 / WS-2) proves a KindVideo order
+// runs on the same MediaFulfiller — the relaxed guard admits it — and spawns the
+// video skill ("video-designer") rather than the graphic default, so the actor
+// entrypoint dispatches to the video generator.
+func TestMediaFulfiller_RoutesVideoKind(t *testing.T) {
+	s := &subServer{states: []actorState{stateSucceeded}, assetURL: "https://cdn/x/clip.mp4"}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+
+	o := designOrder()
+	o.Kind = appcontent.KindVideo
+	o.AssignedAgent = "Video Creator"
+	d, err := newMediaFulfiller(srv.URL).Fulfill(context.Background(), o)
+	if err != nil {
+		t.Fatalf("Fulfill() video = %v, want nil", err)
+	}
+	if d.AssetURL != "https://cdn/x/clip.mp4" {
+		t.Errorf("AssetURL = %q, want the actor's reported asset", d.AssetURL)
+	}
+	if s.spawnDecode.Skill != defaultVideoSkill {
+		t.Errorf("Skill = %q, want %q (video skill)", s.spawnDecode.Skill, defaultVideoSkill)
+	}
+	if s.spawnDecode.ActorTemplate != contentremixerv1alpha1.ActorTemplateMedia {
+		t.Errorf("ActorTemplate = %q, want media", s.spawnDecode.ActorTemplate)
+	}
+}
+
 // TestMediaFulfiller_ThreadsReworkFeedback (ISI-8232 / WS2) proves a design
 // order carrying owner request-changes feedback (ISI-8230 RevisionNotes) folds
 // that critique into the actor's work-order notes AFTER the brief+anchor, so the

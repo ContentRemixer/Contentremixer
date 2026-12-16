@@ -273,6 +273,9 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	// S5 (ISI-8137): the claim→dispatch→deliver latency clock starts the instant
 	// THIS tick wins the claim (a lost claim above is not ours to time).
 	claimedAt := c.now()
+	// S5 (ISI-8336): the claim is the requested→in_progress run-lifecycle
+	// transition; record it by agent and kind.
+	c.metrics().RecordTransition(ctx, req.AssignedAgent, req.Kind, appcontent.IllustrationRequested, appcontent.IllustrationInProgress)
 	c.Log.Info("fulfillment: claimed request",
 		"requestID", req.ID, "kind", req.Kind, "assignedAgent", req.AssignedAgent, "threadID", req.ThreadID)
 
@@ -311,8 +314,10 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		return
 	}
 	// S5: a delivered row closes its claim→deliver latency with the delivered
-	// outcome.
+	// outcome, and records the in_progress→delivered run-lifecycle transition
+	// (ISI-8336).
 	c.metrics().RecordOutcome(ctx, req.Kind, OutcomeDelivered, c.now().Sub(claimedAt).Seconds())
+	c.metrics().RecordTransition(ctx, req.AssignedAgent, req.Kind, appcontent.IllustrationInProgress, appcontent.IllustrationDelivered)
 }
 
 // loadFulfillmentContext loads the WS3 (ISI-8263) enrichment the order carries
@@ -543,6 +548,11 @@ func (c *Consumer) requeue(ctx context.Context, req appcontent.IllustrationReque
 	case appcontent.IllustrationFailed:
 		c.metrics().RecordOutcome(ctx, req.Kind, OutcomeFailed, elapsed)
 		c.metrics().RecordRetryExhausted(ctx, req.Kind)
+		// S5 (ISI-8336): retry exhaustion is the in_progress→failed terminal
+		// transition. A transient requeue (default branch) returns the row to
+		// `requested`, which is not a `to` value of this counter, so it is not
+		// recorded here — it stays visible via OutcomeRequeued on the total counter.
+		c.metrics().RecordTransition(ctx, req.AssignedAgent, req.Kind, appcontent.IllustrationInProgress, appcontent.IllustrationFailed)
 		c.Log.Error(cause, "fulfillment: request failed after exhausting retries",
 			"requestID", req.ID, "maxRetries", c.maxRetries())
 	default:

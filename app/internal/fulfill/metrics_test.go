@@ -111,6 +111,30 @@ func histCount(t *testing.T, md metricdata.Metrics, outcome string) uint64 {
 	return n
 }
 
+// transitionValue sums the run-transition counter points matching the given
+// agent/from/to filter ("" matches any).
+func transitionValue(t *testing.T, md metricdata.Metrics, agent, from, to string) int64 {
+	t.Helper()
+	c, ok := md.Data.(metricdata.Sum[int64])
+	if !ok {
+		t.Fatalf("metric %q is not an int64 sum (%T)", md.Name, md.Data)
+	}
+	var total int64
+	for _, dp := range c.DataPoints {
+		if agent != "" && attrStr(dp.Attributes, attrAgent) != agent {
+			continue
+		}
+		if from != "" && attrStr(dp.Attributes, attrFrom) != from {
+			continue
+		}
+		if to != "" && attrStr(dp.Attributes, attrTo) != to {
+			continue
+		}
+		total += dp.Value
+	}
+	return total
+}
+
 func kindAttr(set attribute.Set) string { return attrStr(set, attrKind) }
 
 func attrStr(set attribute.Set, key string) string {
@@ -234,6 +258,89 @@ func TestRecordOutcome_RetryExhaustion(t *testing.T) {
 	}
 }
 
+// TestRecordTransition_LifecyclePaths proves the run-transition counter records
+// the full requested→in_progress→delivered happy path and the
+// requested→in_progress→failed path (ISI-8336), labelled by the clamped agent
+// roster and kind, driven end-to-end through the consumer.
+func TestRecordTransition_LifecyclePaths(t *testing.T) {
+	h := newMetricHarness(t)
+	s := newFakeStore()
+	s.threads["t1"] = appcontent.ReviewThread{ID: "t1", ContentID: "k1"}
+	// Happy path: a Graphic Designer content row delivers.
+	s.put(appcontent.IllustrationRequest{
+		ID: "ok", ContentID: "k1", ThreadID: "t1", AssignedAgent: "Graphic Designer",
+		Kind: appcontent.KindContent, Status: appcontent.IllustrationRequested,
+	})
+	cOK := &Consumer{
+		Store:     s,
+		Fulfiller: &fakeFulfiller{deliverable: dispatch.Deliverable{Prose: "ok"}},
+		Metrics:   h.m,
+		Now:       fixedClock(time.Second),
+	}
+	cOK.pollOnce(context.Background())
+
+	// Failure path: an always-failing row polled past its retry cap reaches failed.
+	s2 := newFakeStore()
+	s2.put(appcontent.IllustrationRequest{
+		ID: "bad", ContentID: "k2", AssignedAgent: "Graphic Designer",
+		Kind: appcontent.KindDesign, Status: appcontent.IllustrationRequested,
+	})
+	boom := errors.New("boom")
+	cBad := &Consumer{
+		Store:          s2,
+		MediaFulfiller: &fakeFulfiller{errs: []error{boom, boom, boom}},
+		MaxRetries:     1,
+		Metrics:        h.m,
+		Now:            fixedClock(time.Second),
+	}
+	for i := 0; i < 3 && s2.status("bad") != appcontent.IllustrationFailed; i++ {
+		cBad.pollOnce(context.Background())
+	}
+	if got := s2.status("bad"); got != appcontent.IllustrationFailed {
+		t.Fatalf("status = %q, want failed", got)
+	}
+
+	md := mustMetric(t, h.collect(t), MetricRunTransitions)
+	// Happy path: one claim (requested→in_progress) + one delivery.
+	if got := transitionValue(t, md, "graphic-designer", "requested", "in_progress"); got < 1 {
+		t.Errorf("transitions{graphic-designer,requested→in_progress} = %d, want >= 1", got)
+	}
+	if got := transitionValue(t, md, "graphic-designer", "in_progress", "delivered"); got != 1 {
+		t.Errorf("transitions{graphic-designer,in_progress→delivered} = %d, want 1", got)
+	}
+	// Failure path: exactly one terminal in_progress→failed.
+	if got := transitionValue(t, md, "graphic-designer", "in_progress", "failed"); got != 1 {
+		t.Errorf("transitions{graphic-designer,in_progress→failed} = %d, want 1", got)
+	}
+	// Requeue (→requested) is NOT a `to` value of this counter.
+	if got := transitionValue(t, md, "", "", "requested"); got != 0 {
+		t.Errorf("transitions{*,*→requested} = %d, want 0 (requeue is not a tracked transition)", got)
+	}
+}
+
+// TestNormalizeAgent proves the agent label is clamped to the bounded roster:
+// label- and ref-form aliases fold to one slug, the renamed Code Reviewer maps
+// to content-reviewer, and anything unknown collapses to agentOther so the label
+// can never explode cardinality.
+func TestNormalizeAgent(t *testing.T) {
+	cases := map[string]string{
+		"Graphic Designer": "graphic-designer",
+		"graphic-designer": "graphic-designer",
+		"ProseWriter":      "prosewriter",
+		"Content Writer":   "prosewriter",
+		"Content Reviewer": "content-reviewer",
+		"Code Reviewer":    "content-reviewer",
+		"video-creator":    "video-creator",
+		"":                 agentOther,
+		"Some New Persona": agentOther,
+	}
+	for in, want := range cases {
+		if got := normalizeAgent(in); got != want {
+			t.Errorf("normalizeAgent(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestMetrics_NilReceiverIsNoop proves every record method is a safe no-op on a
 // nil *Metrics, so the consumer runs uninstrumented without panicking.
 func TestMetrics_NilReceiverIsNoop(t *testing.T) {
@@ -242,4 +349,5 @@ func TestMetrics_NilReceiverIsNoop(t *testing.T) {
 	m.ObserveQueue(ctx, map[appcontent.AgentRequestKind]int{appcontent.KindContent: 1}, 0)
 	m.RecordOutcome(ctx, appcontent.KindContent, OutcomeDelivered, 1.5)
 	m.RecordRetryExhausted(ctx, appcontent.KindContent)
+	m.RecordTransition(ctx, "Graphic Designer", appcontent.KindContent, appcontent.IllustrationRequested, appcontent.IllustrationInProgress)
 }

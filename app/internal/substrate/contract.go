@@ -85,7 +85,14 @@ type SpawnRequest struct {
 	// generates the illustration through (ISI-8302), projected into the Job as
 	// MEDIA_IMAGE_MODEL. Empty omits the env so the skill falls back to the
 	// captioned card (fail safe). Inert for non-media templates.
-	ImageModel     string            `json:"imageModel,omitempty"`
+	ImageModel string `json:"imageModel,omitempty"`
+	// VideoModel is the LiteLLM model alias the media actor's video-creator skill
+	// authors the edit manifest (EDL) through (ISI-8361), projected into the Job
+	// as MEDIA_VIDEO_MODEL. It parallels ImageModel but is kept distinct so video
+	// copy/pacing and graphic SVG can route to different ModelProfiles. Empty
+	// omits the env so a deterministic adapter still renders (fail safe). Inert
+	// for non-media templates.
+	VideoModel     string            `json:"videoModel,omitempty"`
 	MemoryRef      MemoryRef         `json:"memoryRef,omitempty"`
 	WorkerSelector map[string]string `json:"workerSelector,omitempty"`
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`
@@ -117,6 +124,7 @@ type Actor struct {
 	Skill          string            `json:"skill"`
 	WorkOrder      WorkOrder         `json:"workOrder"`
 	ImageModel     string            `json:"imageModel,omitempty"`
+	VideoModel     string            `json:"videoModel,omitempty"`
 	MemoryRef      MemoryRef         `json:"memoryRef"`
 	WorkerSelector map[string]string `json:"workerSelector,omitempty"`
 	TokenSecretRef *SecretRef        `json:"tokenSecretRef,omitempty"`

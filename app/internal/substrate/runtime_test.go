@@ -289,9 +289,39 @@ func TestK8sRuntimeSpawnOmitsMediaModelEnvWhenUnset(t *testing.T) {
 	}
 	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 		switch e.Name {
-		case "MEDIA_IMAGE_MODEL", "LITELLM_ENDPOINT", "LITELLM_API_KEY":
+		case "MEDIA_IMAGE_MODEL", "MEDIA_VIDEO_MODEL", "LITELLM_ENDPOINT", "LITELLM_API_KEY":
 			t.Fatalf("unconfigured media-model env leaked: %q", e.Name)
 		}
+	}
+}
+
+// ISI-8361: the video-creator skill routes through its own MEDIA_VIDEO_MODEL
+// alias, independent of MEDIA_IMAGE_MODEL, so a video actor can carry a distinct
+// ModelProfile without pulling in the graphic SVG route (or vice versa).
+func TestK8sRuntimeSpawnInjectsVideoModelEnv(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	rt := &K8sRuntime{Client: cl, Namespace: "contentremixer"}
+	a := testActor()
+	a.VideoModel = "video-creator"
+
+	name, err := rt.Spawn(context.Background(), a)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var job batchv1.Job
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "contentremixer", Name: name}, &job); err != nil {
+		t.Fatalf("job not created: %v", err)
+	}
+
+	env := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["MEDIA_VIDEO_MODEL"] != "video-creator" {
+		t.Fatalf("MEDIA_VIDEO_MODEL = %q, want %q", env["MEDIA_VIDEO_MODEL"], "video-creator")
+	}
+	if _, leaked := env["MEDIA_IMAGE_MODEL"]; leaked {
+		t.Fatalf("MEDIA_IMAGE_MODEL leaked for a video-only actor")
 	}
 }
 

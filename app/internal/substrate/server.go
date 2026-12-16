@@ -97,6 +97,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		Skill:          req.Skill,
 		WorkOrder:      req.WorkOrder,
 		ImageModel:     req.ImageModel,
+		VideoModel:     req.VideoModel,
 		MemoryRef:      req.MemoryRef,
 		WorkerSelector: req.WorkerSelector,
 		TokenSecretRef: req.TokenSecretRef,

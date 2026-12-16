@@ -137,6 +137,11 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 	if a.ImageModel != "" {
 		env = append(env, corev1.EnvVar{Name: "MEDIA_IMAGE_MODEL", Value: a.ImageModel})
 	}
+	// The video-creator skill (ISI-8361) authors its edit manifest through a
+	// distinct alias; same fail-safe omit-when-unset shape as MEDIA_IMAGE_MODEL.
+	if a.VideoModel != "" {
+		env = append(env, corev1.EnvVar{Name: "MEDIA_VIDEO_MODEL", Value: a.VideoModel})
+	}
 	if r.LiteLLMEndpoint != "" {
 		env = append(env, corev1.EnvVar{Name: "LITELLM_ENDPOINT", Value: r.LiteLLMEndpoint})
 	}

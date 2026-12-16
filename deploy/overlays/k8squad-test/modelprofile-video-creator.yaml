@@ -1,0 +1,50 @@
+# ISI-8361: dedicated video-creator (brief→manifest) model route.
+#
+# ModelProfiles on k8squad-test are applied OUT-OF-BAND (the ModelProfile
+# controller renders them into the litellm-config ConfigMap and owns the
+# per-model MODEL_KEY_<ALIAS> env wiring; see deploy/base/litellm/litellm.yaml).
+# default-homelab + embed-homelab are likewise live-only, not committed as
+# applied manifests — deploy/secrets/models.example.yaml holds only examples.
+# This file is committed for REPRODUCIBILITY and is NOT wired into the
+# kustomization resources list (applying it would otherwise duplicate the
+# out-of-band CR). Reproduce with:
+#   kubectl apply -f deploy/overlays/k8squad-test/modelprofile-video-creator.yaml
+#
+# WHY: the media-actor video-creator skill (ISI-8359) authors an edit manifest
+# (EDL) from a text brief — platform preset, title/caption/sting copy, scene
+# pacing — then hands it to the deterministic ffmpeg renderer
+# (tools/video-designer/assemble.mjs). That authoring step is model-assisted
+# (plan ISI-8354 §4.4 WS-4: "recommended for good copy/pacing"); the skill reads
+# the LiteLLM alias named by MEDIA_VIDEO_MODEL (the ISI-8361 seam added to
+# app/internal/substrate/runtime.go). Empty env => a deterministic adapter still
+# renders (fail safe), so this route is additive.
+#
+# A DISTINCT alias (not a reuse of graphic-svg / MEDIA_IMAGE_MODEL) keeps the two
+# media skills independently routable: the graphic SVG route and the video EDL
+# route can point at different models without one silently swapping the other —
+# the same reasoning that gave graphic-svg its own alias (ISI-8305) rather than
+# repointing `default` (also the prose writer).
+#
+# MODEL CHOICE: qwen3-coder-next:latest. The EDL is a structured JSON/.mjs object
+# (schema in skills/video-creator/SKILL.md), so a non-reasoning coder/instruct
+# model is the right class — the same one graphic-svg uses and the fastest
+# non-reasoning model actually pulled on this homelab Ollama (no <think> preamble
+# to blow the actor budget). No video-model inference spend (epic decision C-1):
+# the model only writes the manifest; the mp4 is rendered by baked ffmpeg.
+# Keyless backend; apiKeyRef kept for env-wiring symmetry.
+apiVersion: contentremixer.io/v1alpha1
+kind: ModelProfile
+metadata:
+  name: video-creator-homelab
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  provider: openai
+  model: qwen3-coder-next:latest
+  litellmName: video-creator
+  apiBase: http://10.0.0.185:11434/v1
+  apiKeyRef:
+    name: ollama-key
+    key: key
+  tags: ["video", "edl", "non-reasoning"]

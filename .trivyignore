@@ -51,3 +51,20 @@
 # Added: 2026-12-04  Review: 2027-03-04
 # Owner: DevOps Engineer (ISI-8174)
 KSV-0125
+# Justification: KSV-0023 "hostPath volumes mounted" fires on the ISI-8348
+#   per-node log-collector DaemonSet (deploy/overlays/k8squad-test/collector/
+#   logs-daemonset.yaml), which mounts /var/log/pods to tail node pod logs.
+#   Reading the node's containerd CRI log sink IS the defining purpose of a
+#   log-forwarder DaemonSet and has no non-hostPath alternative. Risk is
+#   bounded: the mount is READ-ONLY, the container runs non-root (uid 10001),
+#   readOnlyRootFilesystem, drop-ALL caps, allowPrivilegeEscalation:false, and
+#   the filelog include glob is scoped to contentremixer_* pods so no other
+#   namespace's logs are read. This is the SAME mount the B1 main Collector
+#   carried (ISI-8341, deploy .../collector/deployment.yaml); ISI-8348 only
+#   relocates it from the single-replica Collector to the per-node agent to
+#   close the multi-node coverage gap — net hostPath exposure is unchanged.
+#   Trivy anchors KSV-0023 to the whole resource, so an inline `trivy:ignore`
+#   comment cannot catch it; this file-level entry is the working mechanism.
+# Added: 2026-12-16  Review: 2027-03-16
+# Owner: DevOps Engineer (ISI-8348)
+KSV-0023

@@ -8,9 +8,9 @@ Turn a plain-language **brief** into an **edit manifest (EDL)** - the data objec
 the `video-designer` runtime (`tools/video-designer/assemble.mjs`) renders into a
 finished, captioned, brand-titled mp4 in one ffmpeg pass. This is the
 brief→manifest authoring contract: you are the editor writing the cut, not a
-video renderer. No demo footage is required - the no-footage shape builds the
-whole video from **generated brand cards** (sting/title/scene cards are `color`
-sources with `drawtext`), so a text brief alone produces a publishable video.
+video renderer. The no-footage shape builds the video from **generated brand
+cards** (`color` sources with `drawtext`) instead of demo clips - see the
+supported-kinds note below for exactly which cards today's runtime renders.
 
 `video-creator` authors the EDL; `video-designer` consumes it. Lean on
 `visual-design` for the brand palette and the "one message per frame" discipline.
@@ -30,21 +30,31 @@ schema `video-designer` consumes** - see `skills/video-designer/SKILL.md` and
 
 ```
 { title, slug, platform,                        // platform -> encode preset
-  segments: [                                    // ordered scenes; NO `file` = generated card
-    { kind: "sting-intro", text, duration },     // violet brand card
-    { kind: "sting",       text, duration },     // a generated content scene card
-    { kind: "sting-outro", text, duration } ],   // orange CTA card
+  segments: [                                    // ordered
+    { kind: "sting-intro", text, duration },     // generated violet brand card (no file)
+    { kind: "scene",       text, duration },     // generated content card - WS-3 (see below)
+    { kind: "sting-outro", text, duration } ],   // generated orange CTA card (no file)
   titleCard:  { text, start, end },              // violet title overlay
   lowerThird: { text, start, end },              // magenta attribution / tagline
   captions:   { file, mode: "burn"|"sidecar" },  // authored from the script
   audio:      { music, voiceover, duck } }        // optional; omit = silent
 ```
 
-A segment **without a `file`** is a generated solid brand card - the no-footage
-default. (A segment *with* a `file` reuses real footage; that is the
-`video-designer` demo-assembly path, not this one.) Do not invent manifest keys
-the runtime does not read; if a scene needs a shape the runtime cannot render,
-flag it rather than emitting a field `assemble.mjs` will ignore.
+**Supported segment kinds (base `assemble.mjs` today):** `sting-intro` (generated
+violet card), `sting-outro` (generated orange card), and `clip` (a real footage
+file, trimmed by `in`/`out`). A **non-sting segment with no `file` is rejected**
+(`assemble.mjs` throws). So on today's runtime a no-footage cut is bounded to an
+intro/outro sting pair plus the title and lower-third overlays - **there is no
+mid-roll generated content card yet.**
+
+**The no-footage workhorse - `scene` content cards - is a WS-3 runtime addition
+(ISI-8363).** The brief→manifest generator must extend `assemble.mjs` with a
+generated mid-roll content card (`{ kind: "scene", text, duration }` - a `color`
+source + `drawtext`, normalized exactly like the stings) so an explainer can land
+its points without footage. Author the EDL toward that target shape, but do NOT
+emit `scene` (or a bare `sting`) against the base runtime - it will throw until
+ISI-8363 lands the kind. A segment *with* a `file` is the `video-designer`
+demo-assembly path, not this one.
 
 ## Authoring decisions (the brief → EDL mapping)
 
@@ -64,13 +74,14 @@ flag it rather than emitting a field `assemble.mjs` will ignore.
    preset ceiling and tight for the platform.
 
 3. **Write the copy** - headline-style, not paragraphs. Title card = the promise;
-   each content sting = one point in <=8 words; lower-third = attribution or a
+   each scene card = one point in <=8 words; lower-third = attribution or a
    persistent tagline; outro sting = the single CTA. Brand voice; no secrets,
    real emails, customer names, or internal hostnames on screen (scrub rule).
 
-4. **Apply the brand palette** - the runtime enforces it, but author to it:
-   intro/title violet `#7C3AED`, lower-third magenta `#EC4899`, outro/CTA orange
-   `#F97316`, on dark `#1A1235`. One message per frame (`visual-design`).
+4. **Apply the brand palette** - the runtime colors the stings and titles for you
+   (intro/title violet `#7C3AED`, lower-third magenta `#EC4899`, outro/CTA orange
+   `#F97316`, on dark `#1A1235`); author copy to that palette. One message per
+   frame (`visual-design`).
 
 5. **Author captions from the script** - every spoken/!on-screen line becomes a
    caption cue (a11y, silent-autoplay). Time the cues to the scene boundaries you
@@ -93,13 +104,15 @@ re-implement the ffmpeg pipeline here.
 ## Review gate
 
 Loop in brand/DevRel review (CMO) on **titles and voice** before merge - the
-palette is enforced, but wording, the CTA, and the synthetic voice are editorial.
+palette is runtime-applied, but wording, the CTA, and the synthetic voice are
+editorial.
 
 ## Checklist
 - [ ] Brief compressed to a tight script: one idea per scene, <=8 words/line
 - [ ] `platform` matches the persona's `contentFormatTargets`; under the ceiling
-- [ ] Segments ordered: intro sting -> content sting(s) -> outro/CTA sting
-- [ ] Every content segment has NO `file` (generated card) - no footage assumed
+- [ ] Segments ordered: intro sting -> scene card(s) -> outro/CTA sting
+- [ ] No-footage scenes use `scene` cards (no `file`) - gated on ISI-8363; do not
+      emit against the base runtime, which supports only sting-intro/outro + clip
 - [ ] Scene durations paced for readability (~2.5 w/s + 1s; floor 2s)
 - [ ] Title/lower-third/outro use the brand palette (violet / magenta / orange)
 - [ ] Captions authored from the script; cues aligned to scene boundaries

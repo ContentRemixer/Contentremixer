@@ -105,26 +105,61 @@ jobs:
           kubectl -n contentremixer rollout status deploy/contentremixer-operator --timeout=180s
           kubectl -n contentremixer wait --for=condition=Ready --timeout=120s \
             certificate/contentremixer-operator-webhook-tls
+          # The operator readiness probe is healthz on :8081 and the cert going
+          # Ready only proves cert-manager issued the TLS material — NEITHER proves
+          # the webhook TLS server (:9443) is accepting connections or that the
+          # operator-admission Service has a ready backing Endpoint. Gate on the
+          # Endpoints object (same name as the Service) picking up a pod IP before
+          # we fire admission traffic at it (ISI-8350 race fix).
+          kubectl -n contentremixer wait --for=jsonpath='{.subsets[0].addresses[0].ip}' \
+            endpoints/operator-admission --timeout=60s
 
       - name: negative admission — invalid ReferenceRepo must be REJECTED
         run: |
           set -euo pipefail
-          if kubectl apply -f deploy/overlays/kind-e2e/fixtures/referencerepo-invalid.yaml 2>err.txt; then
-            echo "::error::admission webhook ADMITTED a duplicate labelRoute (fail-open)"; cat err.txt; exit 1
-          fi
-          cat err.txt
-          # The fixture is schema-valid (both outputFormats pass the enum, and
-          # labelRoutes is an atomic array with no uniqueness constraint), so the
-          # CRD OpenAPI schema CANNOT reject it — only ReferenceRepoCustomValidator
-          # rejects the duplicate label, which proves the request reached the
-          # webhook over cert-manager TLS. controller-runtime surfaces that as a
-          # structured NewInvalid error, so kubectl prints "... is invalid: ..."
-          # with NO "admission webhook denied" wrapper — identical in shape to a
-          # schema rejection. The distinctive proof is therefore our validator's
-          # own message, which the CRD schema could never emit (ISI-7371).
-          grep -q "appears more than once in spec.labelRoutes" err.txt || {
-            echo "::error::ReferenceRepo was rejected, but not by the duplicate-labelRoute webhook validator"; exit 1; }
-          echo "OK: invalid ReferenceRepo rejected by the validating webhook over cert-manager TLS"
+          # Even with the Endpoints gate above, the webhook TLS server (:9443) can
+          # still be a few hundred ms from accepting connections when the first
+          # apply fires — the failing run (ISI-8350) hit `connection refused`
+          # ~200ms after the cert went Ready. Treat transport-level failures as
+          # "webhook not serving yet, retry" and keep the ISI-7371 assertion
+          # semantics identical: PASS only on our validator's distinctive message,
+          # FAIL fast on a clean admit (a genuine fail-open regression).
+          deadline=$((SECONDS + 60))
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            if kubectl apply -f deploy/overlays/kind-e2e/fixtures/referencerepo-invalid.yaml 2>err.txt; then
+              # Clean admit = the duplicate labelRoute got through. That is the real
+              # regression this gate exists to catch — never retry past it.
+              echo "::error::admission webhook ADMITTED a duplicate labelRoute (fail-open)"; cat err.txt; exit 1
+            fi
+            cat err.txt
+            # The fixture is schema-valid (both outputFormats pass the enum, and
+            # labelRoutes is an atomic array with no uniqueness constraint), so the
+            # CRD OpenAPI schema CANNOT reject it — only ReferenceRepoCustomValidator
+            # rejects the duplicate label, which proves the request reached the
+            # webhook over cert-manager TLS. controller-runtime surfaces that as a
+            # structured NewInvalid error, so kubectl prints "... is invalid: ..."
+            # with NO "admission webhook denied" wrapper — identical in shape to a
+            # schema rejection. The distinctive proof is therefore our validator's
+            # own message, which the CRD schema could never emit (ISI-7371).
+            if grep -q "appears more than once in spec.labelRoutes" err.txt; then
+              echo "OK: invalid ReferenceRepo rejected by the validating webhook over cert-manager TLS (attempt ${attempt})"
+              exit 0
+            fi
+            # Not our validator message. If it's a transport-level "webhook not
+            # serving yet" error, retry until the budget is exhausted; otherwise it
+            # was rejected by something that is NOT our validator → genuine fail.
+            if grep -Eq "connection refused|InternalError|i/o timeout|TLS handshake|no endpoints available|failed calling webhook|context deadline exceeded|EOF" err.txt; then
+              if [ "$SECONDS" -lt "$deadline" ]; then
+                echo "webhook not serving yet (attempt ${attempt}); retrying in 2s…"
+                sleep 2
+                continue
+              fi
+              echo "::error::webhook never became reachable within the retry budget"; exit 1
+            fi
+            echo "::error::ReferenceRepo was rejected, but not by the duplicate-labelRoute webhook validator"; exit 1
+          done
 
       - name: apply fixture ReferenceRepo + secrets
         run: kubectl apply -f deploy/overlays/kind-e2e/fixtures/referencerepo.yaml

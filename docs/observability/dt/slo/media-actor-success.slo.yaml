@@ -1,7 +1,7 @@
 # ISI-8346 C4 — SLO: Media actor success rate (spawned -> delivered)
 # Depends on A3 (contentremixer.substrate.actors.spawned_total) and A4
-# (contentremixer.media.run_total{outcome}) being live in DT k8squad.
-# Apply:  dtctl --context k8squad apply -f media-actor-success.slo.yaml --plain
+# (contentremixer.media.run_total{outcome}) being live in DT (oat05854 — the `prod` dtctl context).
+# Apply:  dtctl --context prod apply -f media-actor-success.slo.yaml --plain
 # SLI = delivered(success) / spawned. Pairing spawned (control-plane spawn count) with
 # run_total success (recorded at result ingestion) makes a crash-looping actor that never
 # POSTs a result show up as a shortfall — the spawned-but-no-result gap (A4 input).

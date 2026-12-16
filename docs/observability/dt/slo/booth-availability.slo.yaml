@@ -1,6 +1,6 @@
 # ISI-8346 C4 — SLO: Booth API availability (non-5xx)
 # Depends on A5 (booth otelhttp RED: http.server.request.duration + http.response.status_code) live in DT.
-# Apply:  dtctl --context k8squad apply -f booth-availability.slo.yaml --plain
+# Apply:  dtctl --context prod apply -f booth-availability.slo.yaml --plain
 # SLI = 1 - 5xx/total request count. p95 latency budget is tracked by the companion
 # alerts/booth-latency-p95.anomaly.yaml (a latency budget reads naturally as a threshold alert).
 name: "ContentRemixer — Booth API availability (ISI-8323 C4)"

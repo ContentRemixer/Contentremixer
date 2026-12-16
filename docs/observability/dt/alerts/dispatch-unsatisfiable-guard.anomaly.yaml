@@ -3,7 +3,7 @@
 # dispatch-satisfiability guard." Fires on ANY rejected_unsatisfiable / no_handler dispatch
 # in a 5-minute sliding window (violatingSamples:1 => a single occurrence trips it).
 # Depends on A1 (contentremixer.dispatch.requests_total{outcome}) live in DT.
-# Apply:  dtctl --context k8squad apply -f dispatch-unsatisfiable-guard.anomaly.yaml --plain
+# Apply:  dtctl --context prod apply -f dispatch-unsatisfiable-guard.anomaly.yaml --plain
 schemaid: builtin:davis.anomaly-detectors
 schemaversion: 1.0.16
 scope: environment

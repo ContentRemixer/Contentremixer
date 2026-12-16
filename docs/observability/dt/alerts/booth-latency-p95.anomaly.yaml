@@ -2,7 +2,7 @@
 # Fires when booth p95 request latency exceeds the 1.5s budget sustained over 5m.
 # Budget is a placeholder; retune against the live latency distribution once A5 lands (C2 perf view).
 # Depends on A5 (booth otelhttp: http.server.request.duration) live in DT.
-# Apply:  dtctl --context k8squad apply -f booth-latency-p95.anomaly.yaml --plain --set budget=1.5
+# Apply:  dtctl --context prod apply -f booth-latency-p95.anomaly.yaml --plain --set budget=1.5
 schemaid: builtin:davis.anomaly-detectors
 schemaversion: 1.0.16
 scope: environment

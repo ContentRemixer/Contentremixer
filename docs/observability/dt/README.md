@@ -6,17 +6,24 @@ and the ISI-8318 silent-no-op into a firing alert.
 
 > **Status: authored & DQL-validated, NOT YET APPLIED (blocked).** Every DQL here passes
 > `dtctl verify query` for syntax. They are **dormant templates**: all three SLO signals and
-> the alert queries reference metrics that are **not yet live in DT k8squad** (`meo7740d`).
+> the alert queries reference metrics that are **not yet live in DT** (`oat05854`, the `prod` dtctl context — the tenant the cluster is configured to use per the board, 2026-12-16).
 > Applying them now would create no-data objects. They land as a quick `dtctl apply` the moment
 > the upstream chain deploys. See **Dependencies** below.
 
 ## Dependency chain (why this is blocked)
 
+**Target DT tenant: `oat05854` (`prod` dtctl context).** Per the board (2026-12-16) the
+k8squad-test cluster is configured to use `oat05854`, so all C4 objects (and the C1–C3
+dashboards) are built there. NOTE a routing caveat: as of 2026-12-16 `oat05854` carries the
+cluster's k8s/operator infra metrics (`controller_runtime.*`, `go_godebug.*`, envoy, capi) but
+**no `contentremixer.*` custom OTLP metrics**; those (the 3 pre-existing operator signals
+`fulfillment.parked`/`fulfillment.queue_depth`/`persona.chunk_count`) are currently visible on
+`meo7740d`, not `oat05854`. So the app's OTLP egress and `oat05854` are not yet aligned — see
+the egress action below.
+
 C4 depends on **C1** (Health dashboard defines the signals), which depends on **B2** (deploy to
-k8squad-test) → **B1** (collector) → the Phase-1 instruments. As of 2026-12-16 the only
-`contentremixer.*` metrics live in DT are the pre-existing operator signals
-(`fulfillment.parked`, `fulfillment.queue_depth`, `persona.chunk_count`). **None** of the C4
-signals exist yet:
+k8squad-test) → **B1** (collector) → the Phase-1 instruments. **None** of the C4
+signals exist yet in `oat05854`:
 
 | C4 SLO / alert | Needs metric | Child | Owner |
 |---|---|---|---|
@@ -27,8 +34,13 @@ signals exist yet:
 All three then require **B1** (collector multi-service intake + sampling, DevOps) and **B2**
 (deploy operator+substrate+booth OTLP env to k8squad-test, DevOps) before any metric reaches DT.
 
-**Unblock = A1/A3/A4/A5 (Architect) land → B1/B2 (DevOps) deploy → C1 built → apply + run the
-acceptance test below.**
+**Egress alignment (DevOps, B2):** the collector's `DT_OTLP_ENDPOINT` (the out-of-band
+`dynatrace-otlp` Secret; repo shows only `REPLACE_ENV_ID`) must target **`oat05854`** so the
+A1/A3/A4/A5 signals land in the tenant where these SLOs/alerts and the C1–C3 dashboards live.
+Today the app's custom OTLP is visible on `meo7740d`, not `oat05854`.
+
+**Unblock = A1/A3/A4/A5 (Architect) land → B1/B2 (DevOps) deploy **with OTLP egress pointed at
+`oat05854`** → C1 built → apply + run the acceptance test below.**
 
 ## Files
 
@@ -47,8 +59,8 @@ alerts/substrate-spawn-no-result-gap.anomaly.yaml  spawned ≫ results ~15m (cra
 
 ```bash
 for f in slo/*.slo.yaml alerts/*.anomaly.yaml; do
-  dtctl --context k8squad diff  -f "$f"     # inspect create/update
-  dtctl --context k8squad apply -f "$f" --plain
+  dtctl --context prod diff  -f "$f"     # inspect create/update
+  dtctl --context prod apply -f "$f" --plain
 done
 ```
 
@@ -72,13 +84,13 @@ guard."* Once A1 is deployed:
    `contentremixer.dispatch.requests_total{outcome="rejected_unsatisfiable"|"no_handler"}`.
 2. Verify the counter moved:
    ```bash
-   dtctl --context k8squad query 'timeseries n=sum(contentremixer.dispatch.requests_total,
+   dtctl --context prod query 'timeseries n=sum(contentremixer.dispatch.requests_total,
      filter:{in(outcome,array("rejected_unsatisfiable","no_handler"))}), from:now()-15m' -o json --plain
    ```
 3. Within ~5m the `dispatch-unsatisfiable-guard` detector raises a Davis problem
    (`event.name = "ContentRemixer dispatch unsatisfiable (ISI-8318 guard)"`). Confirm:
    ```bash
-   dtctl --context k8squad query 'fetch events | filter dt.davis.is_root_cause or event.name
+   dtctl --context prod query 'fetch events | filter dt.davis.is_root_cause or event.name
      == "ContentRemixer dispatch unsatisfiable (ISI-8318 guard)" | sort timestamp desc | limit 5' -o json --plain
    ```
 4. Guard trips at **any** occurrence (`violatingSamples:1`) — satisfiability < 100% in the window.

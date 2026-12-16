@@ -1,6 +1,6 @@
 # ISI-8346 C4 — SLO: Dispatch satisfiability (the ISI-8318 guard)
-# Depends on A1 (contentremixer.dispatch.requests_total) being live in DT k8squad.
-# Apply:  dtctl --context k8squad apply -f dispatch-satisfiability.slo.yaml --plain
+# Depends on A1 (contentremixer.dispatch.requests_total) being live in DT (oat05854 — the `prod` dtctl context).
+# Apply:  dtctl --context prod apply -f dispatch-satisfiability.slo.yaml --plain
 # SLI = 1 - unsatisfiable/total, where unsatisfiable = outcome in {rejected_unsatisfiable, no_handler}.
 name: "ContentRemixer — Dispatch satisfiability (ISI-8323 C4)"
 description: >-

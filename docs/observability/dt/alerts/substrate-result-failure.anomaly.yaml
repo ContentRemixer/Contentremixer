@@ -1,7 +1,7 @@
 # ISI-8346 C4 — ALERT: Substrate actor result failures
 # Fires when substrate result ingestion records failure/auth_rejected outcomes sustained over 3m.
 # Depends on A3 (contentremixer.substrate.result.received_total{outcome}) live in DT.
-# Apply:  dtctl --context k8squad apply -f substrate-result-failure.anomaly.yaml --plain
+# Apply:  dtctl --context prod apply -f substrate-result-failure.anomaly.yaml --plain
 schemaid: builtin:davis.anomaly-detectors
 schemaversion: 1.0.16
 scope: environment

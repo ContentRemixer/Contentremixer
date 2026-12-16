@@ -43,52 +43,23 @@ receivers:
 
   # Log pillar (plan §5.2). The Go processes log zap→stdout as JSON (the operator's
   # setupOTLP wires trace+metric providers but NO LoggerProvider — verified in
-  # app/cmd/main.go — so nothing exports OTLP logs today). The plan authorises a
-  # filelog receiver for stdout JSON in exactly this case. It reads the node's
-  # containerd pod logs (world-readable 0644 files under /var/log/pods, so the
-  # non-root collector uid can read them; mounted read-only, no privilege
-  # escalation — see deployment.yaml).
+  # app/cmd/main.go — so nothing exports OTLP logs today).
   #
-  # KNOWN LIMITATION (coverage): this Collector is a SINGLE replica (stateful
-  # tail_sampling can't be scaled out without a routing tier — see deployment.yaml),
-  # so filelog only sees pods co-scheduled on ITS node. On a multi-node cluster
-  # that misses logs from producers on other nodes. The node-agnostic fix is for
-  # the producers to export OTLP logs (add a LoggerProvider + zap→OTel bridge) —
-  # the OTLP logs receiver above is already wired for that, so those flow with no
-  # config change — or to run a logs-only DaemonSet forwarder. Tracked as the
-  # ISI-8341 follow-up; filelog is the zero-app-change best-effort path meanwhile.
-  filelog/contentremixer:
-    include:
-      - /var/log/pods/contentremixer_*/*/*.log
-    exclude:
-      # Never ingest our own logs — that is a telemetry feedback loop.
-      - /var/log/pods/contentremixer_otel-collector-*/*/*.log
-    # Tail only new lines; on a Collector restart (Recreate, single replica) we
-    # do NOT replay historical logs into Dynatrace (cost + duplication guard).
-    start_at: end
-    include_file_path: true
-    retry_on_failure:
-      enabled: true
-    operators:
-      # CRI/containerd line format → unwraps the runtime envelope and lifts
-      # k8s.pod.name / k8s.namespace.name / k8s.container.name from the file path.
-      - type: container
-        id: cri-parser
-        format: auto
-        add_metadata_from_filepath: true
-      # App lines are zap JSON in the body: parse structured fields to attributes
-      # so dispatch.unsatisfiable's kind/target/outcome/reason become queryable
-      # in DT (plan §5.2). Non-JSON lines (controller-runtime boot banners) skip.
-      - type: json_parser
-        id: body-json
-        if: 'body matches "^\\s*[{]"'
-        parse_from: body
-        parse_to: attributes
-      # Map the zap level to OTel severity when present.
-      - type: severity_parser
-        id: level-sev
-        if: 'attributes["level"] != nil'
-        parse_from: attributes["level"]
+  # THE FILELOG RECEIVER MOVED OUT OF THIS COLLECTOR (ISI-8348). B1 ran filelog
+  # here, but this Collector is a SINGLE replica (stateful tail_sampling can't
+  # scale out without a routing tier — see deployment.yaml), so its filelog only
+  # saw pods co-scheduled on ITS node and silently missed producers on other
+  # nodes of this multi-node cluster. Logs — unlike traces — have no stateful
+  # requirement (tail_sampling is traces-only), so the node-agnostic fix is a
+  # stateless logs-only DaemonSet agent (one pod per node → direct to DT): see
+  # collector/logs-daemonset.yaml + logs-daemonset-config.yaml. filelog lives
+  # ONLY there now, so there is exactly one filelog path cluster-wide and no node
+  # is read twice (ISI-8348 dedupe acceptance).
+  #
+  # The `otlp` receiver above still accepts logs: if the producers later add a
+  # LoggerProvider + zap→OTel bridge (the ISI-8348 Option-1 producer-OTLP path),
+  # their OTLP logs flow through this pipeline with no config change — and the
+  # DaemonSet's filelog is disabled then to keep a single path (no duplication).
 
   # §9 vantage 2 — the database's own view. Scrapes the postgres_exporter
   # Deployment (postgres-exporter/) which reads the pgvector DSN and exposes
@@ -254,6 +225,9 @@ service:
       processors: [memory_limiter, k8sattributes, resource/multiservice, transform/cardinality, batch]
       exporters: [otlphttp/dynatrace]
     logs:
-      receivers: [otlp, filelog/contentremixer]
+      # filelog moved to the per-node DaemonSet agent (ISI-8348). This leaves the
+      # OTLP logs path wired for the future producer-OTLP-logs option (dormant
+      # until a LoggerProvider is added app-side).
+      receivers: [otlp]
       processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]
       exporters: [otlphttp/dynatrace]

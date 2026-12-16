@@ -275,7 +275,7 @@ export function renderMarkdown(body: string, opts: RenderOpts): ReactNode {
     // exactly like the inline image: ONE data-off at the tag's first char so a
     // selection landing on it resolves to the token start and never splits it,
     // preserving the W4 anchor contract. Published articles keep the raw tag
-    // (rewriteAttachmentVideos repoints the src), so GitHub/static sites play it.
+    // (rewriteAttachmentAssets repoints the src), so GitHub/static sites play it.
     const video = /^<video\b[^>]*>(?:\s*<\/video>)?\s*$/.exec(trimmed);
     if (video) {
       const src = /\bsrc\s*=\s*"([^"]+)"/.exec(text);

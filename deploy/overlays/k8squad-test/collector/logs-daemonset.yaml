@@ -24,6 +24,17 @@ metadata:
     app.kubernetes.io/name: otel-logs
     app.kubernetes.io/part-of: contentremixer
     app.kubernetes.io/component: telemetry-log-agent
+# SECURITY NOTE (Trivy KSV-0023 "hostPath volumes mounted"): this DaemonSet
+# mounts the /var/log/pods hostPath below — unavoidable for a log-collector
+# agent (it is the containerd CRI log sink; there is no non-hostPath way to tail
+# node pod logs). The risk is bounded (read-only mount, non-root uid 10001,
+# readOnlyRootFilesystem, drop-ALL caps, no privilege escalation, include glob
+# scoped to contentremixer_* pods). This is the same mount the B1 main Collector
+# used (ISI-8341); ISI-8348 only relocates it here. The finding is an accepted,
+# justified exception in the root .trivyignore (KSV-0023) — Trivy anchors
+# KSV-0023 to the whole resource, so a file-level ignorefile entry is the
+# mechanism that actually suppresses it (an inline `trivy:ignore` comment does
+# not catch a resource-spanning finding).
 spec:
   selector:
     matchLabels:
@@ -124,8 +135,9 @@ spec:
         - name: config
           configMap:
             name: otel-logs-config
-        # Host pod-log dir for the filelog receiver (read-only hostPath). Scoped
-        # in the receiver's include glob to contentremixer_* pods only.
+        # Host pod-log dir for the filelog receiver (read-only hostPath; see the
+        # KSV-0023 accepted-risk note above spec:). Scoped in the receiver's
+        # include glob to contentremixer_* pods only.
         - name: varlogpods
           hostPath:
             path: /var/log/pods

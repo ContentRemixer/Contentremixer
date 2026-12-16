@@ -18,6 +18,18 @@ groups:
         note: "Cardinality class: bounded (configured MEDIA_IMAGE_MODEL aliases)."
         examples: ["graphic-svg", "none"]
 
+      - id: contentremixer.media.skill
+        type: string
+        stability: development
+        brief: "Media skill (ACTOR_SKILL) the run executed, distinguishing video from graphic."
+        note: >
+          Cardinality class: bounded (the registered media skills). Span-only
+          (ISI-8364 / WS-9). On the wire the Node actors use the bare key
+          `media.skill`. The graphic actor omits it (its telemetry predates WS-9
+          and stays unchanged), so a span with no `media.skill` is a graphic run;
+          the video actor always sets it.
+        examples: ["video-designer"]
+
       - id: contentremixer.media.outcome
         type:
           members:
@@ -44,17 +56,19 @@ groups:
       - ref: contentremixer.media.outcome
 
   # --- span -------------------------------------------------------------------
-  # Emitted actor-side by the Node graphic-designer tool, which owns its own
-  # SPAN_NAME constant. On the wire the Node span uses the bare (non-namespaced)
-  # keys `media.model`, `outcome`, `asset.bytes`; the registry references the
-  # namespaced model/outcome attributes below (weaver requires a span group to
-  # carry attributes) and documents the bare keys here. The Node tool cannot
-  # consume the Go metricconv constants, so only the span NAME is a shared contract.
+  # Emitted actor-side by the Node graphic-designer AND video-designer tools,
+  # each owning its own SPAN_NAME constant. On the wire the Node span uses the
+  # bare (non-namespaced) keys `media.model`, `outcome`, `asset.bytes`, and
+  # `media.skill` (video only — ISI-8364); the registry references the namespaced
+  # attributes below (weaver requires a span group to carry attributes) and
+  # documents the bare keys here. The Node tool cannot consume the Go metricconv
+  # constants, so only the span NAME is a shared contract.
   - id: span.media.actor.run
     type: span
     span_kind: internal
     stability: development
-    brief: "The single actor-side span for one media run (Node tool; wire attrs: media.model, outcome, asset.bytes)."
+    brief: "The single actor-side span for one media run (Node tool; wire attrs: media.model, media.skill, outcome, asset.bytes)."
     attributes:
       - ref: contentremixer.media.model
+      - ref: contentremixer.media.skill
       - ref: contentremixer.media.outcome

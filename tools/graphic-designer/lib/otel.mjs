@@ -74,12 +74,20 @@ export function extractParent(env = process.env) {
 }
 
 // traceRun wraps fn() in the media.actor.run span under parent, recording the
-// §4.4 attributes: media.model (always), and on success outcome=success +
-// asset.bytes (from fn()'s returned { bytes }). On failure it records the
-// exception, sets outcome=failure + ERROR status, and re-throws so the CLI
-// still exits non-zero (fail-closed). Returns fn()'s result on success.
-export async function traceRun({ tracer, parent, model, fn }) {
-  const span = tracer.startSpan(SPAN_NAME, { attributes: { "media.model": model || "none" } }, parent);
+// §4.4 attributes: media.model (always), media.skill (only when a skill is
+// given — ISI-8364, so a video run is distinguishable from a graphic one), and
+// on success outcome=success + asset.bytes (from fn()'s returned { bytes }). On
+// failure it records the exception, sets outcome=failure + ERROR status, and
+// re-throws so the CLI still exits non-zero (fail-closed). Returns fn()'s result
+// on success.
+//
+// skill is optional and additive: an omitted/empty skill sets NO media.skill
+// attribute, so a caller that does not pass one emits exactly the pre-ISI-8364
+// attribute set (graphic's telemetry stays unchanged).
+export async function traceRun({ tracer, parent, model, skill, fn }) {
+  const attributes = { "media.model": model || "none" };
+  if (skill) attributes["media.skill"] = skill;
+  const span = tracer.startSpan(SPAN_NAME, { attributes }, parent);
   try {
     const res = await context.with(trace.setSpan(parent, span), fn);
     span.setAttribute("outcome", "success");

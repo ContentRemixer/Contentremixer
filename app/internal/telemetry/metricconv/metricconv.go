@@ -159,6 +159,8 @@ const (
 	AttrMediaModel = "contentremixer.media.model"
 	// AttrMediaOutcome — Outcome of an ingested media actor run (media.run_total).
 	AttrMediaOutcome = "contentremixer.media.outcome"
+	// AttrMediaSkill — Media skill (ACTOR_SKILL) the run executed, distinguishing video from graphic.
+	AttrMediaSkill = "contentremixer.media.skill"
 	// AttrPersonaName — Name of the DevRelPersona the signal pertains to.
 	AttrPersonaName = "contentremixer.persona.name"
 	// AttrPersonaPhase — Reconciliation phase of a DevRelPersona.
@@ -205,7 +207,7 @@ const (
 const (
 	// SpanDispatchFulfill — Wraps the resolve→fulfill dispatch decision for one agent request (dispatch.InstrumentedFulfiller).
 	SpanDispatchFulfill = "dispatch.fulfill"
-	// SpanMediaActorRun — The single actor-side span for one media run (Node tool; wire attrs: media.model, outcome, asset.bytes).
+	// SpanMediaActorRun — The single actor-side span for one media run (Node tool; wire attrs: media.model, media.skill, outcome, asset.bytes).
 	SpanMediaActorRun = "media.actor.run"
 	// SpanSubstrateResult — Server span for POST /v1/actors/{id}/result (actor result ingestion).
 	SpanSubstrateResult = "substrate.result"

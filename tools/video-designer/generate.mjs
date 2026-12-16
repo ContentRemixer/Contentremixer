@@ -28,6 +28,7 @@ import { pathToFileURL } from "node:url";
 
 import { runPipeline } from "./assemble.mjs";
 import { parseBrief, synthesizeManifest } from "./lib/manifest.mjs";
+import { setupTracing, extractParent, traceRun } from "./lib/otel.mjs";
 import { publishAsset, reportResult, MAX_VIDEO_BYTES } from "./lib/publish.mjs";
 
 // --- config -----------------------------------------------------------------
@@ -46,6 +47,13 @@ export function resolveConfig(env = process.env) {
     repo: env.ASSET_REPO || env.WORKORDER_REPO || "",
     branch: env.ASSET_BRANCH || "media-assets",
     githubToken: env.GITHUB_TOKEN || "",
+    // The media model seam (ISI-8361): the video skill has no dedicated model
+    // and reuses the SAME MEDIA_IMAGE_MODEL env the graphic actor routes to.
+    // Today video synthesis is deterministic (manifest adapter, no LLM), so this
+    // is normally empty → the span records media.model="none". It is carried
+    // only so the media.actor.run span's model attr stays accurate if a model is
+    // ever wired in.
+    imageModel: env.MEDIA_IMAGE_MODEL || "",
   };
 }
 
@@ -126,7 +134,29 @@ export async function run(cfg, deps = defaultDeps) {
 
 async function main() {
   const cfg = resolveConfig();
-  await run(cfg);
+  // Emit the media.actor.run span under the trace context the substrate injected
+  // (ISI-8339), labelled media.skill so a video run is distinguishable from a
+  // graphic one (ISI-8364 / WS-9). cfg.skill is ACTOR_SKILL (="video-designer"
+  // on the entrypoint's video branch); we fall back to the literal so the label
+  // is always present on an ad-hoc run. A no-op unless OTEL_EXPORTER_OTLP_ENDPOINT
+  // is set; shutdown() force-flushes before the process exits (report-then-exit,
+  // AD-1). The fn adapts run()'s { mp4Bytes } into the { bytes } traceRun records
+  // as asset.bytes.
+  const { tracer, shutdown } = await setupTracing();
+  try {
+    await traceRun({
+      tracer,
+      parent: extractParent(),
+      model: cfg.imageModel,
+      skill: cfg.skill || "video-designer",
+      fn: async () => {
+        const res = await run(cfg);
+        return { ...res, bytes: res.mp4Bytes };
+      },
+    });
+  } finally {
+    await shutdown();
+  }
 }
 
 // Only run the CLI when executed directly, not when imported by tests.

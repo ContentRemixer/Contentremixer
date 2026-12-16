@@ -70,6 +70,29 @@ test("a failed run marks the span outcome=failure and re-throws (fail-closed)", 
   assert.equal(s.status.code, trace.SpanStatusCode?.ERROR ?? 2);
 });
 
+test("media.skill is optional and additive (ISI-8364): omitted → attribute absent, passed → set", async () => {
+  // Graphic passes no skill (its telemetry is unchanged); the shared seam still
+  // sets media.skill when a caller (the video actor) passes one.
+  const bare = newHarness();
+  await traceRun({
+    tracer: bare.tracer,
+    parent: extractParent({ TRACEPARENT: PARENT_TRACEPARENT }),
+    model: "graphic-svg",
+    fn: async () => ({ bytes: 1 }),
+  });
+  assert.equal("media.skill" in bare.exporter.getFinishedSpans()[0].attributes, false);
+
+  const labelled = newHarness();
+  await traceRun({
+    tracer: labelled.tracer,
+    parent: extractParent({ TRACEPARENT: PARENT_TRACEPARENT }),
+    model: "",
+    skill: "video-designer",
+    fn: async () => ({ bytes: 1 }),
+  });
+  assert.equal(labelled.exporter.getFinishedSpans()[0].attributes["media.skill"], "video-designer");
+});
+
 test("extractParent with no traceparent yields no remote parent (no-op clean)", () => {
   newHarness();
   const ctx = extractParent({});

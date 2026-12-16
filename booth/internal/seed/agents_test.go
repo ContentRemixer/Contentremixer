@@ -26,8 +26,9 @@ func newClient(t *testing.T, objs ...client.Object) client.Client {
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// Defaults creates the full §6 seed set when the namespace is empty: six Agents
-// and two AgentTeams reproducing today's DefaultEngine() DAG.
+// Defaults creates the full §6 seed set when the namespace is empty: seven
+// Agents (+ the ISI-8354 Video Creator) and two AgentTeams reproducing today's
+// DefaultEngine() DAG.
 func TestDefaults_CreatesFullSeedSet(t *testing.T) {
 	c := newClient(t)
 	if err := Defaults(context.Background(), c, ns, quietLog()); err != nil {
@@ -38,8 +39,8 @@ func TestDefaults_CreatesFullSeedSet(t *testing.T) {
 	if err := c.List(context.Background(), &agents); err != nil {
 		t.Fatalf("list agents: %v", err)
 	}
-	if len(agents.Items) != 6 {
-		t.Fatalf("want 6 seeded agents, got %d", len(agents.Items))
+	if len(agents.Items) != 7 {
+		t.Fatalf("want 7 seeded agents, got %d", len(agents.Items))
 	}
 
 	var teams v1alpha1.AgentTeamList
@@ -62,6 +63,46 @@ func TestDefaults_CreatesFullSeedSet(t *testing.T) {
 	}
 	if def.Name != "tutorial-default" || def.Spec.Entry != "architect" || len(def.Spec.Edges) != 4 {
 		t.Fatalf("default team is not the architect fan-out: %+v", def.Spec)
+	}
+}
+
+// The Video Creator (ISI-8354 WS-5) is seeded as a media actor WITH explicit,
+// non-empty SkillPacks — unlike the Graphic Designer, which shipped none and
+// degraded to a bare prompt. "video" is a NonDAGSkillKind, so it is seeded as an
+// Agent but is deliberately absent from the architect fan-out team (covered by
+// the edges==4 assertion above).
+func TestDefaults_SeedsVideoCreatorWithSkillPacks(t *testing.T) {
+	c := newClient(t)
+	if err := Defaults(context.Background(), c, ns, quietLog()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var video v1alpha1.Agent
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "video"}, &video); err != nil {
+		t.Fatalf("get video agent: %v", err)
+	}
+	if video.Spec.SkillKind != v1alpha1.SkillKindVideo {
+		t.Fatalf("video skillKind = %q, want %q", video.Spec.SkillKind, v1alpha1.SkillKindVideo)
+	}
+	if video.Spec.ActorTemplate != v1alpha1.ActorTemplateMedia {
+		t.Fatalf("video actorTemplate = %q, want %q", video.Spec.ActorTemplate, v1alpha1.ActorTemplateMedia)
+	}
+	if len(video.Spec.SkillPacks) == 0 {
+		t.Fatal("video agent has empty SkillPacks — must ship the WS-3S packs, not degrade to a bare prompt")
+	}
+
+	// The video kind must NOT be an architect-fan-out DAG node (it is NonDAG,
+	// invoked on demand via the media fulfiller). No team node may reference it.
+	var teams v1alpha1.AgentTeamList
+	if err := c.List(context.Background(), &teams); err != nil {
+		t.Fatalf("list teams: %v", err)
+	}
+	for _, tm := range teams.Items {
+		for _, n := range tm.Spec.Nodes {
+			if n.AgentRef == "video" {
+				t.Fatalf("team %q references the NonDAG video agent as a node: %+v", tm.Name, tm.Spec)
+			}
+		}
 	}
 }
 
@@ -96,7 +137,7 @@ func TestDefaults_PreservesExistingEdits(t *testing.T) {
 	if err := c.List(context.Background(), &agents); err != nil {
 		t.Fatalf("list agents: %v", err)
 	}
-	if len(agents.Items) != 6 {
-		t.Fatalf("want 6 agents after re-seed, got %d", len(agents.Items))
+	if len(agents.Items) != 7 {
+		t.Fatalf("want 7 agents after re-seed, got %d", len(agents.Items))
 	}
 }

@@ -104,6 +104,12 @@ type Consumer struct {
 	// no-op; nil → DefaultMetrics() (itself a no-op until an OTLP exporter is
 	// wired), so an unset field still instruments in production.
 	Metrics *Metrics
+	// DispatchMetrics is the dispatch-decision observability layer (ISI-8335 /
+	// plan §4.1). The consumer only records the no_handler (park) outcome here —
+	// the dispatched/unsatisfiable/error outcomes are recorded by the
+	// dispatch.InstrumentedFulfiller wrapper around each fulfiller. A nil value is
+	// a valid no-op; nil → dispatch.DefaultMetrics().
+	DispatchMetrics *dispatch.Metrics
 	// Now returns the current time for the claim→deliver latency measurement;
 	// zero → time.Now. Injected so tests can assert a deterministic duration.
 	Now func() time.Time
@@ -170,6 +176,16 @@ func (c *Consumer) metrics() *Metrics {
 	return DefaultMetrics()
 }
 
+// dispatchMetrics resolves the configured dispatch *Metrics or the process-wide
+// default (a no-op until an OTLP exporter is wired). Used only for the no_handler
+// (park) outcome; the other outcomes are recorded by the InstrumentedFulfiller.
+func (c *Consumer) dispatchMetrics() *dispatch.Metrics {
+	if c.DispatchMetrics != nil {
+		return c.DispatchMetrics
+	}
+	return dispatch.DefaultMetrics()
+}
+
 // now resolves the injected clock or time.Now.
 func (c *Consumer) now() time.Time {
 	if c.Now != nil {
@@ -233,6 +249,11 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	// S5 a parked-count observability hook a query-level exclusion would hide.
 	fulfiller := c.fulfillerFor(req.Kind)
 	if fulfiller == nil {
+		// ISI-8335: a parked row is dispatched to NO target — the no_handler half
+		// of the ISI-8318 silent-no-op class. Count it so a design row stuck behind
+		// an unwired media path is a visible, alertable counter rather than a silent
+		// return.
+		c.dispatchMetrics().RecordNoHandler(ctx, req.Kind)
 		c.Log.Info("fulfillment: design request parked pending media actor (S4)",
 			"requestID", req.ID, "contentID", req.ContentID)
 		return

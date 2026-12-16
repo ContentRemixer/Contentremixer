@@ -1,0 +1,30 @@
+# ISI-8346 C4 — SLO: Media actor success rate (spawned -> delivered)
+# Depends on A3 (contentremixer.substrate.actors.spawned_total) and A4
+# (contentremixer.media.run_total{outcome}) being live in DT k8squad.
+# Apply:  dtctl --context k8squad apply -f media-actor-success.slo.yaml --plain
+# SLI = delivered(success) / spawned. Pairing spawned (control-plane spawn count) with
+# run_total success (recorded at result ingestion) makes a crash-looping actor that never
+# POSTs a result show up as a shortfall — the spawned-but-no-result gap (A4 input).
+name: "ContentRemixer — Media actor success rate (ISI-8323 C4)"
+description: >-
+  Fraction of spawned media actors that delivered a successful result. valid = substrate
+  actors spawned; good = media runs with outcome=success recorded control-plane-side at
+  result ingestion. A spawned actor that never POSTs a result (crash loop) depresses the SLI.
+criteria:
+  - timeframefrom: now-28d
+    timeframeto: now
+    target: 99
+    warning: 99.5
+tags:
+  - "project:contentremixer"
+  - "epic:ISI-8323"
+  - "slo:media-actor-success"
+customsli:
+  filterSegments: []
+  indicator: >-
+    timeseries { spawned=sum(contentremixer.substrate.actors.spawned_total),
+    delivered=sum(contentremixer.media.run_total, filter:{outcome=="success"}) }, from:now()-28d
+    | summarize valid=sum(arraySum(spawned)), good=sum(arraySum(delivered))
+    | fieldsAdd sli=if(valid>0,100.0*good/valid,else:100.0)
+    | fields good, valid, sli
+externalid: isi-8346-media-actor-success

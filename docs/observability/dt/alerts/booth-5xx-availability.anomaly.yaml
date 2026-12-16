@@ -1,0 +1,49 @@
+# ISI-8346 C4 — ALERT: Booth API 5xx availability breach
+# Fires when the booth 5xx ratio exceeds the 0.1% error budget sustained over 5m.
+# Depends on A5 (booth otelhttp: http.server.request.duration + http.response.status_code) live.
+# Apply:  dtctl --context k8squad apply -f booth-5xx-availability.anomaly.yaml --plain
+schemaid: builtin:davis.anomaly-detectors
+schemaversion: 1.0.16
+scope: environment
+externalid: isi-8346-booth-5xx-availability
+summary: "ContentRemixer — booth 5xx availability breach"
+value:
+  analyzer:
+    input:
+      - key: query
+        value: >-
+          timeseries { total=sum(http.server.request.duration, rollup:count),
+          errors=sum(http.server.request.duration, rollup:count,
+          filter:{http.response.status_code>=500}) },
+          filter:{service.name=="contentremixer-booth"}, interval:1m
+          | fieldsAdd err_ratio=errors[]/total[] | fieldsRemove total, errors
+      - key: threshold
+        value: "0.001"
+      - key: alertCondition
+        value: ABOVE
+      - key: violatingSamples
+        value: "5"
+      - key: slidingWindow
+        value: "5"
+      - key: dealertingSamples
+        value: "5"
+      - key: alertOnMissingData
+        value: "false"
+    name: dt.statistics.ui.anomaly_detection.StaticThresholdAnomalyDetectionAnalyzer
+  description: >-
+    Fires when the booth HTTP 5xx ratio exceeds 0.1% of requests for 5m. Error-budget
+    guard behind the Booth availability SLO. Dormant until A5 (booth OTLP) rolls out.
+  enabled: true
+  eventTemplate:
+    properties:
+      - key: event.name
+        value: "ContentRemixer booth 5xx availability breach"
+      - key: event.description
+        value: >-
+          Booth 5xx ratio above 0.1% budget for 5m. Check the Health dashboard (C1) RED
+          tiles and booth pod logs. See ISI-8323 plan §4.5/§6.
+  executionSettings:
+    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    queryOffset: 1
+  source: dtctl
+  title: "ContentRemixer — booth 5xx availability breach"

@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
+	"github.com/ContentRemixer/Contentremixer/app/internal/otelinit"
 	"github.com/ContentRemixer/Contentremixer/app/internal/substrate"
 )
 
@@ -69,6 +70,34 @@ func run(log *slog.Logger) error {
 	litellmKeyKey := envOr("LITELLM_API_KEY_SECRET_KEY", "api-key")
 
 	ctx := context.Background()
+
+	// Enable OTLP export (ISI-8323 A3) via the shared helper — same env gating,
+	// providers and shutdown flush as the operator. Opt-in on
+	// OTEL_EXPORTER_OTLP_ENDPOINT; a no-op otherwise, so non-cluster/e2e runs
+	// stay clean. Default the service name so the substrate process is a distinct
+	// service.name even if the deploy overlay omits it; an explicit env wins.
+	if os.Getenv("OTEL_SERVICE_NAME") == "" {
+		_ = os.Setenv("OTEL_SERVICE_NAME", "contentremixer-substrate")
+	}
+	otelShutdown, otelEnabled, err := otelinit.Setup(ctx)
+	if err != nil {
+		return fmt.Errorf("set up OTLP export: %w", err)
+	}
+	defer func() {
+		// Best-effort flush of batched spans/metrics on exit; a fresh bounded
+		// context since ctx may already be done.
+		flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := otelShutdown(flushCtx); err != nil {
+			log.Warn("error flushing OTLP telemetry on shutdown", slog.Any("err", err))
+		}
+	}()
+	if otelEnabled {
+		log.Info("OTLP export enabled", slog.String("endpoint", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")))
+	} else {
+		log.Info("OTLP export disabled (no OTEL_EXPORTER_OTLP_ENDPOINT); telemetry is a no-op")
+	}
+
 	store, err := substrate.OpenPG(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)

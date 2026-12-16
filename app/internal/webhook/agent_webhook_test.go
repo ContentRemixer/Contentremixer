@@ -44,6 +44,10 @@ func TestAgentValidate_SkillKind(t *testing.T) {
 	if _, err := v.ValidateCreate(context.Background(), agent("coding-fast", contentremixerv1alpha1.SkillKindCoding, false)); err != nil {
 		t.Fatalf("valid skillKind rejected: %v", err)
 	}
+	// ISI-8358: the video skill kind is part of the closed KnownSkillKinds set.
+	if _, err := v.ValidateCreate(context.Background(), agent("video-creator", contentremixerv1alpha1.SkillKindVideo, false)); err != nil {
+		t.Fatalf("valid skillKind video rejected: %v", err)
+	}
 	_, err := v.ValidateCreate(context.Background(), agent("bogus", "nonsense", false))
 	if err == nil || !strings.Contains(err.Error(), "skillKind") {
 		t.Fatalf("unknown skillKind must fail on spec.skillKind, got %v", err)

@@ -1,0 +1,65 @@
+# Media actor run metric (contentremixer.media.*).
+# Phase-1 instrumentation, plan §4.4 — control-plane-side run counter recorded at
+# result ingestion so a crash-looping actor that never POSTs shows as a
+# spawned-but-no-result gap against substrate.actors.spawned_total.
+groups:
+  # --- attributes -------------------------------------------------------------
+  - id: registry.contentremixer.media
+    type: attribute_group
+    stability: development
+    brief: "Attributes for media actor run telemetry."
+    attributes:
+      - id: contentremixer.media.model
+        type: string
+        stability: development
+        brief: "Image/media model alias the actor ran with."
+        note: >
+          Cardinality class: bounded (configured MEDIA_IMAGE_MODEL aliases).
+          Metric label; per-series budget capped.
+        examples: ["graphic-svg", "cogview-4"]
+
+      - id: contentremixer.media.outcome
+        type:
+          members:
+            - id: success
+              value: "success"
+              stability: development
+              brief: "Actor produced a deliverable asset."
+            - id: failure
+              value: "failure"
+              stability: development
+              brief: "Actor run failed to produce an asset."
+        stability: development
+        brief: "Outcome of a media actor run."
+        note: "Cardinality class: bounded."
+
+      - id: contentremixer.media.asset.bytes
+        type: int
+        stability: development
+        brief: "Size in bytes of the asset a media actor produced (span/exemplar only)."
+        note: "Cardinality class: unbounded (numeric). Span/exemplar attribute only."
+        examples: [13891, 262144]
+
+  # --- metrics ----------------------------------------------------------------
+  - id: metric.contentremixer.media.run
+    type: metric
+    metric_name: contentremixer.media.run_total
+    stability: development
+    brief: "Count of media actor runs by model and outcome, recorded control-plane-side."
+    instrument: counter
+    unit: "1"
+    attributes:
+      - ref: contentremixer.media.model
+      - ref: contentremixer.media.outcome
+
+  # --- span -------------------------------------------------------------------
+  - id: span.media.actor.run
+    type: span
+    span_kind: internal
+    stability: development
+    brief: "The single actor-side span for one media run (accepts propagated trace context)."
+    attributes:
+      - ref: contentremixer.media.model
+      - ref: contentremixer.media.outcome
+      - ref: contentremixer.media.asset.bytes
+      - ref: contentremixer.request.id

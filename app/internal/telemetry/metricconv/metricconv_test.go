@@ -21,6 +21,22 @@ var knownAttributeKeys = map[string]bool{
 	AttrResult:                  true,
 	AttrDbOperationName:         true,
 	AttrGenAiRequestModel:       true,
+	// Phase-1 instrumentation (ISI-8323 A1–A4), promoted by A6 (ISI-8340).
+	AttrRequestKind:        true,
+	AttrRequestId:          true,
+	AttrThreadId:           true,
+	AttrActorId:            true,
+	AttrDispatchTarget:     true,
+	AttrDispatchOutcome:    true,
+	AttrDispatchReason:     true,
+	AttrRunAgent:           true,
+	AttrRunFrom:            true,
+	AttrRunTo:              true,
+	AttrSubstrateOutcome:   true,
+	AttrSubstrateLivePhase: true,
+	AttrMediaModel:         true,
+	AttrMediaOutcome:       true,
+	AttrMediaAssetBytes:    true,
 }
 
 func TestMetricsNonEmpty(t *testing.T) {
@@ -79,5 +95,30 @@ func TestMetricsWellFormed(t *testing.T) {
 func TestSchemaURLSet(t *testing.T) {
 	if SchemaURL == "" {
 		t.Error("SchemaURL is empty")
+	}
+}
+
+// TestSpanAndEventNames guards the span/event codegen path (ISI-8340): the names
+// are contracts dashboards and the collector key off, so a template regression
+// that dropped or renamed them must fail here.
+func TestSpanAndEventNames(t *testing.T) {
+	want := map[string]string{
+		"SpanDispatchDecision":       SpanDispatchDecision,
+		"SpanSubstrateSpawn":         SpanSubstrateSpawn,
+		"SpanSubstrateResult":        SpanSubstrateResult,
+		"SpanMediaActorRun":          SpanMediaActorRun,
+		"EventDispatchUnsatisfiable": EventDispatchUnsatisfiable,
+	}
+	expect := map[string]string{
+		"SpanDispatchDecision":       "dispatch.decision",
+		"SpanSubstrateSpawn":         "substrate.spawn",
+		"SpanSubstrateResult":        "substrate.result",
+		"SpanMediaActorRun":          "media.actor.run",
+		"EventDispatchUnsatisfiable": "dispatch.unsatisfiable",
+	}
+	for k, got := range want {
+		if got != expect[k] {
+			t.Errorf("%s = %q, want %q", k, got, expect[k])
+		}
 	}
 }

@@ -18,8 +18,22 @@ templates:
               instrument: .instrument,
               attrs: [ (.attributes // [])[].name ] }
         ] | sort_by(.name),
+        spans: [ .groups[]
+          | select(.type == "span")
+          | { name: (.id | sub("^span\\."; "")),
+              key: (.id | sub("^span\\."; "")),
+              brief: .brief,
+              attrs: [ (.attributes // [])[].name ] }
+        ] | sort_by(.name),
+        events: [ .groups[]
+          | select(.type == "event")
+          | { name: .name,
+              key: .name,
+              brief: .brief,
+              attrs: [ (.attributes // [])[].name ] }
+        ] | sort_by(.name),
         attributes: ( [ .groups[]
-          | select(.type == "metric")
+          | select(.type == "metric" or .type == "span" or .type == "event")
           | (.attributes // [])[] ]
           | unique_by(.name)
           | sort_by(.name)

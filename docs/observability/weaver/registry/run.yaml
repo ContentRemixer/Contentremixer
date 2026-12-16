@@ -1,0 +1,74 @@
+# Run-lifecycle transition metric (contentremixer.run.*).
+# Phase-1 instrumentation, plan §4.2 — runs-per-agent / failure-rate / queue-depth.
+# Extends the fulfillment consumer (fulfill/metrics.go) with a state-transition counter.
+groups:
+  # --- attributes -------------------------------------------------------------
+  - id: registry.contentremixer.run
+    type: attribute_group
+    stability: development
+    brief: "Attributes for run-lifecycle transition telemetry."
+    attributes:
+      - id: contentremixer.run.agent
+        type: string
+        stability: development
+        brief: "Agent roster slug the run belongs to."
+        note: >
+          Cardinality class: bounded (agent roster; spec §4.2 open question #4).
+          Metric label only while the roster is small; per-series budget capped.
+        examples: ["prosewriter", "graphic-designer", "content-reviewer"]
+
+      - id: contentremixer.run.from
+        type:
+          members:
+            - id: requested
+              value: "requested"
+              stability: development
+              brief: "Request enqueued, not yet picked up."
+            - id: in_progress
+              value: "in_progress"
+              stability: development
+              brief: "Run claimed and executing."
+            - id: delivered
+              value: "delivered"
+              stability: development
+              brief: "Deliverable posted (terminal-success source state)."
+        stability: development
+        brief: "Lifecycle state a run transitioned FROM."
+        note: "Cardinality class: bounded. Mirrors app/content.IllustrationStatus."
+
+      - id: contentremixer.run.to
+        type:
+          members:
+            - id: in_progress
+              value: "in_progress"
+              stability: development
+              brief: "Run claimed and executing."
+            - id: delivered
+              value: "delivered"
+              stability: development
+              brief: "Deliverable posted."
+            - id: failed
+              value: "failed"
+              stability: development
+              brief: "Run failed (retry exhausted / dead-letter)."
+            - id: cancelled
+              value: "cancelled"
+              stability: development
+              brief: "Run cancelled (e.g. reject of a delivered design)."
+        stability: development
+        brief: "Lifecycle state a run transitioned TO."
+        note: "Cardinality class: bounded. Mirrors app/content.IllustrationStatus."
+
+  # --- metrics ----------------------------------------------------------------
+  - id: metric.contentremixer.run.transitions
+    type: metric
+    metric_name: contentremixer.run.transitions_total
+    stability: development
+    brief: "Count of run-lifecycle state transitions by agent, from/to state and kind."
+    instrument: counter
+    unit: "1"
+    attributes:
+      - ref: contentremixer.run.agent
+      - ref: contentremixer.run.from
+      - ref: contentremixer.run.to
+      - ref: contentremixer.request.kind

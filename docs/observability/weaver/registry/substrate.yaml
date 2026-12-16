@@ -1,0 +1,121 @@
+# Substrate control-plane metrics (contentremixer.substrate.*).
+# Phase-1 instrumentation, plan §4.3 — enable OTLP on the substrate binary and
+# instrument the actor spawn/result/GC surface.
+groups:
+  # --- attributes -------------------------------------------------------------
+  - id: registry.contentremixer.substrate
+    type: attribute_group
+    stability: development
+    brief: "Attributes for substrate control-plane telemetry."
+    attributes:
+      - id: contentremixer.substrate.outcome
+        type:
+          members:
+            - id: success
+              value: "success"
+              stability: development
+              brief: "Operation succeeded (spawn accepted / result ingested / actor done)."
+            - id: failure
+              value: "failure"
+              stability: development
+              brief: "Operation failed (spawn rejected / actor errored)."
+            - id: auth_rejected
+              value: "auth_rejected"
+              stability: development
+              brief: "Result POST rejected: actor token did not authenticate."
+        stability: development
+        brief: "Outcome of a substrate spawn / result / actor operation."
+        note: >
+          Cardinality class: bounded. auth_rejected applies to result ingestion only;
+          an enum superset carried by spawn/actor signals is acceptable.
+
+      - id: contentremixer.substrate.live_phase
+        type:
+          members:
+            - id: spawning
+              value: "spawning"
+              stability: development
+              brief: "Actor Job created, not yet running."
+            - id: running
+              value: "running"
+              stability: development
+              brief: "Actor running (working/flushing/regrounding)."
+            - id: terminating
+              value: "terminating"
+              stability: development
+              brief: "Actor being torn down / reaped."
+        stability: development
+        brief: "Coarse occupancy phase for the live-actors up/down counter."
+        note: "Cardinality class: bounded (spawn/run/terminate occupancy)."
+
+  # --- metrics ----------------------------------------------------------------
+  - id: metric.contentremixer.substrate.actors.spawned
+    type: metric
+    metric_name: contentremixer.substrate.actors.spawned_total
+    stability: development
+    brief: "Count of actor spawns by request kind and outcome."
+    instrument: counter
+    unit: "1"
+    attributes:
+      - ref: contentremixer.request.kind
+      - ref: contentremixer.substrate.outcome
+
+  - id: metric.contentremixer.substrate.actors.live
+    type: metric
+    metric_name: contentremixer.substrate.actors.live
+    stability: development
+    brief: "Current number of live actors by occupancy phase."
+    instrument: updowncounter
+    unit: "1"
+    attributes:
+      - ref: contentremixer.substrate.live_phase
+
+  - id: metric.contentremixer.substrate.result.received
+    type: metric
+    metric_name: contentremixer.substrate.result.received_total
+    stability: development
+    brief: "Count of actor result POSTs ingested by outcome."
+    instrument: counter
+    unit: "1"
+    attributes:
+      - ref: contentremixer.substrate.outcome
+
+  - id: metric.contentremixer.substrate.gc.reaped
+    type: metric
+    metric_name: contentremixer.substrate.gc.reaped_total
+    stability: development
+    brief: "Count of actor Jobs reaped by the run-GC / Observe reaper."
+    instrument: counter
+    unit: "1"
+    attributes: []
+
+  - id: metric.contentremixer.substrate.actor.duration
+    type: metric
+    metric_name: contentremixer.substrate.actor.duration
+    stability: development
+    brief: "Wall-clock actor run duration (spawn→result) by kind and outcome."
+    instrument: histogram
+    unit: "s"
+    attributes:
+      - ref: contentremixer.request.kind
+      - ref: contentremixer.substrate.outcome
+
+  # --- spans ------------------------------------------------------------------
+  - id: span.substrate.spawn
+    type: span
+    span_kind: server
+    stability: development
+    brief: "Server span for POST /v1/actors (actor spawn); trace context propagates into the Job."
+    attributes:
+      - ref: contentremixer.actor.id
+      - ref: contentremixer.request.kind
+      - ref: contentremixer.request.id
+
+  - id: span.substrate.result
+    type: span
+    span_kind: server
+    stability: development
+    brief: "Server span for POST /v1/actors/{id}/result (actor result ingestion)."
+    attributes:
+      - ref: contentremixer.actor.id
+      - ref: contentremixer.substrate.outcome

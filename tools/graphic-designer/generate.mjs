@@ -20,6 +20,7 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 
 import { buildCardSvg, parseBrief, CARD } from "./lib/card.mjs";
+import { setupTracing, extractParent, traceRun } from "./lib/otel.mjs";
 import { publishAsset, reportResult } from "./lib/publish.mjs";
 import { generateSvg } from "./lib/svggen.mjs";
 
@@ -158,14 +159,24 @@ export async function run(cfg, deps = defaultDeps) {
   const status = await deps.report({ endpoint: cfg.endpoint, token: cfg.token, assetUrl });
   deps.log(`reported result → ${status}`);
 
-  return { assetUrl, status };
+  // bytes is the rasterized PNG size — the media.actor.run span's asset.bytes
+  // attribute (ISI-8339 A4b §4.4).
+  return { assetUrl, status, bytes: png.length };
 }
 
 // --- CLI --------------------------------------------------------------------
 
 async function main() {
   const cfg = resolveConfig();
-  await run(cfg);
+  // Emit the media.actor.run span under the trace context the substrate
+  // injected (ISI-8339 A4b). A no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set;
+  // shutdown() force-flushes before the process exits (report-then-exit, AD-1).
+  const { tracer, shutdown } = await setupTracing();
+  try {
+    await traceRun({ tracer, parent: extractParent(), model: cfg.imageModel, fn: () => run(cfg) });
+  } finally {
+    await shutdown();
+  }
 }
 
 // Only run the CLI when executed directly, not when imported by tests.

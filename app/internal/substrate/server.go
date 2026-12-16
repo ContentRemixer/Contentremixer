@@ -222,6 +222,11 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.metrics.RecordResult(ctx, ResultOutcomeSuccess)
+	// §4.4: count the ingested media run by image model and outcome. A report
+	// that reaches here always carried a deliverable (the guard above rejected
+	// an empty one), so the outcome is success; a failed run never POSTs and is
+	// instead the spawned-but-no-result gap against spawned_total.
+	s.metrics.RecordMediaRun(ctx, a.ImageModel, RunSuccess)
 	writeJSON(w, http.StatusOK, StatusResponse{
 		ActorID: a.ID, State: a.State, Phase: a.Phase, Result: a.Result, Error: a.Error,
 	})

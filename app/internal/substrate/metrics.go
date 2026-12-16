@@ -54,6 +54,13 @@ const (
 	// MetricActorDuration — spawn→terminal wall-clock of one actor, by kind and
 	// outcome. instrument: histogram, unit: s
 	MetricActorDuration = "contentremixer.substrate.actor.duration"
+	// MetricMediaRunTotal — ingested media-actor results, by image model and
+	// outcome (ISI-8323 A4 §4.4). The control-plane-side half of the media-run
+	// signal: a run that completes POSTs its result and is counted here; a
+	// crash-looping actor that never POSTs is NOT counted, so it shows as a
+	// spawned-but-no-result gap against spawned_total (the C-phase crash-loop
+	// detector). instrument: counter, unit: 1
+	MetricMediaRunTotal = "contentremixer.media.run_total"
 )
 
 // Attribute keys. Bounded by construction (see the cardinality note above).
@@ -62,6 +69,25 @@ const (
 	attrResult  = "contentremixer.substrate.result"
 	attrOutcome = "contentremixer.substrate.outcome"
 	attrPhase   = "contentremixer.substrate.phase"
+	// media.run_total labels live in the media.* namespace (§4.6), distinct
+	// from the substrate.* keys above.
+	attrMediaModel   = "contentremixer.media.model"
+	attrMediaOutcome = "contentremixer.media.outcome"
+)
+
+// modelNone is the `model` label for a media run that carried no image model
+// (keeps the series bounded and explicit rather than emitting "").
+const modelNone = "none"
+
+// RunOutcome is the bounded outcome enum on media.run_total.
+type RunOutcome string
+
+const (
+	// RunSuccess — the actor reported a terminal deliverable (assetUrl or prUrl).
+	// This is the only outcome ingested today: the /result handler rejects an
+	// empty report, and a failed run never POSTs (it is the absence gap vs
+	// spawned_total). The enum is kept open for a future actor-reported failure.
+	RunSuccess RunOutcome = "success"
 )
 
 // ResultOutcome is the bounded outcome enum for the /result callback.
@@ -94,11 +120,12 @@ var livePhases = map[Phase]bool{
 // is a valid no-op receiver, so the Server can run uninstrumented (unit tests)
 // without nil checks at every call site.
 type Metrics struct {
-	spawned  metric.Int64Counter
-	live     metric.Int64UpDownCounter
-	result   metric.Int64Counter
-	reaped   metric.Int64Counter
-	duration metric.Float64Histogram
+	spawned       metric.Int64Counter
+	live          metric.Int64UpDownCounter
+	result        metric.Int64Counter
+	reaped        metric.Int64Counter
+	duration      metric.Float64Histogram
+	mediaRunTotal metric.Int64Counter
 
 	// livePhase tracks, per actor id, the phase currently counted on the
 	// actors.live gauge, so SetActorPhase can decrement the old phase and
@@ -135,6 +162,7 @@ func New(mp metric.MeterProvider) (*Metrics, error) {
 	m.live = udc
 	m.result = cnt(MetricResultReceivedTotal, "Count of actor /result callbacks received, by outcome.")
 	m.reaped = cnt(MetricGCReapedTotal, "Count of actor records reaped by the run-gc path.")
+	m.mediaRunTotal = cnt(MetricMediaRunTotal, "Count of ingested media-actor results, by image model and outcome.")
 	h, err := meter.Float64Histogram(MetricActorDuration,
 		metric.WithUnit("s"),
 		metric.WithDescription("Spawn → terminal wall-clock of one actor, by kind and outcome."),
@@ -181,6 +209,22 @@ func (m *Metrics) RecordResult(ctx context.Context, outcome ResultOutcome) {
 		return
 	}
 	m.result.Add(ctx, 1, metric.WithAttributes(attribute.String(attrOutcome, string(outcome))))
+}
+
+// RecordMediaRun increments media.run_total for one ingested actor result
+// (§4.4). model is the actor's image-model alias (empty → "none"); outcome is
+// the terminal outcome of the run.
+func (m *Metrics) RecordMediaRun(ctx context.Context, model string, outcome RunOutcome) {
+	if m == nil {
+		return
+	}
+	if model == "" {
+		model = modelNone
+	}
+	m.mediaRunTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(attrMediaModel, model),
+		attribute.String(attrMediaOutcome, string(outcome)),
+	))
 }
 
 // RecordReaped records n reaped actor records (gc.reaped_total). No in-binary

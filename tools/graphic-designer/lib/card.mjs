@@ -9,6 +9,13 @@
 // that proves the whole capture→emit→report→render path end to end WITHOUT any
 // model credentials.
 //
+// Palette (ISI-8369): the card carries the ContentRemixer brand palette shared
+// with video-designer (tools/video-designer/lib/presets.mjs) and the
+// visual-design / graphic skills — violet #7C3AED, magenta #EC4899, orange
+// #F97316 on dark #1A1235. The top accent bar runs the signature tri-colour
+// gradient; the kicker is magenta; title/body/footer use the light-violet
+// family (#F5F3FF / #C9BEE8 / #9A86C9) for high contrast on the dark ground.
+//
 // Everything here is a PURE string function (no browser, no network, no fs) so
 // generate.test.mjs can assert the SVG contract without Chromium. Rasterization
 // (SVG → PNG) and delivery live behind injectable stages in generate.mjs.
@@ -131,9 +138,9 @@ export function buildCardSvg({ brief, anchor, revision } = {}) {
 
   const anchorBlock = anchorLines.length
     ? `
-    <rect x="80" y="${H - 190}" width="${W - 160}" height="96" rx="12" fill="#161b2e" stroke="#2b3350"/>
-    <text x="104" y="${H - 156}" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="20" fill="#7c86a8">ANCHORED SPAN</text>
-    <text font-family="Georgia, 'Times New Roman', serif" font-size="24" font-style="italic" fill="#c6cde3">${tspans(
+    <rect x="80" y="${H - 190}" width="${W - 160}" height="96" rx="12" fill="#241640" stroke="#7C3AED"/>
+    <text x="104" y="${H - 156}" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="20" fill="#F97316">ANCHORED SPAN</text>
+    <text font-family="Georgia, 'Times New Roman', serif" font-size="24" font-style="italic" fill="#D7CEF0">${tspans(
         anchorLines,
         104,
         H - 120,
@@ -144,25 +151,30 @@ export function buildCardSvg({ brief, anchor, revision } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b0e1a"/>
-      <stop offset="1" stop-color="#141a30"/>
+      <stop offset="0" stop-color="#1A1235"/>
+      <stop offset="1" stop-color="#2A1A4A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7C3AED"/>
+      <stop offset="0.5" stop-color="#EC4899"/>
+      <stop offset="1" stop-color="#F97316"/>
     </linearGradient>
   </defs>
   <rect width="${W}" height="${H}" fill="url(#bg)"/>
-  <rect x="0" y="0" width="${W}" height="8" fill="#5b7cfa"/>
-  <text x="80" y="120" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" letter-spacing="4" fill="#5b7cfa">${escapeXml(kicker)}</text>
-  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="52" font-weight="700" fill="#f2f4fb">${tspans(
+  <rect x="0" y="0" width="${W}" height="8" fill="url(#accent)"/>
+  <text x="80" y="120" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" letter-spacing="4" fill="#EC4899">${escapeXml(kicker)}</text>
+  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="52" font-weight="700" fill="#F5F3FF">${tspans(
     titleLines,
     80,
     titleStartY,
     titleLineH,
   )}</text>
-  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="28" fill="#aeb6d4">${tspans(
+  <text font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="28" fill="#C9BEE8">${tspans(
     bodyLines,
     80,
     bodyStartY,
     bodyLineH,
   )}</text>${anchorBlock}
-  <text x="80" y="${H - 44}" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" fill="#7c86a8">ContentRemixer · Graphic Designer</text>
+  <text x="80" y="${H - 44}" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" fill="#9A86C9">ContentRemixer · Graphic Designer</text>
 </svg>`;
 }

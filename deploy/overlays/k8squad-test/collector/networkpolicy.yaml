@@ -26,11 +26,20 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # OTLP ingest — only from the operator (the sole legitimate producer).
+    # OTLP ingest — only from the three legitimate ContentRemixer producers
+    # (ISI-8341 §5.1): the operator (persona/RAG + dispatch), the substrate
+    # control plane, and booth. Each is matched by its own podSelector so the
+    # OTLP endpoints stay unreachable to any other pod.
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: contentremixer-operator
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: substrate-control-plane
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: booth
       ports:
         - protocol: TCP
           port: 4317

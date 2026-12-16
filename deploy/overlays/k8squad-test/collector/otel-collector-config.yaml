@@ -1,18 +1,28 @@
-# OTel Collector pipeline for persona/RAG telemetry on k8Squad test
-# (O11y-4, ISI-7161 — concretises strategy §8/§9,
-# docs/observability/phase2-personas-rag-observability.md).
+# OTel Collector pipeline for ContentRemixer telemetry on k8Squad test.
+# (O11y-4, ISI-7161 bootstrapped the persona/RAG pipeline; ISI-8341 / plan §5
+# extends it to the three-service Collect phase of the ISI-8323 observability
+# plan — multi-service intake, a real log pipeline, and failure-mode-safe
+# sampling for the new dispatch/substrate signals.)
 #
 # This file is the SINGLE SOURCE OF TRUTH for the pipeline: kustomize's
-# configMapGenerator mounts it into the Collector, and hack/validate-collector-config.sh
-# runs it through `otelcol-contrib validate` in CI (collector-validate.yml) — which
-# fails if ANY component below is absent from the contrib distro. That IS the
-# "validate-ocb-manifest" check the issue asks for: no custom OCB build is needed
-# because every component here ships in opentelemetry-collector-contrib (§8).
+# configMapGenerator mounts it into the Collector, and
+# .github/scripts/validate-collector-config.sh runs it through
+# `otelcol-contrib validate` in CI (collector-validate.yml) — which fails if ANY
+# component below is absent from the contrib distro. That IS the
+# "validate-ocb-manifest" check: no custom OCB build is needed because every
+# component here ships in opentelemetry-collector-contrib (0.116.x — note the
+# ISI-8282 footgun: 0.116.0 was broken on a scratch base; the GHCR contrib image
+# we run is distroless and fine). A second CI gate,
+# .github/scripts/assert-collector-policies.py, proves the ordering/retention
+# invariants below structurally (plan §5 acceptance).
 #
-# Two ordering rules are inviolable (§8): memory_limiter is FIRST and batch is
-# LAST in every pipeline. transform/cardinality is metrics-only (it must not
-# strip source_url from traces, where it is wanted); redaction/pii is on
-# traces+logs only (never metrics); tail_sampling is traces-only (§7).
+# Inviolable ordering rules (plan §5 / strategy §8):
+#   * memory_limiter is FIRST and batch is LAST in every pipeline.
+#   * transform/cardinality is metrics-only (it must not strip source_url from
+#     traces, where it is wanted).
+#   * redaction/pii is on traces+logs only (never metrics).
+#   * tail_sampling is traces-only, and NEVER samples a failure mode away.
+#   * k8sattributes only (in-cluster); NEVER resourcedetection.
 
 extensions:
   # Liveness/readiness for the Collector pod (probes in deployment.yaml).
@@ -20,13 +30,65 @@ extensions:
     endpoint: 0.0.0.0:13133
 
 receivers:
-  # OTLP from the operator (app/cmd/main.go setupOTLP → OTEL_EXPORTER_OTLP_ENDPOINT).
+  # OTLP from the three ContentRemixer producers — operator, substrate and booth
+  # each arrive with a distinct service.name (contentremixer-operator /
+  # contentremixer-substrate / contentremixer-booth; plan §5.1). No per-service
+  # receiver: one OTLP endpoint fans in, k8sattributes + resource attribute them.
   otlp:
     protocols:
       grpc:
         endpoint: 0.0.0.0:4317
       http:
         endpoint: 0.0.0.0:4318
+
+  # Log pillar (plan §5.2). The Go processes log zap→stdout as JSON (the operator's
+  # setupOTLP wires trace+metric providers but NO LoggerProvider — verified in
+  # app/cmd/main.go — so nothing exports OTLP logs today). The plan authorises a
+  # filelog receiver for stdout JSON in exactly this case. It reads the node's
+  # containerd pod logs (world-readable 0644 files under /var/log/pods, so the
+  # non-root collector uid can read them; mounted read-only, no privilege
+  # escalation — see deployment.yaml).
+  #
+  # KNOWN LIMITATION (coverage): this Collector is a SINGLE replica (stateful
+  # tail_sampling can't be scaled out without a routing tier — see deployment.yaml),
+  # so filelog only sees pods co-scheduled on ITS node. On a multi-node cluster
+  # that misses logs from producers on other nodes. The node-agnostic fix is for
+  # the producers to export OTLP logs (add a LoggerProvider + zap→OTel bridge) —
+  # the OTLP logs receiver above is already wired for that, so those flow with no
+  # config change — or to run a logs-only DaemonSet forwarder. Tracked as the
+  # ISI-8341 follow-up; filelog is the zero-app-change best-effort path meanwhile.
+  filelog/contentremixer:
+    include:
+      - /var/log/pods/contentremixer_*/*/*.log
+    exclude:
+      # Never ingest our own logs — that is a telemetry feedback loop.
+      - /var/log/pods/contentremixer_otel-collector-*/*/*.log
+    # Tail only new lines; on a Collector restart (Recreate, single replica) we
+    # do NOT replay historical logs into Dynatrace (cost + duplication guard).
+    start_at: end
+    include_file_path: true
+    retry_on_failure:
+      enabled: true
+    operators:
+      # CRI/containerd line format → unwraps the runtime envelope and lifts
+      # k8s.pod.name / k8s.namespace.name / k8s.container.name from the file path.
+      - type: container
+        id: cri-parser
+        format: auto
+        add_metadata_from_filepath: true
+      # App lines are zap JSON in the body: parse structured fields to attributes
+      # so dispatch.unsatisfiable's kind/target/outcome/reason become queryable
+      # in DT (plan §5.2). Non-JSON lines (controller-runtime boot banners) skip.
+      - type: json_parser
+        id: body-json
+        if: 'body matches "^\\s*[{]"'
+        parse_from: body
+        parse_to: attributes
+      # Map the zap level to OTel severity when present.
+      - type: severity_parser
+        id: level-sev
+        if: 'attributes["level"] != nil'
+        parse_from: attributes["level"]
 
   # §9 vantage 2 — the database's own view. Scrapes the postgres_exporter
   # Deployment (postgres-exporter/) which reads the pgvector DSN and exposes
@@ -48,7 +110,7 @@ receivers:
     allocatable_types_to_report: [cpu, memory]
 
 processors:
-  # MUST be FIRST — back-pressure before OOM (§8).
+  # MUST be FIRST — back-pressure before OOM (plan §5.5 / strategy §8).
   memory_limiter:
     check_interval: 1s
     limit_percentage: 80
@@ -68,6 +130,15 @@ processors:
       - sources:
           - from: connection
 
+  # §5.1 multi-service intake — assert the namespace that ties every signal from
+  # all three producers to this app, regardless of how each process set its
+  # resource. k8sattributes above still supplies the pod/deployment identity.
+  resource/multiservice:
+    attributes:
+      - key: service.namespace
+        value: contentremixer
+        action: upsert
+
   # §3 cardinality guard — strip unbounded attrs from the METRIC pipeline only.
   # (On traces these are wanted: source_url is the whole point of the scrape span.)
   transform/cardinality:
@@ -79,6 +150,18 @@ processors:
           - delete_key(attributes, "db.query.text")
           - delete_key(attributes, "chunk.id")
 
+  # §5.2 log shaping — promote the structured zap/slog message to the log body
+  # (readable in DT) and stamp an event.name so dispatch.unsatisfiable is a
+  # first-class, greppable event. kind/target/outcome ride as attributes (already
+  # lifted by the filelog json_parser) and stay queryable. Logs only.
+  transform/logs:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body, attributes["msg"]) where attributes["msg"] != nil
+          - set(attributes["event.name"], attributes["msg"]) where attributes["event.name"] == nil and attributes["msg"] != nil
+
   # §5.3 PII defence-in-depth on free-text surfaces (traces + logs, never metrics).
   # Redacts anything matching an email / phone shape from attribute values.
   redaction/pii:
@@ -87,9 +170,12 @@ processors:
       - "[\\w.%+-]+@[\\w.-]+\\.[A-Za-z]{2,}"
       - "\\+?\\d[\\d ()-]{7,}\\d"
 
-  # §7 tail-based sampling — traces pipeline only. Failure modes are NEVER
-  # sampled away: errors, degraded conditioning, dimension mismatch and the
-  # latency tail are all kept at 100%; the happy path is probabilistic.
+  # §7/§5.3 tail-based sampling — traces pipeline only. Failure modes are NEVER
+  # sampled away: errors, degraded conditioning, dimension mismatch, the latency
+  # tail AND the new dispatch/substrate failure modes are all kept at 100%; only
+  # the happy path is probabilistic. Policies are OR'd, so any one match keeps the
+  # whole trace — the probabilistic baseline only applies to traces no keep-policy
+  # matched.
   tail_sampling:
     decision_wait: 10s
     num_traces: 50000
@@ -114,6 +200,20 @@ processors:
           key: rag.embed.dimension_mismatch
           values: [".+"]
           enabled_regex_matching: true
+      # ISI-8341 / plan §5.3 — the new failure modes must survive sampling.
+      # dispatch.outcome=rejected_unsatisfiable|no_handler is the ISI-8318 silent
+      # no-op (a request its resolved target cannot fulfil); keep every one.
+      - name: dispatch-unsatisfiable
+        type: string_attribute
+        string_attribute:
+          key: dispatch.outcome
+          values: ["rejected_unsatisfiable", "no_handler"]
+      # substrate result.outcome=failure — a spawned actor that failed; keep all.
+      - name: substrate-result-failure
+        type: string_attribute
+        string_attribute:
+          key: result.outcome
+          values: ["failure"]
       - name: slow-query
         type: latency
         latency:
@@ -128,8 +228,15 @@ processors:
     timeout: 5s
 
 exporters:
-  # OTLP → Dynatrace. Endpoint + Api-Token come from the dynatrace-otlp Secret
-  # (dynatrace-otlp.example.yaml), injected as env on the Collector container.
+  # Single egress → Dynatrace Grail (plan §5.4). Endpoint + Api-Token come from
+  # the dynatrace-otlp Secret, injected as env on the Collector container. No
+  # second backend is in scope. Retention is DT-side (Grail buckets), configured
+  # in Dynatrace, not here — document the per-signal-class tiers there:
+  #   * metrics — LONG  (trend/capacity; plan §5.4 / §8.3 default)
+  #   * logs    — MEDIUM
+  #   * traces  — SHORT (failure-mode traces are the ones worth keeping, which is
+  #                      exactly what tail_sampling guarantees above)
+  # These are the plan defaults to apply unless the owner sets a cost constraint.
   otlphttp/dynatrace:
     endpoint: ${env:DT_OTLP_ENDPOINT}
     headers:
@@ -140,13 +247,13 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, k8sattributes, redaction/pii, tail_sampling, batch]
+      processors: [memory_limiter, k8sattributes, resource/multiservice, redaction/pii, tail_sampling, batch]
       exporters: [otlphttp/dynatrace]
     metrics:
       receivers: [otlp, prometheus/pgvector, k8s_cluster]
-      processors: [memory_limiter, k8sattributes, transform/cardinality, batch]
+      processors: [memory_limiter, k8sattributes, resource/multiservice, transform/cardinality, batch]
       exporters: [otlphttp/dynatrace]
     logs:
-      receivers: [otlp]
-      processors: [memory_limiter, k8sattributes, redaction/pii, batch]
+      receivers: [otlp, filelog/contentremixer]
+      processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]
       exporters: [otlphttp/dynatrace]

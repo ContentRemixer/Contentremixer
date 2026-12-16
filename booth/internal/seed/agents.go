@@ -26,10 +26,16 @@ import (
 	v1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 )
 
-// defaultAgents is the six-row seed set from ISI-7800 §6.1. Each is the canonical
-// (default=true) Agent for its skill kind. "graphic" is the only media actor.
+// defaultAgents is the seven-row seed set from ISI-7800 §6.1 (+ the ISI-8354
+// Option C Video Creator). Each is the canonical (default=true) Agent for its
+// skill kind. "graphic" and "video" are the two media actors (ActorTemplateMedia);
+// the others run the lean content actor.
 func defaultAgents(namespace string) []*v1alpha1.Agent {
-	mk := func(name, role string, kind v1alpha1.SkillKind, actor string) *v1alpha1.Agent {
+	// packs are the agent's SkillPacks (markdown prompt packs under skills/<name>).
+	// Most specialists carry none (variadic empty) and run their base prompt; the
+	// media actors name their packs explicitly so they do not degrade to a bare
+	// prompt the way the Graphic Designer did (ISI-8354 §4.3).
+	mk := func(name, role string, kind v1alpha1.SkillKind, actor string, packs ...string) *v1alpha1.Agent {
 		return &v1alpha1.Agent{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 			Spec: v1alpha1.AgentSpec{
@@ -37,6 +43,7 @@ func defaultAgents(namespace string) []*v1alpha1.Agent {
 				SkillKind:     kind,
 				ActorTemplate: actor,
 				ModelProfile:  "default",
+				SkillPacks:    packs,
 				Default:       true,
 			},
 		}
@@ -48,6 +55,16 @@ func defaultAgents(namespace string) []*v1alpha1.Agent {
 		mk("observability", "Observability Specialist", v1alpha1.SkillKindObservability, v1alpha1.ActorTemplateContent),
 		mk("graphic", "Graphic Designer", v1alpha1.SkillKindGraphic, v1alpha1.ActorTemplateMedia),
 		mk("content-writer", "Content Writer", v1alpha1.SkillKindWriter, v1alpha1.ActorTemplateContent),
+		// Video Creator (ISI-8354 Option C, WS-5). The brief→manifest authoring
+		// packs (§4.3): video-designer (assembly/quality bar) + visual-design
+		// (brand language) + video-creator (the EDL authoring contract, ISI-8359).
+		// No ModelProfile override — WS-4 (modelprofile-video-*) has not landed, so
+		// it resolves to the default. "video" is a NonDAGSkillKind (orchestrator
+		// registry): the fat media actor invoked on demand via the art-assignee
+		// dropdown (WS-8), NOT an architect-fan-out DAG node, so it is seeded as an
+		// Agent but deliberately left out of the tutorial-default team DAG below.
+		mk("video", "Video Creator", v1alpha1.SkillKindVideo, v1alpha1.ActorTemplateMedia,
+			"video-designer", "visual-design", "video-creator"),
 	}
 }
 

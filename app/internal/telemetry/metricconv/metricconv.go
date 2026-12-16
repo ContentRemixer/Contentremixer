@@ -4,11 +4,13 @@
 // Seeded from:      docs/observability/phase2-personas-rag.observability.yaml (ISI-7156)
 // Regenerate with:  docs/observability/weaver/generate.sh
 //
-// Package metricconv holds type-safe stubs for the ContentRemixer Phase-2
-// persona/RAG telemetry: metric names, units, instrument kinds, attribute keys and
-// bounded attribute-value enums. It has no third-party dependencies; instrument
-// construction against an OTel meter is wired by the reconciler/RAG instrumentation
-// (O11y-2/O11y-3) on top of these constants.
+// Package metricconv holds type-safe stubs for the ContentRemixer custom telemetry:
+// the Phase-2 persona/RAG signals (ISI-7156/7158) and the Phase-1 instrumentation
+// signals — dispatch, run-lifecycle, substrate and media (ISI-8323 A1–A4, promoted
+// by A6/ISI-8340). It exposes metric names, units, instrument kinds, span and log
+// event names, attribute keys and bounded attribute-value enums. It has no
+// third-party dependencies; instrument/span construction against an OTel
+// meter/tracer is wired by the component instrumentation on top of these constants.
 package metricconv
 
 // SchemaURL identifies the semantic-convention schema these stubs were generated from.
@@ -27,6 +29,15 @@ const (
 // Metric names. Use these constants instead of string literals when creating or
 // recording instruments so a typo is a compile error.
 const (
+	// MetricDispatchDuration — Dispatch decision latency by kind and outcome.
+	// instrument: histogram, unit: s
+	MetricDispatchDuration = "contentremixer.dispatch.duration"
+	// MetricDispatchRequestsTotal — Count of agent-request dispatch decisions by kind, resolved target and outcome.
+	// instrument: counter, unit: 1
+	MetricDispatchRequestsTotal = "contentremixer.dispatch.requests_total"
+	// MetricMediaRunTotal — Count of media actor runs by model and outcome, recorded control-plane-side.
+	// instrument: counter, unit: 1
+	MetricMediaRunTotal = "contentremixer.media.run_total"
 	// MetricPersonaChunkCount — Number of corpus chunks currently stored for a persona.
 	// instrument: gauge, unit: 1
 	MetricPersonaChunkCount = "contentremixer.persona.chunk_count"
@@ -102,16 +113,48 @@ const (
 	// MetricRagStoreUp — Authoritative pgvector reachability from a `SELECT 1` health ping (1=up, 0=down).
 	// instrument: gauge, unit: 1
 	MetricRagStoreUp = "contentremixer.rag.store.up"
+	// MetricRunTransitionsTotal — Count of run-lifecycle state transitions by agent, from/to state and kind.
+	// instrument: counter, unit: 1
+	MetricRunTransitionsTotal = "contentremixer.run.transitions_total"
+	// MetricSubstrateActorDuration — Wall-clock actor run duration (spawn→result) by kind and outcome.
+	// instrument: histogram, unit: s
+	MetricSubstrateActorDuration = "contentremixer.substrate.actor.duration"
+	// MetricSubstrateActorsLive — Current number of live actors by occupancy phase.
+	// instrument: updowncounter, unit: 1
+	MetricSubstrateActorsLive = "contentremixer.substrate.actors.live"
+	// MetricSubstrateActorsSpawnedTotal — Count of actor spawns by request kind and outcome.
+	// instrument: counter, unit: 1
+	MetricSubstrateActorsSpawnedTotal = "contentremixer.substrate.actors.spawned_total"
+	// MetricSubstrateGcReapedTotal — Count of actor Jobs reaped by the run-GC / Observe reaper.
+	// instrument: counter, unit: 1
+	MetricSubstrateGcReapedTotal = "contentremixer.substrate.gc.reaped_total"
+	// MetricSubstrateResultReceivedTotal — Count of actor result POSTs ingested by outcome.
+	// instrument: counter, unit: 1
+	MetricSubstrateResultReceivedTotal = "contentremixer.substrate.result.received_total"
 )
 
-// Attribute keys carried by the metrics above.
+// Attribute keys carried by the metrics, spans and events above.
 const (
+	// AttrActorId — Identifier of a substrate actor run a span/log pertains to.
+	AttrActorId = "contentremixer.actor.id"
 	// AttrConditionDegradedReason — Reason persona conditioning degraded to a fallback.
 	AttrConditionDegradedReason = "contentremixer.condition.degraded_reason"
 	// AttrConditionOutcome — Outcome of applying persona conditioning to a writer run.
 	AttrConditionOutcome = "contentremixer.condition.outcome"
+	// AttrDispatchOutcome — Terminal outcome of a dispatch decision.
+	AttrDispatchOutcome = "contentremixer.dispatch.outcome"
+	// AttrDispatchReason — Human-readable reason a request was unsatisfiable (log/span only).
+	AttrDispatchReason = "contentremixer.dispatch.reason"
+	// AttrDispatchTarget — Resolved fulfiller a dispatch decision routed the request to.
+	AttrDispatchTarget = "contentremixer.dispatch.target"
 	// AttrHttpStatusClass — Coarse status class of an embedding-gateway response.
 	AttrHttpStatusClass = "contentremixer.http.status_class"
+	// AttrMediaAssetBytes — Size in bytes of the asset a media actor produced (span/exemplar only).
+	AttrMediaAssetBytes = "contentremixer.media.asset.bytes"
+	// AttrMediaModel — Image/media model alias the actor ran with.
+	AttrMediaModel = "contentremixer.media.model"
+	// AttrMediaOutcome — Outcome of a media actor run.
+	AttrMediaOutcome = "contentremixer.media.outcome"
 	// AttrPersonaName — Name of the DevRelPersona the signal pertains to.
 	AttrPersonaName = "contentremixer.persona.name"
 	// AttrPersonaPhase — Reconciliation phase of a DevRelPersona.
@@ -130,12 +173,46 @@ const (
 	AttrReferenceKind = "contentremixer.reference.kind"
 	// AttrReindexTrigger — What triggered a persona re-index.
 	AttrReindexTrigger = "contentremixer.reindex.trigger"
+	// AttrRequestId — Identifier of the agent request a span/log pertains to.
+	AttrRequestId = "contentremixer.request.id"
+	// AttrRequestKind — Kind of agent request being dispatched / fulfilled.
+	AttrRequestKind = "contentremixer.request.kind"
 	// AttrResult — Outcome class of a reconcile / scrape / embed operation.
 	AttrResult = "contentremixer.result"
+	// AttrRunAgent — Agent roster slug the run belongs to.
+	AttrRunAgent = "contentremixer.run.agent"
+	// AttrRunFrom — Lifecycle state a run transitioned FROM.
+	AttrRunFrom = "contentremixer.run.from"
+	// AttrRunTo — Lifecycle state a run transitioned TO.
+	AttrRunTo = "contentremixer.run.to"
+	// AttrSubstrateLivePhase — Coarse occupancy phase for the live-actors up/down counter.
+	AttrSubstrateLivePhase = "contentremixer.substrate.live_phase"
+	// AttrSubstrateOutcome — Outcome of a substrate spawn / result / actor operation.
+	AttrSubstrateOutcome = "contentremixer.substrate.outcome"
+	// AttrThreadId — Identifier of the comment/review thread a span/log pertains to.
+	AttrThreadId = "contentremixer.thread.id"
 	// AttrDbOperationName — The name of the database operation being executed (mirrors OTel db semconv).
 	AttrDbOperationName = "db.operation.name"
 	// AttrGenAiRequestModel — The name of the GenAI/embedding model requested (mirrors OTel gen_ai semconv).
 	AttrGenAiRequestModel = "gen_ai.request.model"
+)
+
+// Span names. Use these constants when starting spans so a typo is a compile error.
+const (
+	// SpanDispatchDecision — Wraps the resolve→fulfill dispatch decision for one agent request.
+	SpanDispatchDecision = "dispatch.decision"
+	// SpanMediaActorRun — The single actor-side span for one media run (accepts propagated trace context).
+	SpanMediaActorRun = "media.actor.run"
+	// SpanSubstrateResult — Server span for POST /v1/actors/{id}/result (actor result ingestion).
+	SpanSubstrateResult = "substrate.result"
+	// SpanSubstrateSpawn — Server span for POST /v1/actors (actor spawn); trace context propagates into the Job.
+	SpanSubstrateSpawn = "substrate.spawn"
+)
+
+// Log / event names. Use these constants when emitting structured log events.
+const (
+	// EventDispatchUnsatisfiable — WARN log event: a request's resolved target cannot satisfy it (ISI-8318 carrier).
+	EventDispatchUnsatisfiable = "dispatch.unsatisfiable"
 )
 
 // ConditionDegradedReason is a bounded enum for attribute contentremixer.condition.degraded_reason.
@@ -158,6 +235,25 @@ const (
 	ConditionOutcomeNoPersona           ConditionOutcome = "no_persona"            // No persona bound to the recycle run.
 )
 
+// DispatchOutcome is a bounded enum for attribute contentremixer.dispatch.outcome.
+type DispatchOutcome string
+
+const (
+	DispatchOutcomeDispatched            DispatchOutcome = "dispatched"             // Request accepted and handed to the resolved fulfiller.
+	DispatchOutcomeRejectedUnsatisfiable DispatchOutcome = "rejected_unsatisfiable" // Resolved target cannot satisfy the request (the ISI-8318 class).
+	DispatchOutcomeRejectedGuard         DispatchOutcome = "rejected_guard"         // A dispatch guard refused the request (e.g. media persona a fulfiller can't serve).
+	DispatchOutcomeError                 DispatchOutcome = "error"                  // Dispatch failed with an unexpected error.
+	DispatchOutcomeNoHandler             DispatchOutcome = "no_handler"             // No fulfiller was resolved for the request (silently vanished pre-A1).
+)
+
+// DispatchTarget is a bounded enum for attribute contentremixer.dispatch.target.
+type DispatchTarget string
+
+const (
+	DispatchTargetContentFulfiller DispatchTarget = "content_fulfiller" // Request resolved to the ContentFulfiller (prose/review path).
+	DispatchTargetMediaActor       DispatchTarget = "media_actor"       // Request resolved to the MediaFulfiller / media-actor (design path).
+)
+
 // HttpStatusClass is a bounded enum for attribute contentremixer.http.status_class.
 type HttpStatusClass string
 
@@ -166,6 +262,14 @@ const (
 	HttpStatusClassRateLimited HttpStatusClass = "429"     // HTTP 429 Too Many Requests.
 	HttpStatusClassServerError HttpStatusClass = "5xx"     // HTTP 5xx.
 	HttpStatusClassTimeout     HttpStatusClass = "timeout" // Client-side timeout / no response.
+)
+
+// MediaOutcome is a bounded enum for attribute contentremixer.media.outcome.
+type MediaOutcome string
+
+const (
+	MediaOutcomeSuccess MediaOutcome = "success" // Actor produced a deliverable asset.
+	MediaOutcomeFailure MediaOutcome = "failure" // Actor run failed to produce an asset.
 )
 
 // PersonaPhase is a bounded enum for attribute contentremixer.persona.phase.
@@ -209,6 +313,16 @@ const (
 	ReindexTriggerPeriodicResync ReindexTrigger = "periodic_resync" // Scheduled periodic re-index.
 )
 
+// RequestKind is a bounded enum for attribute contentremixer.request.kind.
+type RequestKind string
+
+const (
+	RequestKindDesign  RequestKind = "design"  // Illustration/graphics request (the original flow).
+	RequestKindContent RequestKind = "content" // Writing/content request (e.g. the DevRel Writer).
+	RequestKindReview  RequestKind = "review"  // Review request (e.g. the Content Reviewer).
+	RequestKindGeneric RequestKind = "generic" // Untyped request routed purely by assigned agent.
+)
+
 // Result is a bounded enum for attribute contentremixer.result.
 type Result string
 
@@ -216,6 +330,43 @@ const (
 	ResultSuccess  Result = "success"  // Operation completed fully.
 	ResultDegraded Result = "degraded" // Operation completed with a correct fallback (not an error).
 	ResultError    Result = "error"    // Operation failed.
+)
+
+// RunFrom is a bounded enum for attribute contentremixer.run.from.
+type RunFrom string
+
+const (
+	RunFromRequested  RunFrom = "requested"   // Request enqueued, not yet picked up.
+	RunFromInProgress RunFrom = "in_progress" // Run claimed and executing.
+	RunFromDelivered  RunFrom = "delivered"   // Deliverable posted (terminal-success source state).
+)
+
+// RunTo is a bounded enum for attribute contentremixer.run.to.
+type RunTo string
+
+const (
+	RunToInProgress RunTo = "in_progress" // Run claimed and executing.
+	RunToDelivered  RunTo = "delivered"   // Deliverable posted.
+	RunToFailed     RunTo = "failed"      // Run failed (retry exhausted / dead-letter).
+	RunToCancelled  RunTo = "cancelled"   // Run cancelled (e.g. reject of a delivered design).
+)
+
+// SubstrateLivePhase is a bounded enum for attribute contentremixer.substrate.live_phase.
+type SubstrateLivePhase string
+
+const (
+	SubstrateLivePhaseSpawning    SubstrateLivePhase = "spawning"    // Actor Job created, not yet running.
+	SubstrateLivePhaseRunning     SubstrateLivePhase = "running"     // Actor running (working/flushing/regrounding).
+	SubstrateLivePhaseTerminating SubstrateLivePhase = "terminating" // Actor being torn down / reaped.
+)
+
+// SubstrateOutcome is a bounded enum for attribute contentremixer.substrate.outcome.
+type SubstrateOutcome string
+
+const (
+	SubstrateOutcomeSuccess      SubstrateOutcome = "success"       // Operation succeeded (spawn accepted / result ingested / actor done).
+	SubstrateOutcomeFailure      SubstrateOutcome = "failure"       // Operation failed (spawn rejected / actor errored).
+	SubstrateOutcomeAuthRejected SubstrateOutcome = "auth_rejected" // Result POST rejected: actor token did not authenticate.
 )
 
 // Metric is the semantic-convention description of a single metric.
@@ -234,6 +385,27 @@ type Metric struct {
 
 // Metrics is the full set of persona/RAG metrics defined by the registry, sorted by name.
 var Metrics = []Metric{
+	{
+		Name:       MetricDispatchDuration,
+		Brief:      "Dispatch decision latency by kind and outcome.",
+		Unit:       "s",
+		Instrument: InstrumentHistogram,
+		Attributes: []string{"contentremixer.dispatch.outcome", "contentremixer.request.kind"},
+	},
+	{
+		Name:       MetricDispatchRequestsTotal,
+		Brief:      "Count of agent-request dispatch decisions by kind, resolved target and outcome.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{"contentremixer.dispatch.outcome", "contentremixer.dispatch.target", "contentremixer.request.kind"},
+	},
+	{
+		Name:       MetricMediaRunTotal,
+		Brief:      "Count of media actor runs by model and outcome, recorded control-plane-side.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{"contentremixer.media.model", "contentremixer.media.outcome"},
+	},
 	{
 		Name:       MetricPersonaChunkCount,
 		Brief:      "Number of corpus chunks currently stored for a persona.",
@@ -408,6 +580,48 @@ var Metrics = []Metric{
 		Unit:       "1",
 		Instrument: InstrumentGauge,
 		Attributes: []string{},
+	},
+	{
+		Name:       MetricRunTransitionsTotal,
+		Brief:      "Count of run-lifecycle state transitions by agent, from/to state and kind.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{"contentremixer.request.kind", "contentremixer.run.agent", "contentremixer.run.from", "contentremixer.run.to"},
+	},
+	{
+		Name:       MetricSubstrateActorDuration,
+		Brief:      "Wall-clock actor run duration (spawn→result) by kind and outcome.",
+		Unit:       "s",
+		Instrument: InstrumentHistogram,
+		Attributes: []string{"contentremixer.request.kind", "contentremixer.substrate.outcome"},
+	},
+	{
+		Name:       MetricSubstrateActorsLive,
+		Brief:      "Current number of live actors by occupancy phase.",
+		Unit:       "1",
+		Instrument: InstrumentUpDownCounter,
+		Attributes: []string{"contentremixer.substrate.live_phase"},
+	},
+	{
+		Name:       MetricSubstrateActorsSpawnedTotal,
+		Brief:      "Count of actor spawns by request kind and outcome.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{"contentremixer.request.kind", "contentremixer.substrate.outcome"},
+	},
+	{
+		Name:       MetricSubstrateGcReapedTotal,
+		Brief:      "Count of actor Jobs reaped by the run-GC / Observe reaper.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{},
+	},
+	{
+		Name:       MetricSubstrateResultReceivedTotal,
+		Brief:      "Count of actor result POSTs ingested by outcome.",
+		Unit:       "1",
+		Instrument: InstrumentCounter,
+		Attributes: []string{"contentremixer.substrate.outcome"},
 	},
 }
 

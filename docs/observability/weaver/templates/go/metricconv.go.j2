@@ -6,11 +6,13 @@
 // Seeded from:      docs/observability/phase2-personas-rag.observability.yaml (ISI-7156)
 // Regenerate with:  docs/observability/weaver/generate.sh
 //
-// Package {{ pkg }} holds type-safe stubs for the ContentRemixer Phase-2
-// persona/RAG telemetry: metric names, units, instrument kinds, attribute keys and
-// bounded attribute-value enums. It has no third-party dependencies; instrument
-// construction against an OTel meter is wired by the reconciler/RAG instrumentation
-// (O11y-2/O11y-3) on top of these constants.
+// Package {{ pkg }} holds type-safe stubs for the ContentRemixer custom telemetry:
+// the Phase-2 persona/RAG signals (ISI-7156/7158) and the Phase-1 instrumentation
+// signals — dispatch, run-lifecycle, substrate and media (ISI-8323 A1–A4, promoted
+// by A6/ISI-8340). It exposes metric names, units, instrument kinds, span and log
+// event names, attribute keys and bounded attribute-value enums. It has no
+// third-party dependencies; instrument/span construction against an OTel
+// meter/tracer is wired by the component instrumentation on top of these constants.
 package {{ pkg }}
 
 // SchemaURL identifies the semantic-convention schema these stubs were generated from.
@@ -36,13 +38,30 @@ const (
 {%- endfor %}
 )
 
-// Attribute keys carried by the metrics above.
+// Attribute keys carried by the metrics, spans and events above.
 const (
 {%- for a in ctx.attributes %}
 	// Attr{{ a.key | pascal_case }} — {{ a.brief }}
 	Attr{{ a.key | pascal_case }} = "{{ a.name }}"
 {%- endfor %}
 )
+{% if ctx.spans %}
+// Span names. Use these constants when starting spans so a typo is a compile error.
+const (
+{%- for s in ctx.spans %}
+	// Span{{ s.key | pascal_case }} — {{ s.brief }}
+	Span{{ s.key | pascal_case }} = "{{ s.name }}"
+{%- endfor %}
+)
+{% endif %}{% if ctx.events %}
+// Log / event names. Use these constants when emitting structured log events.
+const (
+{%- for e in ctx.events %}
+	// Event{{ e.key | pascal_case }} — {{ e.brief }}
+	Event{{ e.key | pascal_case }} = "{{ e.name }}"
+{%- endfor %}
+)
+{% endif %}
 
 {% for a in ctx.attributes %}{% if a.is_enum %}
 // {{ a.key | pascal_case }} is a bounded enum for attribute {{ a.name }}.

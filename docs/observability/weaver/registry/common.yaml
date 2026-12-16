@@ -228,3 +228,57 @@ groups:
         brief: "Embedding dimension the store contract expects, when a mismatch is observed."
         note: "Cardinality class: bounded (small set of configured dimensions)."
         examples: [768, 1536, 3072]
+
+      # --- Phase-1 instrumentation (ISI-8323) shared attributes ------------------
+      # Promoted by A6 (ISI-8340) from plan §4.1–§4.4. The request kind is shared by
+      # dispatch, run-lifecycle and substrate signals; request/thread ids are span/log
+      # correlation only and are NEVER metric labels (cardinality policy, spec §3).
+      - id: contentremixer.request.kind
+        type:
+          members:
+            - id: design
+              value: "design"
+              stability: development
+              brief: "Illustration/graphics request (the original flow)."
+            - id: content
+              value: "content"
+              stability: development
+              brief: "Writing/content request (e.g. the DevRel Writer)."
+            - id: review
+              value: "review"
+              stability: development
+              brief: "Review request (e.g. the Content Reviewer)."
+            - id: generic
+              value: "generic"
+              stability: development
+              brief: "Untyped request routed purely by assigned agent."
+        stability: development
+        brief: "Kind of agent request being dispatched / fulfilled."
+        note: >
+          Cardinality class: bounded. Mirrors app/content.AgentRequestKind
+          (design|content|review|generic).
+
+      - id: contentremixer.request.id
+        type: string
+        stability: development
+        brief: "Identifier of the agent request a span/log pertains to."
+        note: >
+          Cardinality class: unbounded. Span/log/exemplar attribute ONLY — rejected
+          from metric pipelines (collector transform/cardinality backstop).
+        examples: ["comreq-9f3a2e10", "req-7c21"]
+
+      - id: contentremixer.thread.id
+        type: string
+        stability: development
+        brief: "Identifier of the comment/review thread a span/log pertains to."
+        note: >
+          Cardinality class: unbounded. Span/log/exemplar attribute ONLY — rejected
+          from metric pipelines.
+        examples: ["thr-1a2b3c"]
+
+      - id: contentremixer.actor.id
+        type: string
+        stability: development
+        brief: "Identifier of a substrate actor run a span/log pertains to."
+        note: "Cardinality class: unbounded. Span/log/exemplar attribute ONLY."
+        examples: ["actor-5de8ebeb"]

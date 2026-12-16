@@ -1032,7 +1032,19 @@ images:
     # operator build once its image publishes — not required for B2's three-
     # service-name acceptance.) content-operator anon manifest HTTP 200 (multi-
     # arch) verified before this pin. Rollout via `kubectl set image`.
-    newTag: sha-173527565a38
+    #
+    # ISI-8355 (ISI-8323 C1 follow-up): bump 173527565a38 -> 56242ec94d91 (latest
+    # app/** build on main, PR #257 weaver-promotion merge). C1 Health-dashboard
+    # validation on live k8squad found the A1 dispatch metric (ISI-8335,
+    # `contentremixer.dispatch.requests_total`/`dispatch_outcome_total`) and the A2
+    # run-transition counter (`contentremixer.run.transitions_total`) emitting 0
+    # series over 7d: commits 7d22ac3 (A1) + 773e53e (A2) + 8347114 (A4) all merged
+    # AFTER the 1735275 image was built, so the running operator lacked them. This
+    # is the first main build carrying all three (verified ancestors of 56242ec);
+    # no app/** commit landed after it. content-operator anon manifest HTTP 200
+    # (multi-arch amd64+arm64) verified before this pin. Rollout via `kubectl set
+    # image` (no Flux/Argo).
+    newTag: sha-56242ec94d91
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor
@@ -1062,5 +1074,12 @@ images:
   # (A4 media.run_total, ISI-8339/8347114, is a later build whose image has not
   # published yet — follow-up bump, not a B2 blocker.) substrate-control-plane
   # anon manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin.
+  #
+  # ISI-8355 (ISI-8323 C1 follow-up): bump 173527565a38 -> 56242ec94d91 (latest
+  # app/** build on main, PR #257). Carries A4 media.run_total (ISI-8339/8347114)
+  # at the substrate result-ingestion path — the "later build" the A3 note above
+  # anticipated. substrate-control-plane anon manifest HTTP 200 (multi-arch
+  # amd64+arm64) verified before this pin. Paired with the operator bump above so
+  # both control-plane halves move together.
   - name: ghcr.io/contentremixer/substrate-control-plane
-    newTag: sha-173527565a38
+    newTag: sha-56242ec94d91

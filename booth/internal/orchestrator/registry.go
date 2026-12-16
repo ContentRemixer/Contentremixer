@@ -16,16 +16,35 @@ import "fmt"
 // (a kind with no impl cannot be scheduled). TestRegistryMatchesKnownSkillKinds
 // guards the lock-step.
 //
-// The "writer" kind (v1alpha1.SkillKindWriter) has NO entry here on purpose: it
-// is the Phase-1 linear content writer (app/internal/pipeline/writer), not a DAG
-// scaffold skill. A single-writer team (the content-default seed) runs the linear
-// path, not this engine — the loader special-cases it rather than looking it up.
+// Some known skill kinds deliberately have NO entry here because they run a
+// different runtime, not this multi-agent DAG engine — see NonDAGSkillKind.
 var skillKindRegistry = map[string]func() Skill{
 	SkillArchitect:     func() Skill { return NewArchitectSkill() },
 	SkillResearch:      func() Skill { return NewResearchSkill() },
 	SkillCoding:        func() Skill { return NewCodingSkill() },
 	SkillObservability: func() Skill { return NewObservabilitySkill() },
 	SkillGraphic:       func() Skill { return NewGraphicSkill() },
+}
+
+// NonDAGSkillKind reports whether a known v1alpha1.SkillKind deliberately has no
+// skillKindRegistry entry because it does not run this DAG engine:
+//   - "writer" (v1alpha1.SkillKindWriter) is the Phase-1 linear content writer
+//     (app/internal/pipeline/writer). A single-writer team runs the linear path;
+//     the loader special-cases it rather than looking it up here.
+//   - "video" (v1alpha1.SkillKindVideo) is the media actor video creator
+//     (ISI-8354 Option C): the fat Chromium+ffmpeg actor, the same media runtime
+//     as image fulfillment, not a DAG scaffold node. Its runner lands downstream
+//     (ISI-8363 brief→manifest adapter / ISI-8359 skill packs); until then it has
+//     no DAG impl on purpose — WS-1 is domain & contract only.
+//
+// It is the run-time companion to the app-side KnownSkillKinds/webhook contract:
+// TestRegistryMatchesKnownSkillKinds allows exactly these kinds to lack an impl.
+func NonDAGSkillKind(kind string) bool {
+	switch kind {
+	case "writer", "video":
+		return true
+	}
+	return false
 }
 
 // defaultKinds is the DAG order DefaultEngine() wires (architect first, then the

@@ -31,11 +31,13 @@ const statusMeta: Record<IllustrationStatus, { label: string; tone: BadgeTone }>
   failed: { label: "Failed", tone: "warning" },
 };
 
-// Preview meta line below the tile (UX spec §1): "PNG · 1024×768". Segments are
-// omitted when unknown; byteSize is not carried by the BE asset contract today.
+// Preview meta line below the tile (UX spec §1): "PNG · 1024×768" / "MP4". The
+// subtype after the "type/" prefix is shown for both images and videos (ISI-8366);
+// segments are omitted when unknown; byteSize is not carried by the BE asset
+// contract today.
 function assetMeta(r: IllustrationRequest): string {
   const parts: string[] = [];
-  if (r.assetMime) parts.push(r.assetMime.replace(/^image\//, "").toUpperCase());
+  if (r.assetMime) parts.push(r.assetMime.replace(/^\w+\//, "").toUpperCase());
   if (r.assetWidth && r.assetHeight) parts.push(`${r.assetWidth}×${r.assetHeight}`);
   return parts.join(" · ");
 }
@@ -176,6 +178,7 @@ export function IllustrationList({
                   <AssetTile
                     url={r.assetUrl}
                     alt={r.brief}
+                    mime={r.assetMime}
                     width={r.assetWidth}
                     height={r.assetHeight}
                     className="mt-1"

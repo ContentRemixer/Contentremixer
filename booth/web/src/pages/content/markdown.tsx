@@ -269,6 +269,29 @@ export function renderMarkdown(body: string, opts: RenderOpts): ReactNode {
       continue;
     }
 
+    // Video block (ISI-8366, WS-7). The insert path writes a delivered Video
+    // Creator asset as a raw `<video … src="…"></video>` HTML block (markdown has
+    // no video embed; parallels the ISI-8209 image token). Treated atomically,
+    // exactly like the inline image: ONE data-off at the tag's first char so a
+    // selection landing on it resolves to the token start and never splits it,
+    // preserving the W4 anchor contract. Published articles keep the raw tag
+    // (rewriteAttachmentVideos repoints the src), so GitHub/static sites play it.
+    const video = /^<video\b[^>]*>(?:\s*<\/video>)?\s*$/.exec(trimmed);
+    if (video) {
+      const src = /\bsrc\s*=\s*"([^"]+)"/.exec(text);
+      if (src) {
+        const label = /\baria-label\s*=\s*"([^"]*)"/.exec(text);
+        blocks.push(
+          <span key={nextKey()} data-off={start} className="my-3 block">
+            <AssetTile url={src[1]} alt={label?.[1] || src[1]} mime="video/mp4" />
+          </span>,
+        );
+        i++;
+        continue;
+      }
+      // A <video> with no src is malformed; fall through to render it as text.
+    }
+
     // Heading.
     const heading = /^(#{1,6})\s+(.*)$/.exec(text);
     if (heading) {

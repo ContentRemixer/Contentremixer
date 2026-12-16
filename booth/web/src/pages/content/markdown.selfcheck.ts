@@ -60,5 +60,31 @@ function assert(cond: boolean, label: string): void {
   assert(!!a && a.props.href === "/u", "bare link → <a href>");
 }
 
+// --- video block (ISI-8366 WS-7): raw <video> tag → one video AssetTile ------
+{
+  const body =
+    "intro\n\n<video controls src=\"/v1/attachments/clip\" aria-label=\"demo reel\"></video>\n\nafter";
+  const els = collect(renderMarkdown(body, { highlights: [] }));
+  const tiles = els.filter((e) => e.type === AssetTile);
+  assert(tiles.length === 1, "video block → exactly one AssetTile");
+  assert(tiles[0].props.url === "/v1/attachments/clip", "video AssetTile url from src");
+  assert(tiles[0].props.alt === "demo reel", "video AssetTile alt from aria-label");
+  assert(String(tiles[0].props.mime).startsWith("video/"), "video AssetTile carries a video mime");
+  // Atomic: a single data-off span at the tag's first char ("<").
+  const wrapper = els.find(
+    (e) =>
+      e.type === "span" &&
+      e.props["data-off"] !== undefined &&
+      (e.props.children as { type?: unknown } | undefined)?.type === AssetTile,
+  );
+  assert(!!wrapper, "video AssetTile wrapped in a data-off span");
+  assert(wrapper!.props["data-off"] === body.indexOf("<video"), "data-off points at the <video tag start");
+  // The raw tag text must NOT leak as a literal paragraph.
+  assert(
+    !els.some((e) => typeof e.props?.children === "string" && (e.props.children as string).includes("<video")),
+    "raw <video> tag not rendered as literal text",
+  );
+}
+
 // eslint-disable-next-line no-console
 console.log("OK markdown image-token self-check");

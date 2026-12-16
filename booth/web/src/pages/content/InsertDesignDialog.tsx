@@ -9,6 +9,7 @@ import {
   Input,
   AssetTile,
 } from "../../ui";
+import { isVideoMime } from "./types";
 import type { IllustrationRequest } from "./types";
 
 // Insert-into-draft dialog (ISI-8210, UX spec §2.2). Opened from an accepted (or
@@ -46,22 +47,35 @@ export function InsertDesignDialog({ request, busy, onOpenChange, onConfirm }: I
 
   const open = request !== null;
   const canInsert = alt.trim().length > 0 && !busy;
+  // A delivered Video Creator asset (video/*, ISI-8366 WS-7) embeds as a <video>
+  // block, not a markdown image; the dialog copy follows the asset kind.
+  const video = isVideoMime(request?.assetMime);
+  const noun = video ? "video" : "image";
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onOpenChange(false)}>
       <DialogContent
-        title="Insert image into draft"
-        description="Embeds the design as a markdown image in the draft body."
+        title={`Insert ${noun} into draft`}
+        description={
+          video
+            ? "Embeds the delivered video as a playable block in the draft body."
+            : "Embeds the design as a markdown image in the draft body."
+        }
       >
         <DialogBody className="flex flex-col gap-4">
           {request?.assetUrl ? (
-            <AssetTile url={request.assetUrl} alt={alt || request.brief} className="max-w-xs" />
+            <AssetTile
+              url={request.assetUrl}
+              alt={alt || request.brief}
+              mime={request.assetMime}
+              className="max-w-xs"
+            />
           ) : null}
 
           <Field
             label="Alt text"
             required
-            hint="Describes the image for readers and screen readers."
+            hint={`Describes the ${noun} for readers and screen readers.`}
             error={alt.trim().length === 0 ? "Alt text is required." : undefined}
           >
             {({ id, invalid }) => (
@@ -115,7 +129,7 @@ export function InsertDesignDialog({ request, busy, onOpenChange, onConfirm }: I
             Cancel
           </Button>
           <Button loading={busy} disabled={!canInsert} onClick={() => onConfirm(alt.trim(), placement)}>
-            Insert image
+            Insert {noun}
           </Button>
         </DialogFooter>
       </DialogContent>

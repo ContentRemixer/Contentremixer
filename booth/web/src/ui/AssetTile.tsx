@@ -11,14 +11,22 @@ import { ExpandIcon, ImageOffIcon, ExternalLinkIcon, RefreshIcon } from "../comp
 // every aspect legible inside a narrow rail without cropping; clicking the tile
 // opens a focus-trapped lightbox (Dialog = Radix → Esc, scroll-lock, focus
 // return to the triggering button, per spec §5.3).
+//
+// ISI-8366 (WS-7): a delivered Video Creator asset (assetMime video/*) renders
+// with native <video controls> instead of <img>. The video branch keeps the
+// letterbox shell but drops the click-to-expand button + lightbox — the browser
+// controls own the clicks, so a wrapping button would hijack play/seek.
 
 export interface AssetTileProps {
-  /** Fetchable image URL — same-origin /v1/attachments/{id}, http(s), or a
+  /** Fetchable asset URL — same-origin /v1/attachments/{id}, http(s), or a
    * small data: URL. Oversized data: URLs are refused (see note below). */
   url: string;
-  /** Accessible description — used for the <img> alt and the expand aria-label.
-   * Falls back to the request brief at the call site. */
+  /** Accessible description — used for the <img> alt / <video> aria-label and
+   * the expand aria-label. Falls back to the request brief at the call site. */
   alt: string;
+  /** Asset mime (ISI-8366). A `video/*` mime switches the tile to a native
+   * <video> player; anything else (or absent) renders an <img>. */
+  mime?: string;
   /** Intrinsic px, when known: reserves the aspect box (no CLS) + <img> sizing. */
   width?: number;
   height?: number;
@@ -32,11 +40,12 @@ export interface AssetTileProps {
 // of decoded image ≈ ~88KB of base64 text; cap on the raw string length.
 const DATA_URL_MAX = 88 * 1024;
 
-export function AssetTile({ url, alt, width, height, filename, className }: AssetTileProps) {
+export function AssetTile({ url, alt, mime, width, height, filename, className }: AssetTileProps) {
   const [status, setStatus] = useState<"loading" | "ok" | "error">("loading");
   const [open, setOpen] = useState(false);
   const [bust, setBust] = useState(0);
 
+  const isVideo = (mime ?? "").toLowerCase().startsWith("video/");
   const isData = url.startsWith("data:");
   const oversize = isData && url.length > DATA_URL_MAX;
   // Cache-bust on retry so the browser refetches a transiently-failed URL; data:
@@ -55,7 +64,7 @@ export function AssetTile({ url, alt, width, height, filename, className }: Asse
         <span className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-md border border-border bg-surface-2 p-4 text-center">
           <ImageOffIcon size={22} className="text-text-muted" aria-hidden />
           <span className="text-xs text-text-muted">
-            {oversize ? "Large inline image omitted" : "Image unavailable"}
+            {oversize ? "Large inline image omitted" : isVideo ? "Video unavailable" : "Image unavailable"}
           </span>
           <span className="flex items-center gap-2">
             {!oversize ? (
@@ -72,6 +81,38 @@ export function AssetTile({ url, alt, width, height, filename, className }: Asse
               <ExternalLinkIcon size={13} /> Open original
             </a>
           </span>
+        </span>
+      </span>
+    );
+  }
+
+  // --- Video player (ISI-8366) ---------------------------------------------
+  // Native <video controls> inside the same letterbox shell. No click-to-expand
+  // wrapper: the browser controls own the pointer, so a surrounding button would
+  // swallow play/seek. "Open original" still gives a full-size escape hatch.
+  if (isVideo) {
+    return (
+      <span className={cx("block", className)}>
+        <span className="relative block aspect-video w-full overflow-hidden rounded-md border border-border bg-surface-2">
+          <video
+            src={src}
+            controls
+            preload="metadata"
+            aria-label={alt}
+            onLoadedMetadata={() => setStatus("ok")}
+            onError={() => setStatus("error")}
+            className="h-full w-full bg-black object-contain"
+          />
+        </span>
+        <span className="mt-1 flex items-center justify-end">
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+          >
+            <ExternalLinkIcon size={13} /> Open original
+          </a>
         </span>
       </span>
     );

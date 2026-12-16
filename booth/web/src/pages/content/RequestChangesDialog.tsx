@@ -60,7 +60,12 @@ export function RequestChangesDialog({
       >
         <DialogBody className="flex flex-col gap-4">
           {request?.assetUrl ? (
-            <AssetTile url={request.assetUrl} alt={request.brief} className="max-w-xs" />
+            <AssetTile
+              url={request.assetUrl}
+              alt={request.brief}
+              mime={request.assetMime}
+              className="max-w-xs"
+            />
           ) : null}
           {request?.brief ? (
             <p className="line-clamp-2 border-l-2 border-accent/40 pl-2 text-xs italic text-text-muted">

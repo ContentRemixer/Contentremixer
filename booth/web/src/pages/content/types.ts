@@ -352,6 +352,14 @@ export interface RevisionNote {
 
 export type IllustrationRequest = AgentRequest;
 
+/** True when a delivered asset is a video (ISI-8366, WS-7). The Video Creator
+ * (ISI-8360) delivers `video/*` (video/mp4 today); the FE branches render +
+ * insert on this so a video previews with playback and embeds as a `<video>`
+ * block rather than a markdown image that would not play. */
+export function isVideoMime(mime?: string): boolean {
+  return (mime ?? "").toLowerCase().startsWith("video/");
+}
+
 /**
  * ActiveRunDoc is one live document in the active-runs aggregate (ISI-8310 WS0;
  * GET /v1/active-runs). A draft with ≥1 in-flight agent run, with the count split

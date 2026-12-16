@@ -3,7 +3,7 @@
 //   npx tsx src/pages/content/insertImage.selfcheck.ts
 // It fails loudly (throws) if the image-block insertion regresses.
 
-import { imageToken, insertImageIntoBody } from "./insertImage";
+import { imageToken, insertImageIntoBody, videoToken, insertVideoIntoBody } from "./insertImage";
 
 function eq(got: string, want: string, label: string) {
   if (got !== want) {
@@ -49,5 +49,19 @@ eq(
 
 // Empty draft: token is the whole body.
 eq(insertImageIntoBody("", "alt", URL, null), `![alt](${URL})\n`, "empty draft");
+
+// --- video token (ISI-8366, WS-7) ------------------------------------------
+// Raw <video> HTML block; alt/url sanitised so a stray " can't break the tag.
+eq(
+  videoToken('demo "reel"\nnow', URL),
+  `<video controls src="${URL}" aria-label="demo reel now"></video>`,
+  "video alt sanitised (strip \", collapse newline)",
+);
+// Inserted as its own block, same seam logic as images.
+eq(
+  insertVideoIntoBody("# Title\n\nFirst para.", "clip", URL, null),
+  `# Title\n\nFirst para.\n\n<video controls src="${URL}" aria-label="clip"></video>\n`,
+  "video: own block, trailing newline",
+);
 
 console.log("insertImage.selfcheck: OK");

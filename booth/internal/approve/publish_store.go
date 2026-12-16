@@ -142,7 +142,7 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 	// bytes into the repo (as extra tree entries in the same PR) and point the
 	// body at the repo-relative path. A referenced asset that cannot be resolved
 	// fails CLOSED rather than shipping a dangling link that 404s.
-	body, assets, err := rewriteAttachmentImages(c.BodyMD, path, func(aid string) (appcontent.Attachment, error) {
+	body, assets, err := rewriteAttachmentAssets(c.BodyMD, path, func(aid string) (appcontent.Attachment, error) {
 		return g.drafts.GetAttachment(ctx, sess, aid)
 	})
 	if err != nil {

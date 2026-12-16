@@ -57,10 +57,10 @@ import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
 import { InsertDesignDialog } from "./InsertDesignDialog";
 import type { InsertPlacement } from "./InsertDesignDialog";
 import { RequestChangesDialog } from "./RequestChangesDialog";
-import { insertImageIntoBody } from "./insertImage";
+import { insertImageIntoBody, insertVideoIntoBody } from "./insertImage";
 import { appendReply, applyRootUpdate, agentRequestsByComment } from "./commentThreads";
 import { isActiveRun, reworkInFlight } from "./inflight";
-import { contentStatuses, findingBlocks, originLabel, originUrl } from "./types";
+import { contentStatuses, findingBlocks, isVideoMime, originLabel, originUrl } from "./types";
 import type {
   Anchor,
   Assignee,
@@ -602,29 +602,34 @@ export function ContentDetailPage() {
   }
 
   // Insert-into-draft (ISI-8210, spec §2.3): embed an accepted/delivered design
-  // as a markdown image block in bodyMd. Placement "anchor" lands the image at
-  // the end of the line containing the request's anchor.end; "end" appends.
+  // as a block in bodyMd. An image delivers a markdown image token; a Video
+  // Creator asset (video/*, ISI-8366 WS-7) delivers a raw `<video>` block, since
+  // markdown has no video embed. Placement "anchor" lands the block at the end of
+  // the line containing the request's anchor.end; "end" appends.
   async function doInsert(alt: string, placement: InsertPlacement) {
     if (!content || !insertReq?.assetUrl) return;
     const req = insertReq;
     const assetUrl = insertReq.assetUrl;
+    const video = isVideoMime(req.assetMime);
+    const insert = video ? insertVideoIntoBody : insertImageIntoBody;
+    const noun = video ? "Video" : "Image";
     // Offset to anchor at: the request anchor's end for "anchor" placement (only
     // offered for a live anchor), else null = append at end of draft.
     const at =
       placement === "anchor" && req.anchor && req.anchor.stale !== true ? req.anchor.end : null;
 
-    // Mid-edit: fold the image into the editor's unsaved text so the author's
-    // edits and the image both persist on their next Save — never clobber them.
+    // Mid-edit: fold the asset into the editor's unsaved text so the author's
+    // edits and the asset both persist on their next Save — never clobber them.
     if (editing) {
-      setDraftBody((prev) => insertImageIntoBody(prev, alt, assetUrl, at));
+      setDraftBody((prev) => insert(prev, alt, assetUrl, at));
       setInsertReq(null);
-      toast({ tone: "success", title: "Image added — save the draft to keep it." });
+      toast({ tone: "success", title: `${noun} added — save the draft to keep it.` });
       return;
     }
 
     setInsertBusy(true);
     try {
-      const nextBody = insertImageIntoBody(content.bodyMd, alt, assetUrl, at);
+      const nextBody = insert(content.bodyMd, alt, assetUrl, at);
       // Same CAS path as saveBody (ISI-8181): echo updatedAt so a concurrent
       // writer gets 409, not a silent clobber. The write remaps comment/finding
       // anchors past the insertion point in the same tx (ISI-8180 S2).
@@ -640,14 +645,14 @@ export function ContentDetailPage() {
       setComments(cs);
       setRevisions(rv);
       setInsertReq(null);
-      toast({ tone: "success", title: "Image inserted into draft." });
+      toast({ tone: "success", title: `${noun} inserted into draft.` });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         // Row moved under us — close the insert dialog and reuse the reload prompt.
         setInsertReq(null);
         setConflict(true);
       } else {
-        toast({ tone: "warning", title: "Could not insert image", description: errMsg(err) });
+        toast({ tone: "warning", title: `Could not insert ${noun.toLowerCase()}`, description: errMsg(err) });
       }
     } finally {
       setInsertBusy(false);

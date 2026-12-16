@@ -17,17 +17,26 @@ import (
 // so it never matches and passes through unchanged.
 var attachmentImage = regexp.MustCompile(`!\[([^\]]*)\]\(/v1/attachments/([^)\s"]+)([^)]*)\)`)
 
-// rewriteAttachmentImages rewrites every booth-internal attachment image token
-// in bodyMd to a repo-relative path and returns the rewritten body plus the
-// deduplicated set of assets to commit alongside the article (ISI-8220). The
-// FE insert path (ISI-8210) writes the booth-internal URL `/v1/attachments/{id}`
-// into the draft body — correct for in-app review/edit, but unreachable from a
+// attachmentVideo matches a booth-internal attachment reference inside a raw
+// `<video>` HTML block (ISI-8366, WS-7): the FE video insert path writes
+// `<video controls src="/v1/attachments/<id>" …></video>` because markdown has
+// no video embed. Group 1 is the opening tag up to and including `src="`, group
+// 2 the attachment id, group 3 the remainder of the opening tag. Only the src
+// value is rewritten; every other attribute (controls, aria-label) is preserved.
+var attachmentVideo = regexp.MustCompile(`(<video\b[^>]*\ssrc=")/v1/attachments/([^"\s]+)("[^>]*>)`)
+
+// rewriteAttachmentAssets rewrites every booth-internal attachment reference in
+// bodyMd — markdown image tokens and raw `<video>` tags — to a repo-relative
+// path and returns the rewritten body plus the deduplicated set of assets to
+// commit alongside the article (ISI-8220, ISI-8366). The FE insert path
+// (ISI-8210/ISI-8366) writes the booth-internal URL `/v1/attachments/{id}` into
+// the draft body — correct for in-app review/edit, but unreachable from a
 // published article on GitHub. At ship time C3 copies the bytes into the repo
 // and points the body at them instead.
 //
 // articlePath is the repo path the article file is written to. Assets are
 // co-located under an `assets/` directory beside the article, and each token is
-// rewritten to a path relative to the article's own directory, so the image
+// rewritten to a path relative to the article's own directory, so the asset
 // resolves both in GitHub-rendered markdown (relative links resolve against the
 // file's directory) and in typical static-site output — with no knowledge of
 // the repo root and no booth-auth dependency.
@@ -38,7 +47,7 @@ var attachmentImage = regexp.MustCompile(`!\[([^\]]*)\]\(/v1/attachments/([^)\s"
 // published article. The copy is idempotent: the asset path is derived
 // deterministically from the attachment id + mime, so re-publishing writes the
 // same path with the same bytes.
-func rewriteAttachmentImages(bodyMd, articlePath string, resolve func(id string) (appcontent.Attachment, error)) (string, []PublishAsset, error) {
+func rewriteAttachmentAssets(bodyMd, articlePath string, resolve func(id string) (appcontent.Attachment, error)) (string, []PublishAsset, error) {
 	dir := path.Dir(strings.TrimLeft(articlePath, "/"))
 	if dir == "." {
 		dir = ""
@@ -48,30 +57,51 @@ func rewriteAttachmentImages(bodyMd, articlePath string, resolve func(id string)
 	var assets []PublishAsset
 	var firstErr error
 
+	// copy resolves+records an attachment once (idempotent across dup refs) and
+	// returns its repo-relative URL. A resolve failure latches firstErr and
+	// returns "" so the ReplaceAllStringFunc callback leaves the token untouched.
+	copy := func(id string) string {
+		if rel, ok := seen[id]; ok {
+			return rel
+		}
+		att, err := resolve(id)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("design asset %q: %w", id, err)
+			}
+			return ""
+		}
+		name := assetFileName(id, att.Mime)
+		repoPath := "assets/" + name
+		if dir != "" {
+			repoPath = dir + "/assets/" + name
+		}
+		rel := "assets/" + name
+		seen[id] = rel
+		assets = append(assets, PublishAsset{Path: repoPath, Data: att.Bytes})
+		return rel
+	}
+
 	out := attachmentImage.ReplaceAllStringFunc(bodyMd, func(tok string) string {
 		m := attachmentImage.FindStringSubmatch(tok)
 		alt, id, tail := m[1], m[2], m[3]
-
-		rel, ok := seen[id]
-		if !ok {
-			att, err := resolve(id)
-			if err != nil {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("design asset %q: %w", id, err)
-				}
-				return tok // leave unchanged; the caller fails on firstErr
-			}
-			name := assetFileName(id, att.Mime)
-			repoPath := "assets/" + name
-			if dir != "" {
-				repoPath = dir + "/assets/" + name
-			}
-			rel = "assets/" + name
-			seen[id] = rel
-			assets = append(assets, PublishAsset{Path: repoPath, Data: att.Bytes})
+		rel := copy(id)
+		if rel == "" {
+			return tok // resolve failed; the caller fails on firstErr
 		}
 		return "![" + alt + "](" + rel + tail + ")"
 	})
+
+	out = attachmentVideo.ReplaceAllStringFunc(out, func(tok string) string {
+		m := attachmentVideo.FindStringSubmatch(tok)
+		pre, id, post := m[1], m[2], m[3]
+		rel := copy(id)
+		if rel == "" {
+			return tok // resolve failed; the caller fails on firstErr
+		}
+		return pre + rel + post
+	})
+
 	if firstErr != nil {
 		return "", nil, firstErr
 	}
@@ -125,6 +155,12 @@ func extForMime(mime string) string {
 		return ".webp"
 	case "image/svg+xml":
 		return ".svg"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
 	default:
 		return ".bin"
 	}

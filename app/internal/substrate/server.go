@@ -11,6 +11,11 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Server implements the substrate control-plane HTTP contract (§3) over a
@@ -25,6 +30,11 @@ type Server struct {
 	// requires (ISI-8151). Empty → the endpoint is disabled (fail-closed, all
 	// POSTs rejected 403) until the shared token is wired via the deploy Secret.
 	resultToken string
+	// metrics + tracer instrument the HTTP surface (ISI-8323 A3). Both bind to
+	// the global OTel providers, so they are a no-op until otelinit.Setup wires
+	// an exporter — unit tests (NewServer with the global no-op) are unaffected.
+	metrics *Metrics
+	tracer  trace.Tracer
 }
 
 // NewServer wires a Server. log may be nil (a discard logger is used).
@@ -32,7 +42,15 @@ func NewServer(store Store, runtime Runtime, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(discard{}, nil))
 	}
-	return &Server{store: store, runtime: runtime, log: log, now: time.Now, newID: newActorID}
+	return &Server{
+		store:   store,
+		runtime: runtime,
+		log:     log,
+		now:     time.Now,
+		newID:   newActorID,
+		metrics: DefaultMetrics(),
+		tracer:  otel.Tracer(scopeName),
+	}
 }
 
 // SetResultToken configures the shared bearer the actor→control-plane /result
@@ -54,6 +72,12 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
+	// Span wrapping the spawn decision (ISI-8323 A3). The context it carries is
+	// what runtime.Spawn injects into the actor Job (W3C traceparent env), so an
+	// actor run is one trace dispatch → spawn → result (A4 consumes the far end).
+	ctx, span := s.tracer.Start(r.Context(), "substrate.spawn")
+	defer span.End()
+
 	var req SpawnRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
@@ -79,24 +103,36 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
+	// Unbounded ids go on the span, never on a metric label (cardinality rule).
+	span.SetAttributes(
+		attribute.String("contentremixer.substrate.actor_id", a.ID),
+		attribute.String(attrKind, a.ActorTemplate),
+	)
 	// Persist BEFORE spawning so a crash mid-spawn leaves a reap-able record.
-	if err := s.store.Create(r.Context(), a); err != nil {
+	if err := s.store.Create(ctx, a); err != nil {
 		s.log.Error("spawn: store create", slog.String("actor", a.ID), slog.Any("err", err))
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "store create")
 		writeErr(w, http.StatusInternalServerError, "could not persist actor")
 		return
 	}
-	jobName, err := s.runtime.Spawn(r.Context(), a)
+	jobName, err := s.runtime.Spawn(ctx, a)
 	if err != nil {
 		a.State, a.Phase, a.Error = StateFailed, PhaseDone, err.Error()
 		a.UpdatedAt = s.now()
-		_ = s.store.Update(r.Context(), a)
+		_ = s.store.Update(ctx, a)
 		s.log.Error("spawn: runtime", slog.String("actor", a.ID), slog.Any("err", err))
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "runtime spawn")
+		s.metrics.RecordSpawned(ctx, a.ActorTemplate, false)
 		writeErr(w, http.StatusBadGateway, "actor runtime could not spawn")
 		return
 	}
 	a.JobName = jobName
 	a.UpdatedAt = s.now()
-	_ = s.store.Update(r.Context(), a)
+	_ = s.store.Update(ctx, a)
+	s.metrics.RecordSpawned(ctx, a.ActorTemplate, true)
+	s.metrics.SetActorPhase(ctx, a.ID, a.Phase)
 	writeJSON(w, http.StatusCreated, SpawnResponse{ActorID: a.ID, State: a.State})
 }
 
@@ -109,6 +145,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if a.State == StateRunning {
 		st, ph, res, errStr, err := s.runtime.Observe(r.Context(), a)
 		if err == nil {
+			wasRunning := a.State
 			a.State, a.Phase = st, ph
 			if res != nil {
 				a.Result = res
@@ -118,6 +155,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			a.UpdatedAt = s.now()
 			_ = s.store.Update(r.Context(), a)
+			// Move the live-occupancy gauge to the observed phase; a terminal
+			// phase clears it. On the running → terminal edge (observed once,
+			// since the next status skips Observe) record the run duration.
+			s.metrics.SetActorPhase(r.Context(), a.ID, a.Phase)
+			if wasRunning == StateRunning && (st == StateSucceeded || st == StateFailed) {
+				outcome := "success"
+				if st == StateFailed {
+					outcome = "failure"
+				}
+				s.metrics.RecordDuration(r.Context(), a.ActorTemplate, outcome, s.now().Sub(a.CreatedAt).Seconds())
+			}
 		} else {
 			s.log.Warn("status: observe", slog.String("actor", a.ID), slog.Any("err", err))
 		}
@@ -138,13 +186,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // trusted to report for any actor id — per-actor-scoped tokens are a v2
 // hardening. An unconfigured token disables the endpoint entirely (fail-closed).
 func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
+	ctx, span := s.tracer.Start(r.Context(), "substrate.result")
+	defer span.End()
+
 	if !s.authzResult(w, r) {
+		span.SetStatus(codes.Error, "auth rejected")
+		s.metrics.RecordResult(ctx, ResultOutcomeAuthRejected)
 		return
 	}
 	a, ok := s.load(w, r)
 	if !ok {
 		return
 	}
+	span.SetAttributes(attribute.String("contentremixer.substrate.actor_id", a.ID))
 	var rep ResultReport
 	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
@@ -159,11 +213,15 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 	// last-writer-wins makes a duplicate report (actor retry) idempotent.
 	a.Result = &Result{PRURL: rep.PRURL, AssetURL: rep.AssetURL}
 	a.UpdatedAt = s.now()
-	if err := s.store.Update(r.Context(), a); err != nil {
+	if err := s.store.Update(ctx, a); err != nil {
 		s.log.Error("result: store update", slog.String("actor", a.ID), slog.Any("err", err))
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "store update")
+		s.metrics.RecordResult(ctx, ResultOutcomeFailure)
 		writeErr(w, http.StatusInternalServerError, "could not persist result")
 		return
 	}
+	s.metrics.RecordResult(ctx, ResultOutcomeSuccess)
 	writeJSON(w, http.StatusOK, StatusResponse{
 		ActorID: a.ID, State: a.State, Phase: a.Phase, Result: a.Result, Error: a.Error,
 	})
@@ -203,6 +261,8 @@ func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not persist suspended state")
 		return
 	}
+	// Suspend tears the Job down (ADR-4): the actor no longer occupies execution.
+	s.metrics.ClearActorPhase(r.Context(), a.ID)
 	writeJSON(w, http.StatusOK, SuspendResponse{ActorID: a.ID, State: a.State, SnapshotID: a.SnapshotID})
 }
 
@@ -236,6 +296,8 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not persist resumed state")
 		return
 	}
+	// The actor re-enters the live set (its Job is recreated).
+	s.metrics.SetActorPhase(r.Context(), a.ID, a.Phase)
 	writeJSON(w, http.StatusOK, ResumeResponse{ActorID: a.ID, State: a.State})
 }
 
@@ -260,6 +322,7 @@ func (s *Server) handleTerminate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not delete actor record")
 		return
 	}
+	s.metrics.ClearActorPhase(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -105,6 +107,19 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 			Name:  "SUBSTRATE_RESULT_ENDPOINT",
 			Value: strings.TrimRight(r.ResultEndpoint, "/") + "/v1/actors/" + a.ID + "/result",
 		})
+	}
+	// Propagate the active trace context into the actor Job as W3C env (ISI-8323
+	// A3): the actor (A4) extracts TRACEPARENT/TRACESTATE so its run span is a
+	// child of the control-plane substrate.spawn span — one trace dispatch →
+	// spawn → result. A no-op when no exporter is wired: the default propagator
+	// is empty, so the carrier stays empty and no env is added (clean e2e).
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	if tp := carrier.Get("traceparent"); tp != "" {
+		env = append(env, corev1.EnvVar{Name: "TRACEPARENT", Value: tp})
+	}
+	if ts := carrier.Get("tracestate"); ts != "" {
+		env = append(env, corev1.EnvVar{Name: "TRACESTATE", Value: ts})
 	}
 	if r.ResultTokenSecretRef != nil {
 		env = append(env, corev1.EnvVar{Name: "SUBSTRATE_RESULT_TOKEN", ValueFrom: &corev1.EnvVarSource{

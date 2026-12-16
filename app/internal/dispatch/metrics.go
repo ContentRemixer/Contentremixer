@@ -85,11 +85,11 @@ const (
 )
 
 // TargetForKind resolves the fulfiller a kind routes to — the same routing the
-// consumer's fulfillerFor applies (design → media actor, everything else →
-// content fulfiller). It is the single source of truth for the `target` label so
-// the metric and the actual dispatch never drift.
+// consumer's fulfillerFor applies (the media kinds design+video → media actor,
+// everything else → content fulfiller). It is the single source of truth for the
+// `target` label so the metric and the actual dispatch never drift.
 func TargetForKind(kind appcontent.AgentRequestKind) Target {
-	if kind == appcontent.KindDesign {
+	if kind == appcontent.KindDesign || kind == appcontent.KindVideo {
 		return TargetMediaActor
 	}
 	return TargetContentFulfiller

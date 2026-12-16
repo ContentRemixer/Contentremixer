@@ -170,11 +170,12 @@ func (c *Consumer) maxRetries() int {
 }
 
 // fulfillerFor resolves the fulfiller for a request kind, or nil when the row
-// must be PARKED. design-kind runs on the MediaFulfiller (S4 / ISI-8131) iff it
-// is wired — nil there means park (fail-closed). content/review/generic always
-// run the prose Fulfiller.
+// must be PARKED. The media kinds (design illustrations and — since ISI-8360 /
+// WS-2 — video) run on the MediaFulfiller (S4 / ISI-8131) iff it is wired — nil
+// there means park (fail-closed). content/review/generic always run the prose
+// Fulfiller.
 func (c *Consumer) fulfillerFor(kind appcontent.AgentRequestKind) dispatch.Fulfiller {
-	if kind == appcontent.KindDesign {
+	if kind == appcontent.KindDesign || kind == appcontent.KindVideo {
 		return c.MediaFulfiller // nil => park until the media path is wired
 	}
 	return c.Fulfiller
@@ -238,7 +239,7 @@ func (c *Consumer) pollOnce(ctx context.Context) {
 	mediaWired := c.mediaWired()
 	for _, r := range reqs {
 		depthByKind[r.Kind]++
-		if r.Kind == appcontent.KindDesign && !mediaWired {
+		if (r.Kind == appcontent.KindDesign || r.Kind == appcontent.KindVideo) && !mediaWired {
 			parked++
 		}
 	}

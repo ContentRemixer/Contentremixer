@@ -12,10 +12,12 @@ import (
 )
 
 // ErrNotDesignKind is returned (wrapped with the offending kind) when a
-// non-design order is routed to the media fulfiller. It is the symmetric peer
-// of ErrNotContentKind: a content/review/generic order is prose, not an
-// illustration, so the consumer routes it to the ContentFulfiller instead of
-// requeuing. Callers can test for it with errors.Is.
+// non-media order is routed to the media fulfiller. It is the symmetric peer
+// of ErrNotContentKind: a content/review/generic order is prose, not a media
+// asset, so the consumer routes it to the ContentFulfiller instead of
+// requeuing. Callers can test for it with errors.Is. (The media kinds are
+// KindDesign and — since ISI-8360 / WS-2 — KindVideo; the name is kept for
+// back-compat with the dispatch metrics classifier.)
 var ErrNotDesignKind = errors.New("dispatch: not a design kind")
 
 // ErrNoAsset is returned when the substrate media actor reaches `succeeded` but
@@ -24,10 +26,29 @@ var ErrNotDesignKind = errors.New("dispatch: not a design kind")
 // consumer requeues the request (transient) exactly as it would an actor error.
 var ErrNoAsset = errors.New("dispatch: media actor succeeded but returned no asset URL")
 
-// defaultMediaSkill is the Graphic Designer SkillKind the media actor runs when
-// an order carries no explicit skill (design §"What the assignees actually are":
-// Graphic Designer → SkillKind graphic → ActorTemplate media).
+// defaultMediaSkill is the Graphic Designer SkillKind the media actor runs for a
+// design (illustration) order carrying no explicit skill (design §"What the
+// assignees actually are": Graphic Designer → SkillKind graphic → ActorTemplate
+// media).
 const defaultMediaSkill = "graphic"
+
+// defaultVideoSkill is the Video Creator media skill the actor runs for a
+// KindVideo order (ISI-8354 §5 WS-2). It maps to the baked `video-designer` tool
+// tree (tools/video-designer) and the `video-designer)` branch of the media-actor
+// entrypoint (tools/media-actor/entrypoint.sh), which runs the WS-3 generator.
+const defaultVideoSkill = "video-designer"
+
+// skillForKind resolves the media skill an order's kind runs on when the
+// fulfiller carries no explicit Skill override: KindVideo → the video skill,
+// every other media kind (KindDesign) → the graphic skill. It is the per-kind
+// peer of the consumer's fulfillerFor routing — the single place the media
+// kind→skill mapping lives, so routing and the spawned skill never drift.
+func skillForKind(kind appcontent.AgentRequestKind) string {
+	if kind == appcontent.KindVideo {
+		return defaultVideoSkill
+	}
+	return defaultMediaSkill
+}
 
 // MediaFulfiller fulfills design-kind (illustration) orders by running the
 // substrate media actor (ISI-7395/7396) on our OWN substrate control plane and
@@ -53,8 +74,10 @@ type MediaFulfiller struct {
 	// Image is the pinned media-actor workload image the actor runs
 	// (ghcr.io/contentremixer/media-actor@sha256:…). Required.
 	Image string
-	// Skill is the media skill pack the actor runs; empty => defaultMediaSkill
-	// ("graphic", the Graphic Designer SkillKind). Optional.
+	// Skill is an explicit media skill-pack override the actor runs. When empty
+	// (the production default — main.go leaves it unset) the skill is derived from
+	// the order kind: KindDesign → "graphic", KindVideo → "video-designer"
+	// (skillForKind). Set it only to pin a single-skill standalone/test fulfiller.
 	Skill string
 	// WorkerSelector optionally pins actors to media-class workers, passed
 	// through verbatim on spawn.
@@ -74,15 +97,16 @@ type MediaFulfiller struct {
 	PollInterval time.Duration
 }
 
-// Fulfill runs the media actor for a design order and returns its asset URL as a
-// Deliverable (AC1). It rejects a non-design kind with ErrNotDesignKind so the
-// consumer routes rather than requeues; it returns any spawn/actor error
+// Fulfill runs the media actor for a media order (KindDesign or KindVideo) and
+// returns its asset URL as a Deliverable (AC1). It rejects a non-media kind with
+// ErrNotDesignKind so the consumer routes rather than requeues; it returns any
+// spawn/actor error
 // verbatim (AC4) and fails closed with ErrNoAsset when the actor succeeds but
 // reports no asset — both are transient to the consumer (requeue then capped →
 // failed). It opens no PR and touches neither the DB nor the thread: posting the
 // asset is the consumer's tenancy-checked job (AC2).
 func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (Deliverable, error) {
-	if order.Kind != appcontent.KindDesign {
+	if order.Kind != appcontent.KindDesign && order.Kind != appcontent.KindVideo {
 		return Deliverable{}, fmt.Errorf("%w: %q", ErrNotDesignKind, order.Kind)
 	}
 	if f.Client == nil || strings.TrimSpace(f.Client.BaseURL) == "" {
@@ -92,9 +116,13 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 		return Deliverable{}, fmt.Errorf("media fulfiller: no media-actor image configured (request %s)", order.RequestID)
 	}
 
+	// An explicit Skill override wins (standalone/test wiring); otherwise the
+	// skill is derived from the order kind so one MediaFulfiller instance serves
+	// both design (graphic) and video (video-designer) rows — the consumer routes
+	// both media kinds here (fulfillerFor).
 	skill := strings.TrimSpace(f.Skill)
 	if skill == "" {
-		skill = defaultMediaSkill
+		skill = skillForKind(order.Kind)
 	}
 
 	// A review request is NOT git-shaped: no repo, no issue, no PR target. The

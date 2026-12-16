@@ -218,6 +218,7 @@ var knownKinds = []appcontent.AgentRequestKind{
 	appcontent.KindDesign,
 	appcontent.KindContent,
 	appcontent.KindReview,
+	appcontent.KindVideo,
 	appcontent.KindGeneric,
 }
 

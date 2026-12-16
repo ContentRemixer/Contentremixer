@@ -1,6 +1,7 @@
-# Agent-request dispatch metrics/spans/events (contentremixer.dispatch.*).
+# Agent-request dispatch metrics/span/event (contentremixer.dispatch.*).
 # Phase-1 instrumentation, plan §4.1 (the ISI-8318 silent-no-op fix). Promoted by
-# A6 (ISI-8340) so the dispatch signal names are a contract, not string literals.
+# A6 (ISI-8340) to mirror app/internal/dispatch/metrics.go exactly — the registry
+# is the contract the instrumentation references via the generated constants.
 groups:
   # --- attributes -------------------------------------------------------------
   - id: registry.contentremixer.dispatch
@@ -8,20 +9,43 @@ groups:
     stability: development
     brief: "Attributes for agent-request dispatch telemetry."
     attributes:
+      - id: contentremixer.dispatch.kind
+        type:
+          members:
+            - id: design
+              value: "design"
+              stability: development
+              brief: "Illustration/graphics request (routed to the media actor)."
+            - id: content
+              value: "content"
+              stability: development
+              brief: "Writing/content request (routed to the content fulfiller)."
+            - id: review
+              value: "review"
+              stability: development
+              brief: "Review request (routed to the content fulfiller)."
+            - id: generic
+              value: "generic"
+              stability: development
+              brief: "Untyped request routed purely by assigned agent."
+        stability: development
+        brief: "Kind of agent request being dispatched."
+        note: "Cardinality class: bounded. Mirrors app/content.AgentRequestKind."
+
       - id: contentremixer.dispatch.target
         type:
           members:
             - id: content_fulfiller
               value: "content_fulfiller"
               stability: development
-              brief: "Request resolved to the ContentFulfiller (prose/review path)."
+              brief: "Request resolved to the ContentFulfiller (prose/review/generic)."
             - id: media_actor
               value: "media_actor"
               stability: development
-              brief: "Request resolved to the MediaFulfiller / media-actor (design path)."
+              brief: "Request resolved to the substrate media actor (design, ISI-8131)."
         stability: development
         brief: "Resolved fulfiller a dispatch decision routed the request to."
-        note: "Cardinality class: bounded (set of wired fulfillers)."
+        note: "Cardinality class: bounded. Mirrors dispatch.Target / TargetForKind."
 
       - id: contentremixer.dispatch.outcome
         type:
@@ -29,44 +53,59 @@ groups:
             - id: dispatched
               value: "dispatched"
               stability: development
-              brief: "Request accepted and handed to the resolved fulfiller."
+              brief: "Resolved target fulfilled the order (deliverable produced). Happy path."
             - id: rejected_unsatisfiable
               value: "rejected_unsatisfiable"
               stability: development
-              brief: "Resolved target cannot satisfy the request (the ISI-8318 class)."
+              brief: "Resolved target cannot satisfy the kind (ErrNotContentKind/ErrNotDesignKind) — the ISI-8318 class."
             - id: rejected_guard
               value: "rejected_guard"
               stability: development
-              brief: "A dispatch guard refused the request (e.g. media persona a fulfiller can't serve)."
+              brief: "A guard refused the dispatch before the target ran (e.g. media-persona guard, ISI-8287)."
             - id: error
               value: "error"
               stability: development
-              brief: "Dispatch failed with an unexpected error."
+              brief: "Target errored for any other reason (transient); the consumer requeues."
             - id: no_handler
               value: "no_handler"
               stability: development
-              brief: "No fulfiller was resolved for the request (silently vanished pre-A1)."
+              brief: "No target resolved for the kind — the order was parked, never dispatched. The other half of the ISI-8318 class."
         stability: development
-        brief: "Terminal outcome of a dispatch decision."
+        brief: "Terminal outcome of a dispatch decision (dispatch.Outcome / Classify)."
         note: "Cardinality class: bounded."
+
+      # Span-only (unbounded) attributes — NEVER metric labels (spec §3).
+      - id: contentremixer.dispatch.request_id
+        type: string
+        stability: development
+        brief: "Identifier of the agent request on the dispatch span."
+        note: "Cardinality class: unbounded. Span attribute ONLY."
+        examples: ["comreq-9f3a2e10"]
+
+      - id: contentremixer.dispatch.thread_id
+        type: string
+        stability: development
+        brief: "Identifier of the comment/review thread on the dispatch span."
+        note: "Cardinality class: unbounded. Span attribute ONLY."
+        examples: ["thr-1a2b3c"]
 
       - id: contentremixer.dispatch.reason
         type: string
         stability: development
-        brief: "Human-readable reason a request was unsatisfiable (log/span only)."
-        note: "Cardinality class: bounded (operator-controlled reason strings); span/log only."
-        examples: ["media persona not servable by ContentFulfiller", "no fulfiller for kind=design"]
+        brief: "Reason a request was unsatisfiable (dispatch span + dispatch.unsatisfiable log event)."
+        note: "Cardinality class: unbounded (error string). Span/log ONLY."
+        examples: ["media persona not servable by ContentFulfiller"]
 
   # --- metrics ----------------------------------------------------------------
   - id: metric.contentremixer.dispatch.requests
     type: metric
     metric_name: contentremixer.dispatch.requests_total
     stability: development
-    brief: "Count of agent-request dispatch decisions by kind, resolved target and outcome."
+    brief: "Count of dispatch decisions by kind, resolved target, and outcome."
     instrument: counter
     unit: "1"
     attributes:
-      - ref: contentremixer.request.kind
+      - ref: contentremixer.dispatch.kind
       - ref: contentremixer.dispatch.target
       - ref: contentremixer.dispatch.outcome
 
@@ -74,34 +113,33 @@ groups:
     type: metric
     metric_name: contentremixer.dispatch.duration
     stability: development
-    brief: "Dispatch decision latency by kind and outcome."
+    brief: "Resolve→fulfill dispatch-decision latency, by kind and outcome."
     instrument: histogram
     unit: "s"
     attributes:
-      - ref: contentremixer.request.kind
+      - ref: contentremixer.dispatch.kind
       - ref: contentremixer.dispatch.outcome
 
-  # --- spans / events ---------------------------------------------------------
+  # --- span / event -----------------------------------------------------------
   # Span/event group ids are `span.<name>` / `event.<name>`; codegen strips the
   # prefix to emit the on-the-wire span name / log event name as a constant.
-  - id: span.dispatch.decision
+  - id: span.dispatch.fulfill
     type: span
     span_kind: internal
     stability: development
-    brief: "Wraps the resolve→fulfill dispatch decision for one agent request."
+    brief: "Wraps the resolve→fulfill dispatch decision for one agent request (dispatch.InstrumentedFulfiller)."
     attributes:
-      - ref: contentremixer.request.id
-      - ref: contentremixer.thread.id
+      - ref: contentremixer.dispatch.kind
       - ref: contentremixer.dispatch.target
       - ref: contentremixer.dispatch.outcome
+      - ref: contentremixer.dispatch.request_id
+      - ref: contentremixer.dispatch.thread_id
+      - ref: contentremixer.dispatch.reason
 
   - id: event.dispatch.unsatisfiable
     type: event
     name: dispatch.unsatisfiable
     stability: development
-    brief: "WARN log event: a request's resolved target cannot satisfy it (ISI-8318 carrier)."
-    attributes:
-      - ref: contentremixer.request.id
-      - ref: contentremixer.thread.id
-      - ref: contentremixer.dispatch.target
-      - ref: contentremixer.dispatch.reason
+    brief: >
+      WARN log event emitted when a request's resolved target cannot satisfy it (the ISI-8318
+      carrier; the collector keys on this name). Structured fields: requestID, target, kind, reason.

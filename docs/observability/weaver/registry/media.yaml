@@ -1,22 +1,22 @@
-# Media actor run metric (contentremixer.media.*).
-# Phase-1 instrumentation, plan §4.4 — control-plane-side run counter recorded at
-# result ingestion so a crash-looping actor that never POSTs shows as a
-# spawned-but-no-result gap against substrate.actors.spawned_total.
+# Media actor run signal (contentremixer.media.*).
+# Phase-1 instrumentation, plan §4.4. The media.run_total counter is recorded
+# control-plane-side at result ingestion (app/internal/substrate/metrics.go,
+# RecordMediaRun); the media.actor.run span is emitted actor-side by the Node
+# graphic-designer tool (tools/graphic-designer/lib/otel.mjs). Promoted by A6
+# (ISI-8340) to mirror the shipped names.
 groups:
   # --- attributes -------------------------------------------------------------
   - id: registry.contentremixer.media
     type: attribute_group
     stability: development
-    brief: "Attributes for media actor run telemetry."
+    brief: "Attributes for the media actor run counter."
     attributes:
       - id: contentremixer.media.model
         type: string
         stability: development
-        brief: "Image/media model alias the actor ran with."
-        note: >
-          Cardinality class: bounded (configured MEDIA_IMAGE_MODEL aliases).
-          Metric label; per-series budget capped.
-        examples: ["graphic-svg", "cogview-4"]
+        brief: "Image/media model alias the actor ran with (empty → \"none\")."
+        note: "Cardinality class: bounded (configured MEDIA_IMAGE_MODEL aliases)."
+        examples: ["graphic-svg", "none"]
 
       - id: contentremixer.media.outcome
         type:
@@ -24,28 +24,19 @@ groups:
             - id: success
               value: "success"
               stability: development
-              brief: "Actor produced a deliverable asset."
-            - id: failure
-              value: "failure"
-              stability: development
-              brief: "Actor run failed to produce an asset."
+              brief: "Actor reported a terminal deliverable (assetUrl/prUrl); the only outcome ingested today."
         stability: development
-        brief: "Outcome of a media actor run."
-        note: "Cardinality class: bounded."
+        brief: "Outcome of an ingested media actor run (media.run_total)."
+        note: >
+          Cardinality class: bounded. Mirrors substrate.RunOutcome — only `success` is
+          ingested (a failed run never POSTs; it is the absence gap vs spawned_total).
 
-      - id: contentremixer.media.asset.bytes
-        type: int
-        stability: development
-        brief: "Size in bytes of the asset a media actor produced (span/exemplar only)."
-        note: "Cardinality class: unbounded (numeric). Span/exemplar attribute only."
-        examples: [13891, 262144]
-
-  # --- metrics ----------------------------------------------------------------
+  # --- metric -----------------------------------------------------------------
   - id: metric.contentremixer.media.run
     type: metric
     metric_name: contentremixer.media.run_total
     stability: development
-    brief: "Count of media actor runs by model and outcome, recorded control-plane-side."
+    brief: "Count of ingested media-actor results, by image model and outcome (control-plane-side)."
     instrument: counter
     unit: "1"
     attributes:
@@ -53,13 +44,17 @@ groups:
       - ref: contentremixer.media.outcome
 
   # --- span -------------------------------------------------------------------
+  # Emitted actor-side by the Node graphic-designer tool, which owns its own
+  # SPAN_NAME constant. On the wire the Node span uses the bare (non-namespaced)
+  # keys `media.model`, `outcome`, `asset.bytes`; the registry references the
+  # namespaced model/outcome attributes below (weaver requires a span group to
+  # carry attributes) and documents the bare keys here. The Node tool cannot
+  # consume the Go metricconv constants, so only the span NAME is a shared contract.
   - id: span.media.actor.run
     type: span
     span_kind: internal
     stability: development
-    brief: "The single actor-side span for one media run (accepts propagated trace context)."
+    brief: "The single actor-side span for one media run (Node tool; wire attrs: media.model, outcome, asset.bytes)."
     attributes:
       - ref: contentremixer.media.model
       - ref: contentremixer.media.outcome
-      - ref: contentremixer.media.asset.bytes
-      - ref: contentremixer.request.id

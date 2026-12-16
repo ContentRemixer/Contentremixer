@@ -36,6 +36,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/internal/telemetry/metricconv"
 )
 
 // scopeName is the OTel instrumentation scope for every fulfillment instrument,
@@ -77,16 +78,18 @@ const (
 	// the full `from`/`to` label domain spans the lifecycle so transitions driven
 	// elsewhere (e.g. delivered→cancelled) share the same metric when recorded.
 	// instrument: counter, unit: 1
-	MetricRunTransitions = "contentremixer.run.transitions_total"
+	MetricRunTransitions = metricconv.MetricRunTransitionsTotal
 )
 
 // Attribute keys. Bounded by construction (see the cardinality note above).
 const (
-	attrKind    = "contentremixer.fulfillment.kind"
+	// attrKind + the run.* keys are the A6 (ISI-8340) registry contract; attrOutcome
+	// is an ISI-8137 fulfillment.* label (not in A6 scope), kept inline.
+	attrKind    = metricconv.AttrFulfillmentKind
 	attrOutcome = "contentremixer.fulfillment.outcome"
-	attrAgent   = "contentremixer.run.agent"
-	attrFrom    = "contentremixer.run.from"
-	attrTo      = "contentremixer.run.to"
+	attrAgent   = metricconv.AttrRunAgent
+	attrFrom    = metricconv.AttrRunFrom
+	attrTo      = metricconv.AttrRunTo
 )
 
 // agentOther is the bounded-roster fallback for an AssignedAgent value outside

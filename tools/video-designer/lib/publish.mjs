@@ -25,6 +25,16 @@
 // control-plane blob store / capability URL (ISI-8150 AD-2, still unbuilt) or
 // ASSET_SINK=git. Until then the cap bounds the inline blob; raise it or flip
 // the sink when a hosted-asset path lands.
+//
+// ISI-8365 (WS-6) resolution: the OBJECT STORE is the control plane's
+// booth.attachments blob table — the data URL here is only the actor→control-
+// plane TRANSPORT; the fulfill consumer decodes it once into that blob store
+// (appcontent.BuildAsset, which adopts this video/mp4 envelope mime first-class)
+// and the asset is then range-served from GET /v1/attachments/{id} for <video>
+// seeking. A dedicated actor-side byte-upload endpoint (bypassing the inline
+// transport for assets larger than this cap) is the AD-2 capability-URL build,
+// deferred until a real brief exceeds the cap; ASSET_SINK=git is the interim
+// escape hatch for a truly large, externally hosted asset.
 export const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
 
 // mp4ToDataUrl encodes MP4 bytes as an inline data URL. Throws when the buffer

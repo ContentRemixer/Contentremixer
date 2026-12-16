@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -68,6 +69,11 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 // getAttachment streams one stored asset's bytes with its content type (ISI-8207).
 // §6.3 is enforced through the gate on the owning draft; the bytes are written
 // raw, never base64-encoded back into JSON.
+//
+// It serves through http.ServeContent so a Range request is honoured with a 206
+// Partial Content response (ISI-8365) — required for <video> seeking/streaming
+// of a stored video/mp4 blob. A full GET (no Range) still returns the whole blob
+// as a 200, so existing image/* assets are served byte-identically.
 func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
@@ -83,12 +89,16 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
+	// Set Content-Type first so ServeContent serves the STORED mime (e.g.
+	// video/mp4) rather than re-sniffing the bytes.
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Length", strconv.Itoa(len(a.Bytes)))
 	// Immutable blob (id is content-derived), so it is safe to cache hard.
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(a.Bytes)
+	// ServeContent adds Accept-Ranges, satisfies a Range header (206 +
+	// Content-Range, or 416 when unsatisfiable), and honours If-Range /
+	// If-Modified-Since against the blob's immutable created_at. An empty name
+	// skips extension-based content sniffing (we already set the type).
+	http.ServeContent(w, r, "", a.CreatedAt, bytes.NewReader(a.Bytes))
 }
 
 func (s *Server) listContents(w http.ResponseWriter, r *http.Request) {

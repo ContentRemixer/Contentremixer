@@ -400,6 +400,33 @@ patches:
         value:
           name: BOOTH_SCRAPER_IMAGE
           value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+      # ISI-8342 (ISI-8323 B2, Phase-2 Collect): point booth's A5 OTLP exporter
+      # (booth/cmd/booth/otel.go setupOTLP — gated on OTEL_EXPORTER_OTLP_ENDPOINT,
+      # OTLP/gRPC) at the in-cluster Collector so booth's otelhttp RED metrics,
+      # server spans and the active_runs gauge land in Dynatrace as a distinct
+      # service.name. Appended (/env/-) to booth's existing env list, same values
+      # the operator uses above. Needs the A5-bearing booth image pinned below
+      # (sha-f2f2941a50f7); on an un-instrumented image these are inert no-ops.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "http://otel-collector.contentremixer.svc.cluster.local:4317"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: "grpc"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: OTEL_SERVICE_NAME
+          value: "contentremixer-booth"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: OTEL_RESOURCE_ATTRIBUTES
+          value: "service.namespace=contentremixer,deployment.environment=k8squad-test"
 
   # ISI-8201: DROP the substrate-control-plane NetworkPolicy that ships in
   # base/substrate/substrate.yaml. That NP flips the CP pod to default-deny
@@ -452,6 +479,24 @@ patches:
                 env:
                   - name: LITELLM_ENDPOINT
                     value: "http://litellm.contentremixer.svc.cluster.local:4000"
+                  # ISI-8342 (ISI-8323 B2, Phase-2 Collect): point the substrate
+                  # control plane's A3 OTLP exporter (app/cmd/substrate/main.go
+                  # otelinit.Setup — shared helper with the operator, gated on
+                  # OTEL_EXPORTER_OTLP_ENDPOINT, OTLP/gRPC) at the in-cluster
+                  # Collector so substrate's spawn/result/gc metrics + spans land
+                  # in Dynatrace as a distinct service.name. Strategic-merge
+                  # entries (merge key = env name) added alongside LITELLM_ENDPOINT
+                  # on the sole `substrate` container; same values the operator
+                  # patch uses. Needs the A3-bearing substrate image pinned below
+                  # (sha-173527565a38); inert no-op on an un-instrumented image.
+                  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+                    value: "http://otel-collector.contentremixer.svc.cluster.local:4317"
+                  - name: OTEL_EXPORTER_OTLP_PROTOCOL
+                    value: "grpc"
+                  - name: OTEL_SERVICE_NAME
+                    value: "contentremixer-substrate"
+                  - name: OTEL_RESOURCE_ATTRIBUTES
+                    value: "service.namespace=contentremixer,deployment.environment=k8squad-test"
   # ISI-7392: the ISI-7340 TEMP node pin is LIFTED. The pin existed because the
   # booth image had to be injected into a single worker's containerd (private
   # package + no in-cluster pull creds). ISI-7392 verified nodes DO reach
@@ -775,7 +820,16 @@ images:
     # No CRD/webhook/migration. booth-image-publish.yml for d28b2a04741b verified
     # in GHCR (anon multi-arch OCI index) before this pin; rollout applied via
     # `kubectl set image` (ISI-8171 etcd-overload caution), verified live below.
-    newTag: sha-d28b2a04741b
+    #
+    # WHY BUMPED d28b2a04741b -> f2f2941a50f7 (ISI-8342 / ISI-8323 B2 Phase-2
+    # Collect): ship the A5 booth OTLP build (ISI-8338, merge PR #254, f2f2941)
+    # so booth emits otelhttp RED metrics + server spans + the active_runs gauge
+    # with service.name=contentremixer-booth (set by the env patch above). The
+    # d28b2a0 pin predates booth/cmd/booth/otel.go, so the OTEL_* env is a no-op
+    # on it; this pin activates booth's OTLP export. booth-image-publish.yml for
+    # f2f2941a50f7 verified in GHCR (anon multi-arch OCI index, HTTP 200) before
+    # this pin. Rollout via `kubectl set image`/`rollout restart deploy/booth`.
+    newTag: sha-f2f2941a50f7
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -968,7 +1022,17 @@ images:
     # first operator build that carries the fix. content-operator anon manifest
     # HTTP 200 (multi-arch amd64+arm64) verified before this pin. Applied
     # imperatively (rendered Deployment manifest), NOT a broad apply -k.
-    newTag: sha-23645f75ca6a
+    #
+    # ISI-8342 (ISI-8323 B2 Phase-2 Collect): bump 23645f75ca6a -> 173527565a38
+    # (A3 merge, PR #255, 1735275). Carries A2 run-lifecycle transition counter
+    # (ISI-8336, the owner's "runs per agent / failure rate") on the operator's
+    # fulfillment path. The operator already exported OTLP since ISI-7161, so
+    # service.name=contentremixer-operator is unchanged; this bump ships the new
+    # A2 instrument. (A4 media.run_total, ISI-8339, rides a later substrate/
+    # operator build once its image publishes — not required for B2's three-
+    # service-name acceptance.) content-operator anon manifest HTTP 200 (multi-
+    # arch) verified before this pin. Rollout via `kubectl set image`.
+    newTag: sha-173527565a38
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor
@@ -987,5 +1051,16 @@ images:
   # text card) instead of the ISI-8298 LLM->SVG generator. substrate-image-
   # publish.yml run for 48774741ea85 completed success; substrate-control-plane
   # anon manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin.
+  #
+  # ISI-8342 (ISI-8323 B2 Phase-2 Collect): bump 48774741ea85 -> 173527565a38
+  # (A3 merge, PR #255, 1735275). This is the A3 build (ISI-8337) that enables
+  # OTLP on the substrate binary: app/cmd/substrate/main.go now calls the shared
+  # otelinit.Setup (gated on OTEL_EXPORTER_OTLP_ENDPOINT) and emits spawn/result/
+  # gc metrics + spans. Paired with the substrate env patch above, this makes
+  # substrate appear in Dynatrace as service.name=contentremixer-substrate. The
+  # 48774741 pin predates the OTLP wiring, so the OTEL_* env is a no-op on it.
+  # (A4 media.run_total, ISI-8339/8347114, is a later build whose image has not
+  # published yet — follow-up bump, not a B2 blocker.) substrate-control-plane
+  # anon manifest HTTP 200 (multi-arch amd64+arm64) verified before this pin.
   - name: ghcr.io/contentremixer/substrate-control-plane
-    newTag: sha-48774741ea85
+    newTag: sha-173527565a38

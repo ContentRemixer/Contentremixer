@@ -386,6 +386,18 @@ func (s *Store) ActiveRunsSummary(ctx context.Context, sess auth.Session) (appco
 	return out, nil
 }
 
+// TenantActiveRuns returns the UNFILTERED tenant-wide active-runs aggregate
+// (ISI-8310) for the `contentremixer.booth.active_runs` gauge (ISI-8338, plan
+// §4.5): the same "N agents working" totals the global pill shows, as a
+// first-class metric. It deliberately bypasses the §6.3 owner scoping and the
+// audit log — the observable-gauge callback is a system scrape on the Collector's
+// cadence, not a user read, so it must see every tenant's runs and must not spam
+// the audit trail. Keep this OFF the request path; only the metrics callback
+// calls it.
+func (s *Store) TenantActiveRuns(ctx context.Context) (appcontent.ActiveRunsSummary, error) {
+	return s.db.ActiveRunsSummary(ctx, "")
+}
+
 // requireBodyEditable enforces plan decision Q2 (ISI-8211): a draft body is
 // editable only while the draft is in draft/in_review. Once it is approved or
 // published the body LOCKS, so an in-flight PR's content can't drift from what

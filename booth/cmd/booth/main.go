@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +56,22 @@ func main() {
 func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
+
+	// OpenTelemetry (ISI-8338, plan §4.5): wire the OTLP exporters + resource so
+	// the otelhttp RED metrics/server spans below and the active_runs gauge
+	// export to the in-cluster Collector. Opt-in on OTEL_EXPORTER_OTLP_ENDPOINT —
+	// a cheap no-op when unset, so local/test runs are unchanged.
+	otelShutdown, err := setupOTLP(context.Background(), log)
+	if err != nil {
+		return fmt.Errorf("setup OTLP: %w", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := otelShutdown(sctx); err != nil {
+			log.Warn("OTLP shutdown flush failed", slog.Any("err", err))
+		}
+	}()
 
 	namespace := envOr("BOOTH_NAMESPACE", "content-remixer")
 	addr := envOr("BOOTH_ADDR", ":8080")
@@ -139,6 +156,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// First-class "N agents working" metric (ISI-8338, plan §4.5): the
+	// active_runs gauge mirrors the GET /v1/active-runs aggregate. Only when the
+	// content store is wired (needs BOOTH_CONTENT_DSN); a no-op MeterProvider
+	// (OTLP disabled) makes the registration itself a no-op.
+	if contentStore != nil {
+		if err := registerActiveRunsGauge(contentStore, log); err != nil {
+			log.Warn("active_runs gauge registration failed", slog.Any("err", err))
+		}
+	}
 
 	// Interactive content-test + persona-validate surface (ISI-7359): wired only
 	// when the review store (StyleProfile rows) AND a LiteLLM gateway are both
@@ -188,9 +214,19 @@ func run() error {
 	// Degrade-never: a missing directory just yields an empty catalog.
 	srv = srv.WithSkillPacks(os.DirFS(envOr("BOOTH_SKILLS_DIR", "/skills")))
 
+	// otelhttp (ISI-8338, plan §4.5): standard semconv RED metrics
+	// (http.server.request.duration, http.server.active_requests) + server spans
+	// on every API route — no custom metric names. Health probes are filtered
+	// out so k8s liveness/readiness traffic doesn't skew the RED signals. A no-op
+	// provider (OTLP disabled) makes this a thin pass-through.
+	handler := otelhttp.NewHandler(srv.Handler(), "booth",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
+		}),
+	)
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           srv.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

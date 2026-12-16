@@ -27,6 +27,14 @@ type mentionEntry struct {
 	// composer disables media personas since a comment assignment can only be
 	// fulfilled with prose. Empty for people.
 	Produces string `json:"produces,omitempty"`
+	// MediaKinds + Fulfillable (ISI-8367 WS-8) are the media-assignee capability
+	// signal: MediaKinds is the set of request kinds the persona produces (e.g.
+	// ["design"] / ["video"]) and Fulfillable reports whether a live fulfiller
+	// services it today. The request dialog populates its assignee dropdown from
+	// the media personas that are fulfillable; the create path fails closed on a
+	// pair with no live fulfiller. Empty/false for people and text personas.
+	MediaKinds  []string `json:"mediaKinds,omitempty"`
+	Fulfillable bool     `json:"fulfillable,omitempty"`
 }
 
 // mentionDirectoryResponse is the GET /v1/mention-directory body: the two
@@ -48,7 +56,14 @@ func (s *Server) mentionDirectory(w http.ResponseWriter, r *http.Request) {
 		People: []mentionEntry{},
 	}
 	for _, a := range agents {
-		out.Agents = append(out.Agents, mentionEntry{ID: a.Ref, Name: a.Label, Role: "Agent", IsAgent: true, Produces: string(a.Produces)})
+		kinds := make([]string, 0, len(a.MediaKinds))
+		for _, k := range a.MediaKinds {
+			kinds = append(kinds, string(k))
+		}
+		out.Agents = append(out.Agents, mentionEntry{
+			ID: a.Ref, Name: a.Label, Role: "Agent", IsAgent: true,
+			Produces: string(a.Produces), MediaKinds: kinds, Fulfillable: a.Fulfillable,
+		})
 	}
 
 	// The agent half is static and independent of the user store, so a people

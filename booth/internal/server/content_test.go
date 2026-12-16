@@ -780,7 +780,10 @@ func getRange(t *testing.T, h http.Handler, path, bearer, rangeHdr string) *http
 func TestContentRoutes_AttachmentRangeServing(t *testing.T) {
 	h, codec, _ := newContentTestServer(t)
 	alice := tokenFor(t, codec, "alice", auth.RoleDevRel)
-	gd := tokenFor(t, codec, appcontent.DefaultAssigneeAgent, auth.RoleDevRel)
+	// A kind:video request defaults to the Video Creator (ISI-8367 WS-8), so the
+	// delivering agent — whose subject must match the assignee — is the Video
+	// Creator, not the Graphic Designer.
+	vc := tokenFor(t, codec, appcontent.DefaultAssigneeForKind(appcontent.KindVideo), auth.RoleDevRel)
 
 	rec := do(t, h, "POST", "/v1/content", alice, `{"title":"post","bodyMd":"# body"}`)
 	var doc appcontent.Content
@@ -798,7 +801,7 @@ func TestContentRoutes_AttachmentRangeServing(t *testing.T) {
 		raw[i] = byte(i % 251)
 	}
 	b64 := base64.StdEncoding.EncodeToString(raw)
-	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, gd,
+	rec = do(t, h, "PATCH", "/v1/illustration-requests/"+req.ID, vc,
 		`{"status":"delivered","asset":{"mime":"video/mp4","data":"`+b64+`"}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("deliver video asset: %d %s", rec.Code, rec.Body.String())

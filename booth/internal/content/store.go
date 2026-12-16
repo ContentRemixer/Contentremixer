@@ -1181,7 +1181,23 @@ func (s *Store) CreateIllustrationRequest(ctx context.Context, sess auth.Session
 	}
 	assignee := req.AssignedAgent
 	if assignee == "" {
-		assignee = appcontent.DefaultAssigneeAgent
+		// Kind-aware default (ISI-8367 WS-8): an unassigned video request defaults
+		// to the Video Creator, a design request to the Graphic Designer, so the
+		// stored assignee is coherent with the media guard below.
+		assignee = appcontent.DefaultAssigneeForKind(kind)
+	}
+	// Fail-closed media guard (ISI-8367 WS-8, mirrors the comment-assign guard
+	// ISI-8287): a media request (design/video) must name an assignee whose
+	// directory capability covers that kind AND is fulfillable today, else the
+	// row would park forever with no live fulfiller — e.g. a video request aimed
+	// at the Graphic Designer, or any media kind aimed at a text persona. The
+	// request dialog only offers fulfillable media personas, so a rejection here
+	// is a client/API contract violation, not a routine UX path. Non-media kinds
+	// route through the ContentFulfiller and are not this guard's concern.
+	if kind == appcontent.KindDesign || kind == appcontent.KindVideo {
+		if !appcontent.MediaFulfillableByLabel(assignee, kind) {
+			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: %q cannot fulfill a %q request", ErrBadRequest, assignee, kind)
+		}
 	}
 	r := appcontent.IllustrationRequest{
 		ID:            newID(),

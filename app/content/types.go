@@ -132,6 +132,29 @@ func ValidIllustrationStatus(s IllustrationStatus) bool {
 // assigns the Graphic Designer; a kind=design request keeps that default).
 const DefaultAssigneeAgent = "Graphic Designer"
 
+// DefaultAssigneeForKind is the media persona a request of the given kind
+// defaults to when the caller names no assignee (ISI-8367 WS-8): the first
+// fulfillable directory persona whose MediaKinds cover the kind (a video request
+// → the Video Creator), falling back to the Graphic Designer otherwise.
+// Fulfillment routes by kind, not by the assignee label, so this only sets the
+// queue the row lands in — but a kind-aware default keeps the stored assignee
+// coherent with the fail-closed media guard (MediaFulfillableByLabel): an
+// unassigned video request must not default to the design persona and then be
+// rejected as an incoherent pair.
+func DefaultAssigneeForKind(kind AgentRequestKind) string {
+	for _, a := range DefaultAgentDirectory() {
+		if !a.Fulfillable {
+			continue
+		}
+		for _, k := range a.MediaKinds {
+			if k == kind {
+				return a.Label
+			}
+		}
+	}
+	return DefaultAssigneeAgent
+}
+
 // AgentRequestKind types an anchored work request by the agent discipline it
 // routes to (ISI-7820 / ISI-7780 plan §6 P3). It is the generalization of the
 // original illustration-only request: kind=design IS today's illustration flow,
@@ -394,10 +417,21 @@ const (
 // resolves to an AgentRequest; Label is the display name. Produces (ISI-8287)
 // is what the persona emits, so the comment-assign path can refuse an assignee
 // it cannot fulfill and the directory endpoint can disable it client-side.
+//
+// MediaKinds + Fulfillable (ISI-8367 WS-8) are the media-assignee capability
+// signal: MediaKinds is the set of AgentRequestKind media disciplines the
+// persona produces (empty for a text persona), and Fulfillable reports whether
+// a live fulfiller services that output today. Together they let the request
+// dialog populate an assignee dropdown with only the media personas that can
+// actually service the request (design-capable + fulfillable) and let the
+// create path fail closed on an assignee/kind pair with no live fulfiller
+// (MediaFulfillableByLabel), mirroring the comment-assign guard (ISI-8287).
 type AgentMention struct {
-	Ref      string      `json:"ref"`
-	Label    string      `json:"label"`
-	Produces AgentOutput `json:"produces,omitempty"`
+	Ref         string             `json:"ref"`
+	Label       string             `json:"label"`
+	Produces    AgentOutput        `json:"produces,omitempty"`
+	MediaKinds  []AgentRequestKind `json:"mediaKinds,omitempty"`
+	Fulfillable bool               `json:"fulfillable"`
 }
 
 // DefaultAgentDirectory is the board-approved set of agent personas the first
@@ -406,13 +440,50 @@ type AgentMention struct {
 // the mention→AgentRequest resolver (P3) share one source of truth for the
 // agent://<ref> namespace. The Graphic Designer ref aligns with
 // DefaultAssigneeAgent, the existing illustration-request assignee.
+//
+// The two media personas carry their MediaKinds + Fulfillable=true now that the
+// full video media path is wired (ISI-8354 WS-1..7): Graphic Designer serves
+// KindDesign, Video Creator serves KindVideo, and the single MediaFulfiller
+// routes both media kinds to the baked media actor (skillForKind, ISI-8360).
+// The text personas carry no MediaKinds (they can't be media-assigned) but stay
+// Fulfillable through the comment-assign ContentFulfiller (ISI-8262).
 func DefaultAgentDirectory() []AgentMention {
 	return []AgentMention{
-		{Ref: "graphic-designer", Label: DefaultAssigneeAgent, Produces: AgentOutputMedia},
-		{Ref: "content-writer", Label: "Content Writer", Produces: AgentOutputText},
-		{Ref: "video-creator", Label: "Video Creator", Produces: AgentOutputMedia},
-		{Ref: "code-reviewer", Label: "Code Reviewer", Produces: AgentOutputText},
+		{Ref: "graphic-designer", Label: DefaultAssigneeAgent, Produces: AgentOutputMedia, MediaKinds: []AgentRequestKind{KindDesign}, Fulfillable: true},
+		{Ref: "content-writer", Label: "Content Writer", Produces: AgentOutputText, Fulfillable: true},
+		{Ref: "video-creator", Label: "Video Creator", Produces: AgentOutputMedia, MediaKinds: []AgentRequestKind{KindVideo}, Fulfillable: true},
+		{Ref: "code-reviewer", Label: "Code Reviewer", Produces: AgentOutputText, Fulfillable: true},
 	}
+}
+
+// MediaFulfillableByLabel is the fail-closed guard the illustration-request
+// create path shares with the directory capability signal (ISI-8367 WS-8): it
+// reports whether the agent persona identified by its display Label can produce
+// a media asset of kind AND a live fulfiller services that kind (the persona's
+// MediaKinds includes kind and it is Fulfillable). An assignee/kind pair that
+// fails this — e.g. a KindVideo request aimed at the Graphic Designer, or any
+// media kind aimed at a text persona — has no live fulfiller and is rejected
+// rather than parked forever, mirroring the comment-assign guard (ISI-8287). An
+// unknown label (a live CRD agent beyond the static directory) returns false:
+// the dialog only offers directory personas, so an off-roster media assignee is
+// treated as unfulfillable here too. Non-media kinds are not this guard's
+// concern — the create path only consults it for media kinds.
+func MediaFulfillableByLabel(label string, kind AgentRequestKind) bool {
+	for _, a := range DefaultAgentDirectory() {
+		if a.Label != label {
+			continue
+		}
+		if !a.Fulfillable {
+			return false
+		}
+		for _, k := range a.MediaKinds {
+			if k == kind {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // AgentMentionByRef returns the board-approved persona for ref. ok is false for

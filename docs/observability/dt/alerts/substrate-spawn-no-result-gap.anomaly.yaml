@@ -4,7 +4,7 @@
 # absorbed by the 5m interval + violatingSamples:3 (=> gap must persist ~15m) and a gap
 # tolerance of 2 to ignore a single actor still running.
 # Depends on A3 (substrate.actors.spawned_total) + A3 (substrate.result.received_total) live.
-# Apply:  dtctl --context k8squad apply -f substrate-spawn-no-result-gap.anomaly.yaml --plain
+# Apply:  dtctl --context "$DT_CONTEXT" apply -f substrate-spawn-no-result-gap.anomaly.yaml --plain
 schemaid: builtin:davis.anomaly-detectors
 schemaversion: 1.0.16
 scope: environment
@@ -48,7 +48,7 @@ value:
           actor crash loop. Check the C1 Health "actors live by phase" tile and actor Job logs.
           See ISI-8323 plan §4.3/§4.4/§6.
   executionSettings:
-    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    actor: "{{.actor}}"
     queryOffset: 1
   source: dtctl
   title: "ContentRemixer — spawned-but-no-result gap (crash-loop)"

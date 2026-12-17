@@ -169,10 +169,40 @@ patches:
           #   - MEDIA_ACTOR_IMAGE: the ISI-8177 cap-fixed Graphic Designer image
           #     (800px RENDER_MAX_WIDTH + 512KiB data-URL cap). Digest-pinned so
           #     the dispatched actor Job is immutable.
+          #   - MEDIA_ACTOR_IMAGE: ISI-8301 (deploy ISI-8293/WS-B1) bumps the
+          #     Graphic Designer image from the ISI-8177 captioned-card build
+          #     (sha256:64267dd2…, sha-f3a372? era) to the ISI-8298 model-backed
+          #     generator sha-51e45bba92a4 (LLM→SVG via svggen.mjs). Digest-pinned
+          #     so the dispatched actor Job is immutable; media-actor-image-publish
+          #     run for 51e45bba92a4 completed success and the multi-arch index
+          #     (anon manifest HTTP 200) was verified before this pin.
+          #   - MEDIA_IMAGE_MODEL: ISI-8302 seam — the LiteLLM chat alias the
+          #     generator renders the SVG through. ISI-8305: set to `graphic-svg`,
+          #     a DEDICATED route (ModelProfile graphic-svg-homelab) →
+          #     openai/qwen3-coder-next:latest on the homelab Ollama
+          #     (http://10.0.0.185:11434/v1). This replaces the earlier `default`
+          #     pin, which routed to deepseek-r1:70b — a *reasoning* model whose
+          #     <think> preamble blew svggen's 60s AbortController budget ("This
+          #     operation was aborted" → 3 retries → failed). qwen3-coder-next is a
+          #     NON-reasoning coder model (no `thinking` capability), so svggen
+          #     completes well inside budget (measured through the gateway: ~27s
+          #     warm / ~44s cold for a full 800x450 SVG, valid <svg>, no <think>).
+          #     NB the Architect decision named `qwen2.5-coder`, but that tag is
+          #     NOT pulled on this Ollama — qwen3-coder-next is the same coder
+          #     class and empirically fastest of the non-reasoning models present
+          #     (vs qwen2.5:72B ~50s, llama3.3:70b ~46s). A dedicated alias is used
+          #     (NOT repointing `default`) because `default` is ALSO the prose
+          #     writer's model (LITELLM_DEFAULT_MODEL=default above) — repointing
+          #     it would silently swap the writer too. Empty would keep the skill
+          #     on the captioned-card fallback, so this is what activates the real
+          #     graphic generator. LITELLM_ENDPOINT / LITELLM_API_KEY above are
+          #     forwarded into the Job alongside it.
           - name: SUBSTRATE_ENDPOINT
             value: "http://substrate-control-plane.contentremixer.svc.cluster.local:8080"
           - name: MEDIA_ACTOR_IMAGE
-            value: "ghcr.io/contentremixer/media-actor@sha256:64267dd28bd5105885356659a5d58cf98c15eb5ca041c8c387e2be94e317b7d8"
+            value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
+          - name: MEDIA_IMAGE_MODEL
+            value: "graphic-svg"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
@@ -592,7 +622,23 @@ images:
     # and aa34705. Strictly newer than 2f3e5ce (carries it). booth-image-publish
     # .yml run for aa34705b150b completed success; tag sha-aa34705b150b verified
     # present in GHCR (multi-arch index, manifest HTTP 200) before this pin.
-    newTag: sha-aa34705b150b
+    #
+    # ISI-8301 (deploy ISI-8293): bump aa34705b150b -> 48774741ea85 (main HEAD).
+    # Carries WS-A1 retry_count reset (PR #236, app/content — rework runs no
+    # longer cap+silently-fail on re-entry) and WS-A2 FE rework-progress polling
+    # (PR #234, booth/web — regen progress appears without a manual reload), plus
+    # every booth/app commit since aa34705 (8211/8220/8229/8255/8257-epic/8277/
+    # 8280/8287/8302). booth-image-publish.yml run for 48774741ea85 completed
+    # success; anon manifest HTTP 200 verified before this pin (package public).
+    #
+    # ISI-8354 (deploy Video Creator epic): bump 48774741ea85 -> e554c6631b6e (main HEAD).
+    # Carries all 10 WS of the Video Creator epic: SkillKindVideo+KindVideo domain
+    # (PR #269), skill packs (PR #270), Video Creator seed agent (PR #272),
+    # KindVideo→video-designer routing (PR #274), WS-3 generator (PR #275),
+    # mp4 object-store+range (PR #277), FE <video> render+insert (PR #278), and
+    # the assignee dropdown (PR #279, the original ask). booth-image-publish.yml
+    # run for e554c6631b6e success; anon manifest HTTP 200 verified before this pin.
+    newTag: sha-e554c6631b6e
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin
@@ -719,7 +765,22 @@ images:
     # on sha-967585605cd7, 1/1, 0 restarts, leader lease acquired + controllers
     # started clean. Applied operator-only (`kubectl set image`), NOT a broad
     # apply -k (ISI-8171 etcd-overload caution).
-    newTag: sha-967585605cd7
+    #
+    # ISI-8301 (deploy ISI-8293): bump 967585605cd7 -> 48774741ea85 (main HEAD).
+    # The authoritative change is ISI-8302 (PR #237): substrate/runtime.go Spawn()
+    # now injects MEDIA_IMAGE_MODEL + LITELLM_ENDPOINT/LITELLM_API_KEY into the
+    # media-actor Job, which is what lets the ISI-8298 generator reach the LiteLLM
+    # gateway and emit a real SVG (older operator never forwarded the model seam,
+    # so the skill always fell back to the captioned card). Also carries the
+    # ISI-8265 prose-fulfillment operator build (841ed8ec736a, the current live
+    # pin) and everything between. image-publish.yml run for 48774741ea85
+    # completed success; content-operator anon manifest HTTP 200 verified (public).
+    #
+    # ISI-8354 (deploy Video Creator epic): bump 48774741ea85 -> e554c6631b6e.
+    # Carries KindVideo routing in MediaFulfiller (PR #274), mp4 store (PR #277),
+    # obs span (PR #276), and all other app/ changes from the epic.
+    # content-operator anon manifest HTTP 200 verified before this pin.
+    newTag: sha-e554c6631b6e
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

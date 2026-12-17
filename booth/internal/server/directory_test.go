@@ -40,17 +40,31 @@ func TestMentionDirectory(t *testing.T) {
 	if len(out.Agents) != 4 {
 		t.Fatalf("agents = %d, want 4 board-approved kinds", len(out.Agents))
 	}
-	var sawGraphic bool
+	var sawGraphic, sawVideo bool
 	for _, a := range out.Agents {
 		if !a.IsAgent {
 			t.Fatalf("agent %q not flagged isAgent", a.Name)
 		}
+		// Media capability signal (ISI-8367 WS-8): the two media personas carry
+		// their request kind and fulfillable=true; text personas carry neither.
 		if a.ID == "graphic-designer" && a.Name == "Graphic Designer" {
 			sawGraphic = true
+			if !a.Fulfillable || len(a.MediaKinds) != 1 || a.MediaKinds[0] != "design" {
+				t.Fatalf("graphic-designer capability wrong: %+v", a)
+			}
+		}
+		if a.ID == "video-creator" {
+			sawVideo = true
+			if !a.Fulfillable || len(a.MediaKinds) != 1 || a.MediaKinds[0] != "video" {
+				t.Fatalf("video-creator capability wrong: %+v", a)
+			}
+		}
+		if a.ID == "content-writer" && len(a.MediaKinds) != 0 {
+			t.Fatalf("content-writer must carry no media kinds: %+v", a)
 		}
 	}
-	if !sawGraphic {
-		t.Fatalf("agents missing graphic-designer: %+v", out.Agents)
+	if !sawGraphic || !sawVideo {
+		t.Fatalf("agents missing a media persona: %+v", out.Agents)
 	}
 	// The seed Admin "admin" is always present as a person.
 	var sawAdmin bool

@@ -45,10 +45,11 @@ export type ActivePhase = "queued" | "running";
 
 /**
  * AgentRequestKind types an anchored work request by discipline (ISI-7820):
- * "design" is the original illustration flow; the others route the same tracked
- * work to other agents. Omitting kind on create defaults to "design".
+ * "design" is the original illustration flow; "video" (ISI-8354 WS-1) routes to
+ * the media Video Creator; the others route the same tracked work to other
+ * agents. Omitting kind on create defaults to "design".
  */
-export type AgentRequestKind = "design" | "content" | "review" | "generic";
+export type AgentRequestKind = "design" | "content" | "review" | "video" | "generic";
 
 /** The agent persona a new illustration request defaults to (plan §3.2 B3). */
 export const DEFAULT_ILLUSTRATION_ASSIGNEE = "Graphic Designer";
@@ -248,6 +249,12 @@ export interface MentionEntry {
   /** For an agent, what it emits ("text"/"media"). The assignee picker uses it
    *  to drop media personas, which can't be comment-assigned (ISI-8287/8318). */
   produces?: "text" | "media";
+  /** For a media agent, the request kinds it produces (e.g. ["design"] /
+   *  ["video"]). The request dialog lists only media personas whose kinds are
+   *  non-empty and `fulfillable` (ISI-8367 WS-8). */
+  mediaKinds?: AgentRequestKind[];
+  /** Whether a live fulfiller services this persona's output today. */
+  fulfillable?: boolean;
 }
 
 /** The @mention directory: agents and people as separate groups. */

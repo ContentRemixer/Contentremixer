@@ -1489,6 +1489,42 @@ func TestGate_AgentRequestKindAndDelivery(t *testing.T) {
 	}
 }
 
+// TestGate_MediaAssigneeFulfillable covers the ISI-8367 WS-8 fail-closed guard:
+// a media request (design/video) is rejected unless the named assignee is a
+// fulfillable media persona for that kind. The default design→Graphic Designer
+// and the new video→Video Creator pairs are accepted; a cross-wired or
+// off-roster media assignee is rejected with ErrBadRequest. Non-media kinds are
+// unaffected (covered by TestGate_AgentRequestKindAndDelivery's content case).
+func TestGate_MediaAssigneeFulfillable(t *testing.T) {
+	s, _, _ := newTestGate()
+	ctx := context.Background()
+	alice := devrel("alice")
+	doc := mustCreate(t, s, alice, "M1")
+
+	// Default design request → Graphic Designer (assignee omitted): accepted.
+	if _, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{Brief: "hero"}); err != nil {
+		t.Fatalf("default design → GD: %v", err)
+	}
+	// Video request → Video Creator: accepted now the media path is wired.
+	if _, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{
+		Brief: "sizzle reel", Kind: appcontent.KindVideo, AssignedAgent: "Video Creator",
+	}); err != nil {
+		t.Fatalf("video → Video Creator: %v", err)
+	}
+	// Video request → Graphic Designer: no live fulfiller, rejected fail-closed.
+	if _, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{
+		Brief: "x", Kind: appcontent.KindVideo, AssignedAgent: appcontent.DefaultAssigneeAgent,
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("video → GD: want ErrBadRequest, got %v", err)
+	}
+	// Design request → off-roster assignee: rejected fail-closed.
+	if _, err := s.CreateIllustrationRequest(ctx, alice, doc.ID, CreateIllustrationRequestPayload{
+		Brief: "x", Kind: appcontent.KindDesign, AssignedAgent: "Someone Else",
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("design → off-roster: want ErrBadRequest, got %v", err)
+	}
+}
+
 // TestGate_RequestChanges covers ISI-8230 WS1: the owner sends a DELIVERED
 // design back for rework (delivered → requested) carrying feedback. It asserts
 // the owner-only / from-delivered guard, the required-feedback + linked-thread

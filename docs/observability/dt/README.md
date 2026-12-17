@@ -6,15 +6,20 @@ and the ISI-8318 silent-no-op into a firing alert.
 
 > **Status: authored & DQL-validated, NOT YET APPLIED (blocked).** Every DQL here passes
 > `dtctl verify query` for syntax. They are **dormant templates**: all three SLO signals and
-> the alert queries reference metrics that are **not yet live in DT k8squad** (`meo7740d`).
-> Applying them now would create no-data objects. They land as a quick `dtctl apply` the moment
-> the upstream chain deploys. See **Dependencies** below.
+> the alert queries reference metrics that are **not yet live** in the target Dynatrace
+> environment. Applying them now would create no-data objects. They land as a quick `dtctl apply`
+> the moment the upstream chain deploys. See **Dependencies** below.
+
+> **Environment is configuration, not code.** These definitions are tenant-agnostic. Set
+> `DT_CONTEXT` to your configured `dtctl` context (`dtctl config get-contexts`) before applying;
+> the concrete Dynatrace environment/tenant lives only in your local `dtctl` config and the
+> cluster's out-of-band `dynatrace-otlp` Secret — never in this repo.
 
 ## Dependency chain (why this is blocked)
 
 C4 depends on **C1** (Health dashboard defines the signals), which depends on **B2** (deploy to
-k8squad-test) → **B1** (collector) → the Phase-1 instruments. As of 2026-12-16 the only
-`contentremixer.*` metrics live in DT are the pre-existing operator signals
+the target cluster) → **B1** (collector) → the Phase-1 instruments. As of 2026-12-16 the only
+`contentremixer.*` metrics live in the target environment are the pre-existing operator signals
 (`fulfillment.parked`, `fulfillment.queue_depth`, `persona.chunk_count`). **None** of the C4
 signals exist yet:
 
@@ -25,10 +30,15 @@ signals exist yet:
 | Media actor success | `contentremixer.substrate.actors.spawned_total`, `contentremixer.media.run_total`, `contentremixer.substrate.result.received_total` | A3, A4 | Architect |
 
 All three then require **B1** (collector multi-service intake + sampling, DevOps) and **B2**
-(deploy operator+substrate+booth OTLP env to k8squad-test, DevOps) before any metric reaches DT.
+(deploy operator+substrate+booth OTLP env to the target cluster, DevOps) before any metric reaches DT.
 
-**Unblock = A1/A3/A4/A5 (Architect) land → B1/B2 (DevOps) deploy → C1 built → apply + run the
-acceptance test below.**
+**Egress alignment (DevOps, B2):** the collector's `DT_OTLP_ENDPOINT` (the out-of-band
+`dynatrace-otlp` Secret — never committed) must target the **same** Dynatrace environment these
+SLOs/alerts and the C1–C3 dashboards are applied to, so the A1/A3/A4/A5 signals land where the
+objectives live. Keep the endpoint in the Secret and `DT_CONTEXT` in your local `dtctl` config.
+
+**Unblock = A1/A3/A4/A5 (Architect) land → B1/B2 (DevOps) deploy (OTLP egress aligned to the
+dashboards' environment) → C1 built → apply + run the acceptance test below.**
 
 ## Files
 
@@ -46,9 +56,14 @@ alerts/substrate-spawn-no-result-gap.anomaly.yaml  spawned ≫ results ~15m (cra
 ## Apply (after B2 deploys and C1 confirms the signals)
 
 ```bash
-for f in slo/*.slo.yaml alerts/*.anomaly.yaml; do
-  dtctl --context k8squad diff  -f "$f"     # inspect create/update
-  dtctl --context k8squad apply -f "$f" --plain
+export DT_CONTEXT=<your-dtctl-context>          # dtctl config get-contexts
+DT_ACTOR=<your-dt-user-uuid>                     # dtctl auth whoami  (alert owner)
+for f in slo/*.slo.yaml; do
+  dtctl --context "$DT_CONTEXT" diff  -f "$f"
+  dtctl --context "$DT_CONTEXT" apply -f "$f" --plain
+done
+for f in alerts/*.anomaly.yaml; do
+  dtctl --context "$DT_CONTEXT" apply -f "$f" --plain --set actor="$DT_ACTOR"
 done
 ```
 
@@ -72,13 +87,13 @@ guard."* Once A1 is deployed:
    `contentremixer.dispatch.requests_total{outcome="rejected_unsatisfiable"|"no_handler"}`.
 2. Verify the counter moved:
    ```bash
-   dtctl --context k8squad query 'timeseries n=sum(contentremixer.dispatch.requests_total,
+   dtctl --context "$DT_CONTEXT" query 'timeseries n=sum(contentremixer.dispatch.requests_total,
      filter:{in(outcome,array("rejected_unsatisfiable","no_handler"))}), from:now()-15m' -o json --plain
    ```
 3. Within ~5m the `dispatch-unsatisfiable-guard` detector raises a Davis problem
    (`event.name = "ContentRemixer dispatch unsatisfiable (ISI-8318 guard)"`). Confirm:
    ```bash
-   dtctl --context k8squad query 'fetch events | filter dt.davis.is_root_cause or event.name
+   dtctl --context "$DT_CONTEXT" query 'fetch events | filter dt.davis.is_root_cause or event.name
      == "ContentRemixer dispatch unsatisfiable (ISI-8318 guard)" | sort timestamp desc | limit 5' -o json --plain
    ```
 4. Guard trips at **any** occurrence (`violatingSamples:1`) — satisfiability < 100% in the window.

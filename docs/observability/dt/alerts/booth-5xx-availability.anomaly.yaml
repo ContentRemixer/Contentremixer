@@ -1,7 +1,7 @@
 # ISI-8346 C4 — ALERT: Booth API 5xx availability breach
 # Fires when the booth 5xx ratio exceeds the 0.1% error budget sustained over 5m.
 # Depends on A5 (booth otelhttp: http.server.request.duration + http.response.status_code) live.
-# Apply:  dtctl --context k8squad apply -f booth-5xx-availability.anomaly.yaml --plain
+# Apply:  dtctl --context "$DT_CONTEXT" apply -f booth-5xx-availability.anomaly.yaml --plain
 schemaid: builtin:davis.anomaly-detectors
 schemaversion: 1.0.16
 scope: environment
@@ -43,7 +43,7 @@ value:
           Booth 5xx ratio above 0.1% budget for 5m. Check the Health dashboard (C1) RED
           tiles and booth pod logs. See ISI-8323 plan §4.5/§6.
   executionSettings:
-    actor: "{{.actor | default \"97e8c860-1b2b-4995-b55a-d72382d35243\"}}"
+    actor: "{{.actor}}"
     queryOffset: 1
   source: dtctl
   title: "ContentRemixer — booth 5xx availability breach"

@@ -778,3 +778,155 @@ func TestStart_RespectsContextCancel(t *testing.T) {
 var _ interface {
 	Start(context.Context) error
 } = (*Consumer)(nil)
+
+// concurrencyProbe is an S2 Fulfiller that records peak simultaneous Fulfill
+// calls and per-request call counts (ISI-8422). It holds each call for `delay`
+// so a drain of many rows genuinely overlaps, letting a test observe the pool's
+// in-flight cap and prove no row is dispatched twice.
+type concurrencyProbe struct {
+	mu    sync.Mutex
+	cur   int
+	peak  int
+	perID map[string]int
+	delay time.Duration
+}
+
+func (p *concurrencyProbe) Fulfill(_ context.Context, order dispatch.FulfillmentOrder) (dispatch.Deliverable, error) {
+	p.mu.Lock()
+	p.cur++
+	if p.cur > p.peak {
+		p.peak = p.cur
+	}
+	if p.perID == nil {
+		p.perID = map[string]int{}
+	}
+	p.perID[order.RequestID]++
+	p.mu.Unlock()
+	time.Sleep(p.delay)
+	p.mu.Lock()
+	p.cur--
+	p.mu.Unlock()
+	return dispatch.Deliverable{Prose: "ok"}, nil
+}
+
+// seedRequested puts n requested content-kind rows (no thread, so delivery is
+// the simple no-post → delivered path) owned by `owner`, ids `<prefix>-<i>`.
+func seedRequested(s *fakeStore, owner, prefix string, n int) {
+	for i := 0; i < n; i++ {
+		s.put(appcontent.IllustrationRequest{
+			ID: fmt.Sprintf("%s-%d", prefix, i), ContentID: "content-1",
+			OwnerSubject: owner, Kind: appcontent.KindContent,
+			AssignedAgent: "agent://writer", Status: appcontent.IllustrationRequested,
+		})
+	}
+}
+
+// TestPollOnce_BoundedConcurrency proves the ISI-8422 core: a poll drains all
+// rows concurrently but never runs more than Concurrency fulfillers at once (the
+// pool size IS the concurrent-actor cap), and every row still reaches delivered.
+func TestPollOnce_BoundedConcurrency(t *testing.T) {
+	s := newFakeStore()
+	const n, cap = 20, 4
+	seedRequested(s, "alice", "req", n)
+	p := &concurrencyProbe{delay: 5 * time.Millisecond}
+	c := &Consumer{Store: s, Fulfiller: p, MaxRetries: 3, Concurrency: cap, Log: logr.Discard()}
+
+	c.pollOnce(context.Background())
+
+	if p.peak > cap {
+		t.Fatalf("observed %d concurrent fulfillers, must not exceed Concurrency=%d", p.peak, cap)
+	}
+	if p.peak < 2 {
+		t.Fatalf("peak concurrency = %d, expected the pool to run rows in parallel (>1)", p.peak)
+	}
+	if len(p.perID) != n {
+		t.Fatalf("fulfilled %d distinct rows, want %d", len(p.perID), n)
+	}
+	for id, calls := range p.perID {
+		if calls != 1 {
+			t.Fatalf("row %s dispatched %d times, want exactly 1 (no double-dispatch)", id, calls)
+		}
+		if got := s.status(id); got != appcontent.IllustrationDelivered {
+			t.Fatalf("row %s status = %q, want delivered", id, got)
+		}
+	}
+}
+
+// TestPollOnce_NoDoubleDispatchUnderReplicas proves the atomic claim holds under
+// true concurrency: two consumers sharing one store poll the SAME queue at the
+// same time (the two-replica / overlapping-tick case), yet each row is fulfilled
+// exactly once. This is the claim-race acceptance.
+func TestPollOnce_NoDoubleDispatchUnderReplicas(t *testing.T) {
+	s := newFakeStore()
+	const n = 30
+	seedRequested(s, "alice", "rr", n)
+	p := &concurrencyProbe{delay: 2 * time.Millisecond}
+	mk := func() *Consumer {
+		return &Consumer{Store: s, Fulfiller: p, MaxRetries: 3, Concurrency: 8, Log: logr.Discard()}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() { defer wg.Done(); mk().pollOnce(context.Background()) }()
+	}
+	wg.Wait()
+
+	if len(p.perID) != n {
+		t.Fatalf("fulfilled %d distinct rows, want %d", len(p.perID), n)
+	}
+	for id, calls := range p.perID {
+		if calls != 1 {
+			t.Fatalf("row %s dispatched %d times across replicas, want exactly 1", id, calls)
+		}
+	}
+}
+
+// TestFairOrder proves scope §3 fairness: a one-row owner is never starved behind
+// a burst from another owner, and ordering is oldest-first (globally and within
+// an owner).
+func TestFairOrder(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(mins int) time.Time { return base.Add(time.Duration(mins) * time.Minute) }
+	// alice bursts 5 rows (t=10..14); bob has one OLDER row (t=5).
+	reqs := []appcontent.IllustrationRequest{
+		{ID: "a4", OwnerSubject: "alice", CreatedAt: at(14)},
+		{ID: "a0", OwnerSubject: "alice", CreatedAt: at(10)},
+		{ID: "a2", OwnerSubject: "alice", CreatedAt: at(12)},
+		{ID: "bob0", OwnerSubject: "bob", CreatedAt: at(5)},
+		{ID: "a1", OwnerSubject: "alice", CreatedAt: at(11)},
+		{ID: "a3", OwnerSubject: "alice", CreatedAt: at(13)},
+	}
+	got := fairOrder(reqs)
+
+	if len(got) != len(reqs) {
+		t.Fatalf("fairOrder dropped rows: got %d, want %d", len(got), len(reqs))
+	}
+	// bob's single older row leads (owners ordered by oldest pending row).
+	if got[0].ID != "bob0" {
+		t.Fatalf("globally-oldest row must lead, got %q", got[0].ID)
+	}
+	// bob is not starved: his only row is in the first round (position < number of owners = 2).
+	bobPos := -1
+	for i, r := range got {
+		if r.ID == "bob0" {
+			bobPos = i
+		}
+	}
+	if bobPos >= 2 {
+		t.Fatalf("one-row owner starved behind the burst: bob at position %d", bobPos)
+	}
+	// alice's rows stay oldest-first among themselves.
+	var aliceOrder []string
+	for _, r := range got {
+		if r.OwnerSubject == "alice" {
+			aliceOrder = append(aliceOrder, r.ID)
+		}
+	}
+	want := []string{"a0", "a1", "a2", "a3", "a4"}
+	for i := range want {
+		if aliceOrder[i] != want[i] {
+			t.Fatalf("alice rows not oldest-first: got %v, want %v", aliceOrder, want)
+		}
+	}
+}

@@ -69,6 +69,13 @@ const (
 	// reached the terminal `failed` status, by kind.
 	// instrument: counter, unit: 1
 	MetricRetryExhaustedTotal = "contentremixer.fulfillment.retry_exhausted.total"
+	// MetricInFlight — number of claimed rows currently being fulfilled (actors in
+	// flight), the ISI-8422 concurrency gauge. An up/down counter: +1 on claim, -1
+	// when the row finishes, so it reads live pool occupancy bounded by the
+	// consumer's Concurrency. Pairs with MetricQueueDepth (waiting) to show the
+	// whole pipeline: depth = backlog, in_flight = active.
+	// instrument: updowncounter, unit: 1
+	MetricInFlight = "contentremixer.fulfillment.concurrency.in_flight"
 	// MetricRunTransitions — count of run-lifecycle state transitions, labelled
 	// by agent (bounded roster), kind, and the from→to status pair (ISI-8336,
 	// plan §4.2). Runs-per-agent, failure-rate (to=failed / terminal), and
@@ -156,6 +163,7 @@ type Metrics struct {
 	total          metric.Int64Counter
 	retryExhausted metric.Int64Counter
 	runTransitions metric.Int64Counter
+	inFlight       metric.Int64UpDownCounter
 }
 
 // New constructs the instrument set against mp. A nil provider falls back to the
@@ -193,6 +201,11 @@ func New(mp metric.MeterProvider) (*Metrics, error) {
 	m.total = cnt(MetricTotal, "Count of handled fulfillment rows by kind and outcome.")
 	m.retryExhausted = cnt(MetricRetryExhaustedTotal, "Count of fulfillment rows that exhausted their retry budget and reached `failed`.")
 	m.runTransitions = cnt(MetricRunTransitions, "Count of run-lifecycle state transitions by agent, kind, and from→to status.")
+	udc, err := meter.Int64UpDownCounter(MetricInFlight,
+		metric.WithUnit("1"),
+		metric.WithDescription("Number of claimed fulfillment rows currently being fulfilled (actors in flight), bounded by the consumer's Concurrency."))
+	errs = append(errs, err)
+	m.inFlight = udc
 
 	return m, errors.Join(errs...)
 }
@@ -259,6 +272,17 @@ func (m *Metrics) RecordRetryExhausted(ctx context.Context, kind appcontent.Agen
 		return
 	}
 	m.retryExhausted.Add(ctx, 1, metric.WithAttributes(attribute.String(attrKind, string(kind))))
+}
+
+// AddInFlight adjusts the in-flight concurrency gauge by delta (ISI-8422):
+// +1 when a row is claimed for dispatch, -1 when it finishes. The running sum is
+// the number of fulfillment actors in flight, bounded by the consumer's
+// Concurrency. No kind label — it measures total pool occupancy against that cap.
+func (m *Metrics) AddInFlight(ctx context.Context, delta int64) {
+	if m == nil {
+		return
+	}
+	m.inFlight.Add(ctx, delta)
 }
 
 // RecordTransition records one run-lifecycle state transition (ISI-8336, plan

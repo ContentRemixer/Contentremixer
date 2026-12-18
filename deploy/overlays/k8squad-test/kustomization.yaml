@@ -197,19 +197,25 @@ patches:
           - name: MEDIA_IMAGE_MODEL
             value: "default"
           # ISI-8425 (staged rollout of ISI-8422 fulfillment concurrency): the
-          # operator binary now defaults the fulfillment consumer worker pool to
-          # FULFILL_CONCURRENCY=4 (fulfill.DefaultConcurrency). Pin C=1 first so
-          # the ISI-8422 image bump is isolated from the behaviour change — C=1
-          # reproduces the pre-ISI-8422 serial loop (effective concurrency 1)
-          # exactly, so this deploy ships only the image, not the 1->4 parallelism
-          # jump. Ramp this to "2" then "4" via `kubectl set env` against real
-          # media-worker node capacity (~1-2 vCPU + 1-2Gi Chromium per actor),
-          # watching contentremixer.fulfillment.concurrency.in_flight +
-          # fulfillment.duration + retry/failure counters (ISI-8323 dashboards)
-          # at each step. Raise this value here once a steady C is proven so a
-          # future `kubectl apply -k` reproduces the tuned state, not C=1.
+          # operator binary defaults the fulfillment consumer worker pool to
+          # FULFILL_CONCURRENCY=4 (fulfill.DefaultConcurrency). The rollout was
+          # staged live: first C=1 (behaviour-identical to the pre-ISI-8422 serial
+          # loop — isolating the image bump from the parallelism change; consumer
+          # startup log confirmed "concurrency":1), then ramped to C=2. C=2 is the
+          # capacity-safe steady value pinned here: the substrate media-actor Jobs
+          # carry NO resource requests/limits (BestEffort QoS — runtime.go sets
+          # only a 1Gi /tmp scratch emptyDir), so the scheduler cannot prevent two
+          # Chromium actors co-locating; 2 actors (~≤4Gi) sit comfortably inside
+          # either worker (8vCPU/8Gi + 4vCPU/8Gi), but C=4 could pin ~8Gi onto one
+          # node and risk OOM/eviction. Ramping C>2 is gated on adding actor Job
+          # resource requests (so the scheduler enforces capacity) AND observing
+          # contentremixer.fulfillment.concurrency.in_flight + fulfillment.duration
+          # + retry/failure under a real media burst (ISI-8323 dashboards) — see
+          # the ISI-8425 follow-up. The in_flight UpDownCounter is OTLP-exported
+          # (not on the :8080 Prom endpoint); errgroup.SetLimit(C) structurally
+          # bounds it to ≤C (ISI-8422 consumer_test.go).
           - name: FULFILL_CONCURRENCY
-            value: "1"
+            value: "2"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go

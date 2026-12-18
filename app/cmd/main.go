@@ -123,6 +123,7 @@ func main() {
 	var agentNamespace string
 	var fulfillPollInterval time.Duration
 	var fulfillMaxRetries int
+	var fulfillConcurrency int
 	var enableLeaderElection bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -156,6 +157,8 @@ func main() {
 		"How often the fulfillment consumer (ISI-8135 S3) lists `requested` agent-requests to dispatch. Only active when the content DSN is set.")
 	flag.IntVar(&fulfillMaxRetries, "fulfill-max-retries", envInt("FULFILL_MAX_RETRIES", fulfill.DefaultMaxRetries),
 		"Capped-retry budget for the fulfillment consumer: a transient fulfiller failure is retried this many times before the request moves to `failed`.")
+	flag.IntVar(&fulfillConcurrency, "fulfill-concurrency", envInt("FULFILL_CONCURRENCY", fulfill.DefaultConcurrency),
+		"How many claimed `requested` rows the fulfillment consumer (ISI-8422) dispatches concurrently. The pool size IS the concurrent-actor (media Job) cap; size it to media-worker node capacity. 1 reproduces the pre-ISI-8422 serial loop.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -531,6 +534,7 @@ func main() {
 					MediaFulfiller:  wrappedMediaFulfiller,
 					PollInterval:    fulfillPollInterval,
 					MaxRetries:      fulfillMaxRetries,
+					Concurrency:     fulfillConcurrency,
 					Log:             ctrl.Log.WithName("fulfill"),
 					Metrics:         fulfill.DefaultMetrics(),
 					DispatchMetrics: dispatchMetrics,
@@ -540,7 +544,7 @@ func main() {
 					os.Exit(1)
 				}
 				setupLog.Info("fulfillment consumer enabled",
-					"pollInterval", fulfillPollInterval, "maxRetries", fulfillMaxRetries)
+					"pollInterval", fulfillPollInterval, "maxRetries", fulfillMaxRetries, "concurrency", fulfillConcurrency)
 			}
 		}
 		// SEO enrichment (ISI-7806): a bounded post-write LLM pass that fills

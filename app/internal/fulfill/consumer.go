@@ -24,10 +24,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/sync/errgroup"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
@@ -43,6 +45,13 @@ const (
 	// a transient fulfiller failure is retried this many times before the row
 	// moves to the terminal `failed` status.
 	DefaultMaxRetries = 3
+	// DefaultConcurrency bounds how many claimed rows a single poll dispatches at
+	// once (ISI-8422): the pool size IS the concurrent-actor (Job) cap. 4 is a
+	// conservative floor against a one-media-worker node (~1–2 vCPU + 1–2Gi
+	// Chromium per actor); tune up via FULFILL_CONCURRENCY once real media-worker
+	// capacity is measured (scope §5, staged rollout). 1 reproduces the old serial
+	// loop exactly.
+	DefaultConcurrency = 4
 )
 
 // Store is the S1 data-layer surface the consumer needs — a narrow subset of
@@ -119,6 +128,12 @@ type Consumer struct {
 	PollInterval time.Duration
 	// MaxRetries is the capped-retry budget; zero → DefaultMaxRetries.
 	MaxRetries int
+	// Concurrency bounds how many claimed rows one poll dispatches concurrently
+	// (ISI-8422): the pool size IS the concurrent-actor cap, so a burst can never
+	// spawn more than this many media Jobs at once. Zero → DefaultConcurrency; 1
+	// reproduces the pre-ISI-8422 serial loop. The atomic ClaimRequest already
+	// guards double-dispatch, so the pool adds no new locking.
+	Concurrency int
 	// Log is the structured logger. Zero value (logr.Logger{}) is a safe no-op.
 	Log logr.Logger
 	// Metrics is the S5 observability layer (ISI-8137). A nil *Metrics is a valid
@@ -167,6 +182,15 @@ func (c *Consumer) maxRetries() int {
 		return DefaultMaxRetries
 	}
 	return c.MaxRetries
+}
+
+// concurrency resolves the configured worker-pool size (≥1) or the default. It
+// is both the dispatch parallelism and the concurrent-actor (Job) cap.
+func (c *Consumer) concurrency() int {
+	if c.Concurrency <= 0 {
+		return DefaultConcurrency
+	}
+	return c.Concurrency
 }
 
 // fulfillerFor resolves the fulfiller for a request kind, or nil when the row
@@ -244,12 +268,80 @@ func (c *Consumer) pollOnce(ctx context.Context) {
 		}
 	}
 	c.metrics().ObserveQueue(ctx, depthByKind, parked)
-	for _, r := range reqs {
+
+	// ISI-8422: dispatch the drain through a bounded worker pool instead of the
+	// pre-8422 serial loop (effective concurrency = 1, the 10-reviewer-burst
+	// bottleneck). errgroup.SetLimit(C) caps in-flight handleRow goroutines at C,
+	// so g.Go blocks once C rows are running — that blocking IS the backpressure
+	// and the concurrent-actor (Job) cap. No new locking: the atomic ClaimRequest
+	// (S1) already guards double-dispatch across the pool AND across replicas.
+	//
+	// fairOrder interleaves owners so one reviewer's burst can't monopolise the C
+	// slots ahead of another owner's older row (scope §3 fairness). g.Wait() bounds
+	// a poll to its own drain, so ticks never overlap.
+	g := new(errgroup.Group)
+	g.SetLimit(c.concurrency())
+	for _, r := range fairOrder(reqs) {
 		if ctx.Err() != nil { // honor shutdown mid-drain (AC7)
-			return
+			break
 		}
-		c.handleRow(ctx, r)
+		row := r // handleRow runs in its own goroutine; pass the row by value
+		g.Go(func() error {
+			c.handleRow(ctx, row)
+			return nil // handleRow is total; it never returns an error to abort siblings
+		})
 	}
+	_ = g.Wait() // handleRow never errors; wait only to bound the poll to its drain
+}
+
+// fairOrder reorders a poll's `requested` snapshot for fair draining (ISI-8422
+// scope §3): per-owner round-robin, oldest-first within each owner, with owners
+// themselves ordered by their oldest pending row. The effect is that the single
+// oldest row overall drains first while a 10-row burst from one owner is
+// interleaved with every other owner's rows rather than occupying the first 10
+// pool slots — no single-owner starvation. Pure, deterministic, and cheap
+// (one poll's rows), so it needs no SQL change and leaves ListIllustrationRequests'
+// ordering (used by the Admin/UI read) untouched.
+//
+// ponytail: fairness is round-robin + FIFO only. A first-class request priority
+// (scope §3's "ORDER BY priority DESC") is deferred until there is a way to SET
+// one — the illustration_requests table has no priority column and nothing
+// writes it today, so adding one now would be dead weight. Upgrade path: add the
+// column + a sort key here ahead of CreatedAt.
+func fairOrder(reqs []appcontent.IllustrationRequest) []appcontent.IllustrationRequest {
+	if len(reqs) < 2 {
+		return reqs
+	}
+	byOwner := make(map[string][]appcontent.IllustrationRequest)
+	var owners []string
+	for _, r := range reqs {
+		if _, seen := byOwner[r.OwnerSubject]; !seen {
+			owners = append(owners, r.OwnerSubject)
+		}
+		byOwner[r.OwnerSubject] = append(byOwner[r.OwnerSubject], r)
+	}
+	for _, o := range owners {
+		g := byOwner[o]
+		sort.SliceStable(g, func(i, j int) bool { return g[i].CreatedAt.Before(g[j].CreatedAt) })
+		byOwner[o] = g
+	}
+	// Owners drain in order of their oldest pending row, so the globally-oldest
+	// row leads round 1.
+	sort.SliceStable(owners, func(i, j int) bool {
+		return byOwner[owners[i]][0].CreatedAt.Before(byOwner[owners[j]][0].CreatedAt)
+	})
+	out := make([]appcontent.IllustrationRequest, 0, len(reqs))
+	for len(out) < len(reqs) {
+		for _, o := range owners {
+			g := byOwner[o]
+			if len(g) == 0 {
+				continue
+			}
+			out = append(out, g[0])
+			byOwner[o] = g[1:]
+		}
+	}
+	return out
 }
 
 // handleRow processes one `requested` row: park-or-claim → fulfill → deliver /
@@ -295,6 +387,12 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	// S5 (ISI-8137): the claim→dispatch→deliver latency clock starts the instant
 	// THIS tick wins the claim (a lost claim above is not ours to time).
 	claimedAt := c.now()
+	// ISI-8422: a claimed row is an actor in flight — the gauge rises on claim and
+	// falls when this row finishes (deliver / requeue / panic-recover), so it reads
+	// the live pool occupancy, bounded by Concurrency. Only claimed rows count; a
+	// parked or lost-claim row returned above and is not in flight.
+	c.metrics().AddInFlight(ctx, 1)
+	defer c.metrics().AddInFlight(ctx, -1)
 	// S5 (ISI-8336): the claim is the requested→in_progress run-lifecycle
 	// transition; record it by agent and kind.
 	c.metrics().RecordTransition(ctx, req.AssignedAgent, req.Kind, appcontent.IllustrationRequested, appcontent.IllustrationInProgress)

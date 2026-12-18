@@ -196,6 +196,20 @@ patches:
             value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
           - name: MEDIA_IMAGE_MODEL
             value: "default"
+          # ISI-8425 (staged rollout of ISI-8422 fulfillment concurrency): the
+          # operator binary now defaults the fulfillment consumer worker pool to
+          # FULFILL_CONCURRENCY=4 (fulfill.DefaultConcurrency). Pin C=1 first so
+          # the ISI-8422 image bump is isolated from the behaviour change — C=1
+          # reproduces the pre-ISI-8422 serial loop (effective concurrency 1)
+          # exactly, so this deploy ships only the image, not the 1->4 parallelism
+          # jump. Ramp this to "2" then "4" via `kubectl set env` against real
+          # media-worker node capacity (~1-2 vCPU + 1-2Gi Chromium per actor),
+          # watching contentremixer.fulfillment.concurrency.in_flight +
+          # fulfillment.duration + retry/failure counters (ISI-8323 dashboards)
+          # at each step. Raise this value here once a steady C is proven so a
+          # future `kubectl apply -k` reproduces the tuned state, not C=1.
+          - name: FULFILL_CONCURRENCY
+            value: "1"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
@@ -1044,7 +1058,21 @@ images:
     # no app/** commit landed after it. content-operator anon manifest HTTP 200
     # (multi-arch amd64+arm64) verified before this pin. Rollout via `kubectl set
     # image` (no Flux/Argo).
-    newTag: sha-56242ec94d91
+    #
+    # ISI-8425 (deploy ISI-8422 fulfillment concurrency): bump 56242ec94d91 ->
+    # 04127bddcbde (main HEAD, PR #282 merge). FIRST image carrying the
+    # bounded-concurrency fulfillment consumer (ISI-8422: errgroup.SetLimit(C)
+    # worker pool + fairOrder round-robin/FIFO fair-share + the
+    # contentremixer.fulfillment.concurrency.in_flight gauge). The binary defaults
+    # C=4, but the operator env patch above pins FULFILL_CONCURRENCY=1 so this
+    # bump ships behaviour-identical to the pre-8422 serial loop; C is ramped
+    # 1->2->4 imperatively afterwards. NO new CRD/webhook/CRD-schema (change is
+    # internal to the fulfillment consumer), so the booth-lockstep rule does NOT
+    # apply — operator-only bump. Rollout via `kubectl set image` + `kubectl set
+    # env FULFILL_CONCURRENCY=1` (no Flux/Argo; operator-only, not apply -k, per
+    # the ISI-8171 etcd-overload caution). content-operator anon manifest HTTP 200
+    # verified before the live apply (image-publish.yml run 50254475873).
+    newTag: sha-04127bddcbde
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor

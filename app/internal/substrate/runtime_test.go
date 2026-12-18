@@ -59,6 +59,16 @@ func TestK8sRuntimeSpawnCreatesHardenedJob(t *testing.T) {
 	if pod.NodeSelector["pool"] != "media" {
 		t.Fatalf("worker selector not applied: %v", pod.NodeSelector)
 	}
+	// Actor pods must carry CPU+memory requests so the scheduler enforces node
+	// capacity (ISI-8426) — without them they run BestEffort and C>2 risks
+	// co-locating Chromium actors into an OOM. Requests must not exceed limits.
+	req, lim := c.Resources.Requests, c.Resources.Limits
+	if req.Cpu().IsZero() || req.Memory().IsZero() {
+		t.Fatalf("actor container missing CPU/memory requests: %+v", c.Resources)
+	}
+	if lim.Cpu().Cmp(*req.Cpu()) < 0 || lim.Memory().Cmp(*req.Memory()) < 0 {
+		t.Fatalf("actor limits must be >= requests: req=%v lim=%v", req, lim)
+	}
 	// Token must ride as a SecretRef, never a literal (contract §3.1).
 	var sawTokenRef bool
 	for _, e := range c.Env {

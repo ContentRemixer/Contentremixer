@@ -187,6 +187,7 @@ func (r *K8sRuntime) Spawn(ctx context.Context, a *Actor) (string, error) {
 						Image:           a.Image,
 						Env:             env,
 						SecurityContext: hardenedContainerSecurity(),
+						Resources:       actorResources(),
 						VolumeMounts:    []corev1.VolumeMount{{Name: scratchVolumeName, MountPath: scratchMountPath}},
 					}},
 					// The media runtime image hardens with readOnlyRootFilesystem
@@ -275,6 +276,27 @@ const (
 func scratchSizeLimit() *resource.Quantity {
 	q := resource.MustParse("1Gi")
 	return &q
+}
+
+// actorResources bounds each actor pod so the scheduler can enforce node
+// capacity before placing it (ISI-8426). Without requests the pods run
+// BestEffort QoS, so nothing stops N Chromium actors co-locating on one worker
+// and OOM/evicting neighbours — which caps fulfillment concurrency at C=2 on
+// the 8Gi workers. A ~1 vCPU / 1.5Gi request reserves room for Chromium
+// (Playwright) + a single rasterized asset; the 2Gi/2-core limit lets a render
+// burst without starving the node (Burstable QoS). With these in place the
+// scheduler spreads C=4 across workers instead of stacking them.
+func actorResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1"),
+			corev1.ResourceMemory: resource.MustParse("1536Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("2Gi"),
+		},
+	}
 }
 
 // jobNameFor derives a DNS-1123 Job name from an actor id. Deterministic so a

@@ -196,6 +196,20 @@ patches:
             value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
           - name: MEDIA_IMAGE_MODEL
             value: "default"
+          # ISI-8426 (follow-up to ISI-8425/ISI-8422): persist the fulfillment
+          # consumer pool size. app/cmd/main.go reads FULFILL_CONCURRENCY ->
+          # fulfill.Consumer errgroup.SetLimit(C); the in_flight UpDownCounter is
+          # bounded <=C by construction (ISI-8422 consumer_test.go). ISI-8425
+          # staged C=1->2 LIVE via `kubectl set env` but never persisted it here;
+          # this lands the ramp target. C=4 is only capacity-safe because the
+          # substrate pin below now builds actor Jobs WITH CPU/memory requests
+          # (ISI-8426, app/internal/substrate/runtime.go actorResources()) — the
+          # scheduler can then spread 4 concurrent Chromium actors across the
+          # 8vCPU/8Gi + 4vCPU/8Gi workers instead of stacking them (BestEffort ->
+          # Burstable). Apply order: bump substrate image FIRST (actors gain
+          # requests), verify, THEN raise this to 4.
+          - name: FULFILL_CONCURRENCY
+            value: "4"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go
@@ -1044,7 +1058,15 @@ images:
     # no app/** commit landed after it. content-operator anon manifest HTTP 200
     # (multi-arch amd64+arm64) verified before this pin. Rollout via `kubectl set
     # image` (no Flux/Argo).
-    newTag: sha-56242ec94d91
+    #
+    # ISI-8426 (follow-up ISI-8425/ISI-8422): bump 56242ec94d91 -> 0f12bfa7d7fe
+    # (main HEAD after PR #284 squash-merge). The operator binary carries the
+    # FULFILL_CONCURRENCY consumer pool (ISI-8422); this keeps it in lockstep
+    # with the substrate bump below. NB the running operator is already at
+    # sha-04127bddcbde (ISI-8422, applied live) — this overlay was behind at
+    # 56242ec; 0f12bfa is a superset of both. content-operator anon manifest
+    # HTTP 200 (multi-arch) MUST be verified before this pin is applied live.
+    newTag: sha-0f12bfa7d7fe
   # ISI-8201 (GitOps-persist ISI-8148): pin the substrate control-plane image the
   # base ships as :PLACEHOLDER (contract §4 owner-gated marker). sha-f7a0fea30102
   # is the post-ISI-8151 /result-ingestion build (closes ErrNoAsset on the actor
@@ -1082,4 +1104,18 @@ images:
   # amd64+arm64) verified before this pin. Paired with the operator bump above so
   # both control-plane halves move together.
   - name: ghcr.io/contentremixer/substrate-control-plane
-    newTag: sha-56242ec94d91
+    #
+    # ISI-8426 (follow-up ISI-8425/ISI-8422): bump 56242ec94d91 -> 0f12bfa7d7fe
+    # (main HEAD after PR #284). This is the binary that builds the media-actor
+    # Jobs (app/cmd/substrate -> internal/substrate.K8sRuntime.Spawn); PR #284
+    # adds actorResources() so every actor pod now requests ~1 vCPU / 1536Mi
+    # (limit 2 vCPU / 2Gi, Burstable) instead of running BestEffort. This is the
+    # capacity prereq that makes the operator's FULFILL_CONCURRENCY=4 safe.
+    # CAUTION: the LIVE substrate is still sha-f7a0fea30102 (ISI-8201 era) — this
+    # bump is a multi-epic catch-up (model seam ISI-8301/8302, substrate OTLP
+    # ISI-8337 is a no-op unless OTEL_* env is set, result-ingestion already in
+    # f7a0fea). Roll out deliberately: `kubectl set image` + confirm the control
+    # plane boots and serves /spawn before raising FULFILL_CONCURRENCY to 4.
+    # substrate-control-plane anon manifest HTTP 200 (multi-arch) MUST be
+    # verified before this pin is applied live.
+    newTag: sha-0f12bfa7d7fe

@@ -130,6 +130,21 @@ kubectl -n contentremixer create secret generic substrate-store \
   --from-literal=dsn="postgres://cr_substrate:${SUBPASS}@pgvector.contentremixer.svc:5432/contentremixer?sslmode=disable"
 kubectl -n contentremixer create secret generic substrate-result \
   --from-literal=token="$(openssl rand -hex 32)"
+
+# MemKeys issuer secret (ISI-8448, WS B5 — contract
+# docs/design/isi-8445-memkeys-networked-api-contract.md §4). MemKeys (live in
+# namespace `memkeys`) verifies every /memory/* call with an HS256 bearer JWT
+# signed by MEMKEYS_RUN_TOKEN_SECRET. contentremixer workloads (operator /
+# substrate + media actors / booth) mint their own tokens, so they need the SAME
+# signing secret. MIRROR it from the source — do not regenerate (a fresh value
+# is rejected until MemKeys' own secret is rotated to match). Rotating MemKeys'
+# secret MUST re-run this mirror. See secrets/memkeys-run-token.example.yaml.
+kubectl -n memkeys get secret memkeys-run-token -o json \
+  | jq '{apiVersion,kind,type,data,
+         metadata:{name:.metadata.name,namespace:"contentremixer",
+           labels:{"app.kubernetes.io/part-of":"contentremixer",
+                   "app.kubernetes.io/component":"memkeys-client"}}}' \
+  | kubectl apply -f -
 ```
 
 ## Postgres + pgvector store (P2-deploy, ISI-7148)

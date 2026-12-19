@@ -1,0 +1,82 @@
+# contentremixer → MemKeys egress allow (ISI-8448, WS B5). Lets the three
+# ContentRemixer memory producers reach the live MemKeys memory listener
+# (namespace `memkeys`, svc `memkeys.memkeys.svc:3000`; contract
+# docs/design/isi-8445-memkeys-networked-api-contract.md §4).
+#
+# ──────────────────────────────────────────────────────────────────────────
+# ⚠️ NOT wired into kustomization.yaml on purpose — read before applying.
+# ──────────────────────────────────────────────────────────────────────────
+# The k8squad-test CNI is Cilium, which DOES enforce NetworkPolicy. Today the
+# `contentremixer` namespace has NO default-deny-egress baseline (only the two
+# ingress policies otel-collector-ingress / postgres-exporter-ingress). Under
+# Kubernetes' additive model that means egress is currently unrestricted, so
+# reachability to MemKeys already works — verified 2026-12-19: a pod in the
+# contentremixer namespace, using the mirrored memkeys-run-token secret to mint
+# an HS256 JWT, got `HTTP 200 {"facts":[]}` from
+# GET http://memkeys.memkeys.svc:3000/memory/facts?entity.project=contentremixer
+# (no-token control → 401). The acceptance bar (non-401) is met without this
+# policy.
+#
+# Because no default-deny exists, applying an Egress policy that SELECTS these
+# pods would flip them to default-deny-egress and silently drop every OTHER
+# destination they need (kube-dns, pgvector, the LLM gateway, Dynatrace OTLP,
+# GitHub, the Kubernetes API, …) — an outage. The repo's established stance is
+# exactly this: the Collector NetworkPolicy comment notes "egress is
+# intentionally NOT restricted … egress hardening is a documented follow-up."
+#
+# This manifest is therefore the CORRECT defense-in-depth artifact for the day a
+# namespace-wide default-deny-egress baseline is introduced. Activate it ONLY as
+# part of that rollout, together with the companion allows every producer needs
+# (DNS + pgvector + gateway + Dynatrace + GitHub + apiserver). It is kept out of
+# the live apply until then so it cannot break running workloads.
+#
+# NOTE: media-actor **Jobs** (spawned by the substrate control plane) are also
+# read-write MemKeys clients but carry different pod labels than the three
+# Deployments below; extend `spec.podSelector` to cover the actor-Job labels
+# when wiring the default-deny baseline.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: memkeys-client-egress
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/part-of: contentremixer
+    app.kubernetes.io/component: memkeys-client
+spec:
+  # The long-lived memory producers (contract §4): operator (persona/RAG +
+  # dispatch), substrate control plane (+ the media actors it spawns), and booth
+  # (read-only-by-convention). Matched by app name so only these egress to
+  # MemKeys; see NOTE above re: actor-Job labels.
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - contentremixer-operator
+          - substrate-control-plane
+          - booth
+  policyTypes:
+    - Egress
+  egress:
+    # MemKeys memory listener (HTTP) in the memkeys namespace, port 3000.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: memkeys
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: memkeys
+      ports:
+        - protocol: TCP
+          port: 3000
+    # DNS — required for the memkeys.memkeys.svc service name to resolve. Without
+    # this, selecting the pods for Egress would break name resolution for them.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

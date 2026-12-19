@@ -56,6 +56,27 @@ v1. (Repo write access is also a non-issue — the contentremixer PAT already ha
    - **Tracked enhancement (option c):** if per-wing *keyed* reads become a real requirement, add a
      first-class `wing`/`devrel` entity key (or a generic labels map) to the MemKeys server keyset,
      then widen the B1 client `Entity` struct + `Keys`. MemKeys-repo follow-up, not v1 scope.
+   - **Board steer (local-board, 2026-12-19): generality beyond the software-factory shape.** The
+     board asked whether MemKeys handles metadata for usage sets *other than* a software factory,
+     and if not, to consider MemKeys changes compatible with varied usage. Assessment against the
+     canonical docs:
+     - *Tenant isolation already generalizes* — the tenant floor is the JWT `company_id`
+       (`architecture.md` §tenancy); any product/org is a distinct tenant for free.
+     - *Arbitrary metadata content already works* — `fact.body` accepts free text or structured
+       payload, and `attachments`/`subject`/`category[]` facets ride along.
+     - *But the keyed scoping vocabulary is hard-coded to a factory ontology* —
+       `project|issue|pr|agent|run|thread|service|counterpart_agent`, each with its own partial DB
+       index (migration `0001_factstore`). A non-factory domain (devrel wing, marketing, a product
+       line) has **no native keyed dimension** and must overload `entity.project` (option a) or
+       wait for a schema migration. `category[]` is LLM-*derived* and search-scope-only, so it does
+       not give client-asserted keyed scoping.
+     - **Refined recommendation:** (a) remains the **v1 stopgap** (zero server change, unblocks B2
+       now), but **(c) is elevated to the strategic direction** per the board's reusability goal.
+       Preferred (c) shape = **(c2) a generic client-assertable `entity.labels{}` / `attributes{}`
+       map** promoted onto the keyed filter surface (one migration, open-ended), rather than
+       **(c1)** bolting on one bespoke `wing`/`devrel` key per domain (another migration each time).
+       (c2) makes MemKeys reusable across usage sets without a schema change per domain. Tracked as
+       a MemKeys-repo enhancement; sizing + sequencing vs B2 to be scheduled on the epic.
 3. **Store full content bodies** — `fact.body` accepts free text or structured payload (retention/
    redaction caveat handled downstream in B2/B6).
 4. **Booth history panel in v1** — served by `GET /memory/facts` (keyed read) + the read-only

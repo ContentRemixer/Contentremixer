@@ -49,13 +49,19 @@ v1. (Repo write access is also a non-issue — the contentremixer PAT already ha
      pr | agent | run | thread | service | counterpart_agent` — `docs/architecture.md`). There is
      **no `devrel`/`wing` entity key**, so "`devrel`/wing is an `entity.*` key" is not literally
      true in v1 and the B1 client correctly omits it.
-   - **v1 resolution (option a, pending board nod):** fold wing into the `entity.project` value
+   - **✅ DECIDED (board-confirmed 2026-12-20).** v1 uses **(a)** as a stopgap and **(c2)** as the
+     strategic direction (board: *"C2 is the right option, handling this with labels is making
+     memkeys generic"*). Tracked MemKeys-repo enhancement = **ISI-8460**.
+   - **v1 resolution (option a — stopgap):** fold wing into the `entity.project` value
      namespace — the project id carries the wing (e.g. `contentremixer/<wing>`). Zero server
      change; keyed Fetch/Traverse still scope correctly because they key on `entity.project`.
      Rejected: (b) search `category` is search-scope-only and does not scope keyed reads.
-   - **Tracked enhancement (option c):** if per-wing *keyed* reads become a real requirement, add a
-     first-class `wing`/`devrel` entity key (or a generic labels map) to the MemKeys server keyset,
-     then widen the B1 client `Entity` struct + `Keys`. MemKeys-repo follow-up, not v1 scope.
+   - **Strategic direction (option c2 — MemKeys enhancement ISI-8460):** add a generic
+     client-assertable `entity.labels{}` / `attributes{}` map to the MemKeys server keyed filter
+     surface (one open-ended migration), then widen the B1 client `Entity` struct + `Keys`. New
+     usage domains (wing/devrel, marketing, other product lines) then need **no further schema
+     change**. Preferred over (c1) per-domain bespoke keys. B2 maps wing onto this once it lands;
+     until then B2 uses the (a) `entity.project` stopgap.
    - **Board steer (local-board, 2026-12-19): generality beyond the software-factory shape.** The
      board asked whether MemKeys handles metadata for usage sets *other than* a software factory,
      and if not, to consider MemKeys changes compatible with varied usage. Assessment against the

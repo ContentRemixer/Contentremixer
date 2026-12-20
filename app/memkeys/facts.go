@@ -50,8 +50,10 @@ import (
 // The board chose to store full bodies. That carries a privacy caveat for the
 // free-text members (reviewer feedback, prose drafts), owned by WS B6
 // (ISI-8456). B2 provides the seam: BodyFilter is applied to every free-text
-// body before it leaves the process. v1 ships it nil (identity, full body);
-// B6 plugs its redaction policy in without touching any write point.
+// body before it leaves the process. B6 now plugs RedactSecrets in as the
+// NewRecorder default (see redact.go) — credential-shaped substrings are
+// scrubbed before storage — without touching any write point. A caller can set
+// r.BodyFilter = nil to store verbatim.
 //
 // # Best-effort / fail-open
 //
@@ -98,11 +100,16 @@ type Recorder struct {
 
 // NewRecorder builds a Recorder over a MemKeys client. project is the
 // entity.project base ("" defaults to Project); log may be nil (no logging).
+//
+// BodyFilter defaults to RedactSecrets (WS B6 / ISI-8456): every free-text body
+// is secret-scrubbed before storage, honoring the full-body privacy caveat
+// (contract §3 decision #3). A caller that wants verbatim storage can set
+// r.BodyFilter = nil after construction.
 func NewRecorder(client storer, project string, log *slog.Logger) *Recorder {
 	if strings.TrimSpace(project) == "" {
 		project = Project
 	}
-	return &Recorder{client: client, project: project, log: log, now: time.Now}
+	return &Recorder{client: client, project: project, log: log, now: time.Now, BodyFilter: RedactSecrets}
 }
 
 // Target carries what a transition knows about the content being recorded.

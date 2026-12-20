@@ -50,6 +50,7 @@ type Client struct {
 	baseURL string
 	tokens  TokenSource
 	http    *http.Client
+	metrics *Metrics
 }
 
 // Option configures a Client.
@@ -69,6 +70,12 @@ func WithTimeout(d time.Duration) Option {
 	return func(c *Client) { c.http = &http.Client{Timeout: d} }
 }
 
+// WithMetrics supplies the OTel instrument set. The default is DefaultMetrics()
+// (global meter provider); a test passes an SDK-backed set to read counts back.
+func WithMetrics(m *Metrics) Option {
+	return func(c *Client) { c.metrics = m }
+}
+
 // NewClient builds a client for baseURL (e.g. "http://memkeys.memkeys.svc:3000")
 // authenticated by tokens. tokens may be nil for an unauthenticated local
 // server (tests); the live server rejects such calls with unauthenticated.
@@ -77,6 +84,7 @@ func NewClient(baseURL string, tokens TokenSource, opts ...Option) *Client {
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		tokens:  tokens,
 		http:    &http.Client{Timeout: DefaultTimeout},
+		metrics: DefaultMetrics(),
 	}
 	for _, o := range opts {
 		o(c)
@@ -90,7 +98,7 @@ func (c *Client) Store(ctx context.Context, env Envelope) (*StoreResult, error) 
 		return nil, err
 	}
 	var out StoreResult
-	if err := c.do(ctx, http.MethodPost, pathFacts, nil, env, &out); err != nil {
+	if err := c.do(ctx, opStore, http.MethodPost, pathFacts, nil, env, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -103,7 +111,7 @@ func (c *Client) Fetch(ctx context.Context, keys Keys) (*FetchResult, error) {
 		return nil, err
 	}
 	var out FetchResult
-	if err := c.do(ctx, http.MethodGet, pathFacts, q, nil, &out); err != nil {
+	if err := c.do(ctx, opFetch, http.MethodGet, pathFacts, q, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -117,7 +125,7 @@ func (c *Client) Search(ctx context.Context, query Query) (*SearchResult, error)
 		return nil, &InputError{"search needs a non-empty query"}
 	}
 	var out SearchResult
-	if err := c.do(ctx, http.MethodPost, pathSearch, nil, query.body(), &out); err != nil {
+	if err := c.do(ctx, opSearch, http.MethodPost, pathSearch, nil, query.body(), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -129,16 +137,22 @@ func (c *Client) Traverse(ctx context.Context, req TraverseRequest) (*TraverseRe
 		return nil, &InputError{"traverse needs start.id"}
 	}
 	var out TraverseResult
-	if err := c.do(ctx, http.MethodPost, pathTraverse, nil, req, &out); err != nil {
+	if err := c.do(ctx, opTraverse, http.MethodPost, pathTraverse, nil, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+func (c *Client) do(ctx context.Context, op operation, method, path string, query url.Values, body, out any) (err error) {
 	if c == nil || c.baseURL == "" {
 		return &InputError{"client not configured (empty base URL)"}
 	}
+
+	// Observability (WS B6): time the whole client-observed call and record
+	// latency + outcome once, success or failure. The guard above runs first so
+	// a nil client can never reach c.metrics.
+	start := time.Now()
+	defer func() { c.metrics.record(ctx, op, time.Since(start).Seconds(), err) }()
 
 	var rdr io.Reader
 	if body != nil {

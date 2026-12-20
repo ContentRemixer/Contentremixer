@@ -502,3 +502,27 @@ export interface UpdateIllustrationRequest {
 }
 
 export type UpdateAgentRequest = UpdateIllustrationRequest;
+
+// MemKeys "Prior work" panel (ISI-8455 WS B4): the read-only work-done history
+// for a draft — deliverables produced, reviewer feedback, decisions — mapped
+// from MemKeys facts recorded by the pipeline (B2, ISI-8453).
+export interface PriorWorkItem {
+  id: string;
+  /** Canonical MemKeys fact.type: outcome | decision | observation. */
+  type: string;
+  /** Conceptual label: deliverable | decision | feedback. */
+  kind: string;
+  event: string;
+  summary: string;
+  text?: string;
+  agent?: string;
+  detail?: Record<string, unknown>;
+  eventTime: string;
+}
+
+export interface PriorWorkResponse {
+  items: PriorWorkItem[];
+  /** false when MemKeys is unwired or unreachable — the panel says so rather
+   * than showing a misleading empty "no prior work". */
+  available: boolean;
+}

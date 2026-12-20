@@ -53,6 +53,7 @@ import { HistoryRail } from "./HistoryRail";
 import { ReviewThreadList } from "./ReviewThreadList";
 import { ScrubFindingsPanel } from "./ScrubFindingsPanel";
 import { IllustrationList } from "./IllustrationList";
+import { PriorWorkPanel } from "./PriorWorkPanel";
 import { RequestIllustrationDialog } from "./RequestIllustrationDialog";
 import { InsertDesignDialog } from "./InsertDesignDialog";
 import type { InsertPlacement } from "./InsertDesignDialog";
@@ -1198,6 +1199,9 @@ export function ContentDetailPage() {
                 ) : null}
               </TabsTrigger>
               <TabsTrigger value="history">History ({revisions.length})</TabsTrigger>
+              {/* MemKeys work-done history for this draft (ISI-8455 WS B4):
+                  deliverables, feedback, decisions. Read-only, loaded lazily. */}
+              <TabsTrigger value="prior-work">Prior work</TabsTrigger>
             </TabsList>
 
             {/* A directory-load failure disables @mention autocomplete in every
@@ -1363,6 +1367,10 @@ export function ContentDetailPage() {
                 onRestored={(updated) => void onRevisionRestored(updated)}
                 editable={editable}
               />
+            </TabsContent>
+
+            <TabsContent value="prior-work" className="mt-4">
+              <PriorWorkPanel contentId={id} />
             </TabsContent>
           </Tabs>
         </aside>

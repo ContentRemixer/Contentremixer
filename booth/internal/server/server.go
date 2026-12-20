@@ -14,6 +14,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	"github.com/ContentRemixer/Contentremixer/booth/auth"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/approve"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/content"
@@ -41,7 +42,17 @@ type Server struct {
 	refSecrets   *secrets.Writer
 	seeder       *seedissues.Seeder
 	skillPacksFS fs.FS
+	memkeys      *memkeys.Client
 	log          *slog.Logger
+}
+
+// WithMemKeys attaches the MemKeys read client (ISI-8455 WS B4) and returns the
+// Server for chaining. Like the other setters it keeps New's signature stable; a
+// nil client (no MEMKEYS_* env) leaves GET /v1/content/{id}/prior-work serving a
+// quiet "history unavailable" response rather than failing.
+func (s *Server) WithMemKeys(c *memkeys.Client) *Server {
+	s.memkeys = c
+	return s
 }
 
 // WithTutorialRuns attaches the P3-4 multi-skill orchestration store (ISI-7152)

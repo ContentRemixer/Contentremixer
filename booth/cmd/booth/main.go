@@ -192,6 +192,13 @@ func run() error {
 	approveStore := buildApproveStore(st, auditor, log)
 
 	srv := server.New(prov, st, scrape, contentStore, contentTestStore, promoteStore, approveStore, log)
+	// ISI-8455 (WS B4): MemKeys read client for the content "Prior work" panel.
+	// Same MEMKEYS_* env as the recorder above; nil (unwired) leaves the panel
+	// serving a quiet "history unavailable" response.
+	if memkeysReader := memkeys.ClientFromEnv(os.Getenv, "booth"); memkeysReader != nil {
+		srv = srv.WithMemKeys(memkeysReader)
+		log.Info("MemKeys prior-work panel enabled", slog.String("subject", "booth"))
+	}
 	// Multi-skill tutorial orchestration (ISI-7152, P3-4). Runs in-process with
 	// no external dependency, so it is always wired; the gate stamps RunContext.
 	// Owner from the session and reuses the P3-1 §6.3 predicate.

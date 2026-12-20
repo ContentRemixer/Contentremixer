@@ -24,6 +24,30 @@ const (
 // defaultSubject names the workload for the JWT sub claim when MEMKEYS_SUBJECT
 // is unset (e.g. "operator", "booth").
 func RecorderFromEnv(getenv func(string) string, defaultSubject string, log *slog.Logger) *Recorder {
+	client := clientFromEnv(getenv, defaultSubject)
+	if client == nil {
+		return nil
+	}
+	return NewRecorder(client, strings.TrimSpace(getenv(EnvProject)), log)
+}
+
+// RecallerFromEnv builds a best-effort Recaller (ISI-8454 / WS B3, the read side)
+// from the same MEMKEYS_* environment as RecorderFromEnv. It returns nil — a
+// valid no-op Recaller — when the wiring is absent, so a deployment without
+// MemKeys simply generates cold (exactly the pre-B3 behavior). The read side
+// mints the SAME token as the write side: the server scopes every read to the
+// JWT's company_id tenant floor, so no read-only key material is needed.
+func RecallerFromEnv(getenv func(string) string, defaultSubject string, log *slog.Logger) *Recaller {
+	client := clientFromEnv(getenv, defaultSubject)
+	if client == nil {
+		return nil
+	}
+	return NewRecaller(client, strings.TrimSpace(getenv(EnvProject)), log)
+}
+
+// clientFromEnv builds the shared MemKeys client from MEMKEYS_*, or nil when the
+// base URL, secret, or company id is absent (an unconfigured deployment).
+func clientFromEnv(getenv func(string) string, defaultSubject string) *Client {
 	base := strings.TrimSpace(getenv(EnvBaseURL))
 	secret := strings.TrimSpace(getenv(EnvSecret))
 	company := strings.TrimSpace(getenv(EnvCompanyID))
@@ -34,10 +58,9 @@ func RecorderFromEnv(getenv func(string) string, defaultSubject string, log *slo
 	if subject == "" {
 		subject = defaultSubject
 	}
-	client := NewClient(base, &HS256TokenSource{
+	return NewClient(base, &HS256TokenSource{
 		Secret:    []byte(secret),
 		CompanyID: company,
 		Subject:   subject,
 	})
-	return NewRecorder(client, getenv(EnvProject), log)
 }

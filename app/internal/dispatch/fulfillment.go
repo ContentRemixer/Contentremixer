@@ -95,6 +95,15 @@ type FulfillmentOrder struct {
 	// Empty when the draft has no baseline revision (pre-ISI-8179 rows / a draft
 	// never edited); the fulfiller simply omits the section.
 	OriginalBody string
+	// MemoryContext is the recalled prior-work conditioning block (ISI-8454 / WS
+	// B3): prior decisions, reviewer feedback, and already-delivered items for
+	// this DevRel + content, read from MemKeys BEFORE generation and injected so
+	// the agent builds on earlier runs instead of starting cold. Empty when memory
+	// is unconfigured, unreachable, or has nothing (fail-open: recall never blocks
+	// a fulfillment). The ContentFulfiller folds it into the writer's Notes; the
+	// media fulfiller ignores it in v1 (image generation does not consume prose
+	// memory, and its brief has a fixed parse contract — a later WS can inject it).
+	MemoryContext string
 	// Conversation is the full assigned-comment thread discussion, oldest-first
 	// (ISI-8263 / WS3: "plus the conversation") — the root comment and all its
 	// replies, including the agent's own prior deliverables. Populated for a
@@ -232,6 +241,15 @@ func fulfillNotes(order FulfillmentOrder) string {
 	}
 	if len(order.Conversation) > 0 {
 		appendSection(&b, "Conversation so far (oldest first)", renderConversation(order.Conversation))
+	}
+	// ISI-8454 (WS B3): the recalled prior-work block is already fully-formed
+	// Markdown (its own headings), so it is appended whole rather than wrapped in
+	// an appendSection label. Empty on a fail-open miss or a first run.
+	if mc := strings.TrimSpace(order.MemoryContext); mc != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(mc)
 	}
 	return b.String()
 }

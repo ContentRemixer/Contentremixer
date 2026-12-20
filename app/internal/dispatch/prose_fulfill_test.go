@@ -71,6 +71,46 @@ func TestContentFulfiller_OverProseWriter(t *testing.T) {
 	}
 }
 
+// TestContentFulfiller_InjectsMemoryContext asserts the ISI-8454 (WS B3)
+// recalled prior-work block reaches the generator prompt — the writer-
+// conditioning contract. An empty MemoryContext (fail-open / cold run) must add
+// nothing (the pre-B3 prompt), so both cases are checked.
+func TestContentFulfiller_InjectsMemoryContext(t *testing.T) {
+	const memory = "## Memory: prior work for this content\n### Prior decisions (honor these)\n- ship as a how-to"
+
+	t.Run("present", func(t *testing.T) {
+		gen := &captureGen{reply: "ok"}
+		f := ContentFulfiller{Writer: &writer.ProseWriter{Generate: gen}}
+		_, err := f.Fulfill(context.Background(), FulfillmentOrder{
+			Kind:          appcontent.KindContent,
+			Brief:         "Write the intro.",
+			MemoryContext: memory,
+		})
+		if err != nil {
+			t.Fatalf("Fulfill: %v", err)
+		}
+		if !strings.Contains(gen.got.Prompt, "ship as a how-to") {
+			t.Errorf("recalled memory not injected into prompt:\n%s", gen.got.Prompt)
+		}
+	})
+
+	t.Run("empty-is-cold", func(t *testing.T) {
+		gen := &captureGen{reply: "ok"}
+		f := ContentFulfiller{Writer: &writer.ProseWriter{Generate: gen}}
+		_, err := f.Fulfill(context.Background(), FulfillmentOrder{
+			Kind:  appcontent.KindContent,
+			Brief: "Write the intro.",
+			// MemoryContext empty (fail-open / first run)
+		})
+		if err != nil {
+			t.Fatalf("Fulfill: %v", err)
+		}
+		if strings.Contains(gen.got.Prompt, "Memory: prior work") {
+			t.Errorf("empty memory should add no section:\n%s", gen.got.Prompt)
+		}
+	})
+}
+
 // TestProseWriter_NoFormatGate asserts the ProseWriter does not inherit the
 // recycle writer's format gate: an empty RunContext.OutputFormat must succeed.
 // This is the unit-level twin of the integration guard above.

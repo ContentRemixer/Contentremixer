@@ -155,6 +155,12 @@ type Consumer struct {
 	// *memkeys.Recorder is a valid no-op (unconfigured deployment), and the record
 	// is best-effort / fail-open: it is never allowed to fail the fulfillment.
 	Facts *memkeys.Recorder
+	// Memory reads prior facts for the request's content + DevRel BEFORE the
+	// fulfiller generates (ISI-8454 / WS B3) and injects them into the work order
+	// so the agent is conditioned on earlier decisions, feedback, and deliverables.
+	// A nil *memkeys.Recaller is a valid no-op (unconfigured deployment), and the
+	// read is best-effort / fail-open: a miss or outage never blocks generation.
+	Memory *memkeys.Recaller
 }
 
 // Start runs the loop until ctx is cancelled (AC7). It ticks on PollInterval,
@@ -412,6 +418,13 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 	// fail-closed delivery gate: missing context must never block a fulfillment.
 	currentBody, originalBody, conversation := c.loadFulfillmentContext(ctx, req)
 
+	// ISI-8454 (WS B3): recall prior facts for this content + DevRel and inject
+	// them so the agent generates conditioned on earlier decisions, reviewer
+	// feedback, and already-delivered work (dedup). The Brief is the semantic
+	// query. Fail-open: a nil recaller or a MemKeys miss returns "" and the
+	// fulfillment proceeds cold, exactly as before B3.
+	memoryContext := c.recall(ctx, req)
+
 	order := dispatch.FulfillmentOrder{
 		RequestID:     req.ID,
 		ContentID:     req.ContentID,
@@ -429,6 +442,8 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		CurrentBody:  currentBody,
 		OriginalBody: originalBody,
 		Conversation: conversation,
+		// ISI-8454 (WS B3): recalled prior-work conditioning (fail-open "").
+		MemoryContext: memoryContext,
 	}
 	deliverable, err := fulfiller.Fulfill(ctx, order)
 	if err != nil {
@@ -615,6 +630,18 @@ func (c *Consumer) recordDeliverable(ctx context.Context, req appcontent.Illustr
 	}
 	c.Facts.Deliverable(ctx, memkeys.EventWriterDraftDelivered, t,
 		memkeys.Body{Summary: d.Title, Text: d.Prose, Detail: detail})
+}
+
+// recall reads prior facts for the request's content + DevRel and returns a
+// conditioning block to inject into the work order (ISI-8454 / WS B3). The Brief
+// is the semantic-search query. A nil Memory recaller is a no-op returning "";
+// the read is best-effort / fail-open inside the Recaller, so this never errors
+// and never blocks the fulfillment — the worst case is an empty block (cold
+// generation, exactly the pre-B3 behavior). The Target mirrors recordDeliverable
+// so recall keys exactly what the write side wrote.
+func (c *Consumer) recall(ctx context.Context, req appcontent.IllustrationRequest) string {
+	t := memkeys.Target{ContentID: req.ContentID, Run: req.ID, Agent: req.AssignedAgent}
+	return c.Memory.Recall(ctx, t, req.Brief)
 }
 
 // storeDesignAsset persists a design deliverable's image onto the request's

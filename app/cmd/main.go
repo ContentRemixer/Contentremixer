@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"flag"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -537,6 +538,14 @@ func main() {
 				if memkeysRecorder != nil {
 					setupLog.Info("MemKeys fact recording enabled", "subject", "operator")
 				}
+				// ISI-8454 (WS B3): best-effort MemKeys recaller for writer
+				// conditioning — reads prior facts BEFORE generation. nil under the
+				// same unset-MEMKEYS_* condition as the recorder → the consumer
+				// generates cold. Debug logging via the controller logger's sink.
+				memkeysRecaller := memkeys.RecallerFromEnv(os.Getenv, "operator", slog.Default())
+				if memkeysRecaller != nil {
+					setupLog.Info("MemKeys recall conditioning enabled", "subject", "operator")
+				}
 				consumer := &fulfill.Consumer{
 					Store:           contentStore,
 					Fulfiller:       contentFulfiller,
@@ -550,6 +559,9 @@ func main() {
 					// ISI-8453 (WS B2): record delivered work artifacts in MemKeys.
 					// nil (no MEMKEYS_* env, e.g. before WS B5) → no-op.
 					Facts: memkeysRecorder,
+					// ISI-8454 (WS B3): condition the writer on recalled prior work.
+					// nil → cold generation (fail-open).
+					Memory: memkeysRecaller,
 				}
 				if err := mgr.Add(consumer); err != nil {
 					setupLog.Error(err, "unable to add fulfillment consumer")

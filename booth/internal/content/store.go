@@ -32,6 +32,7 @@ import (
 	"time"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	"github.com/ContentRemixer/Contentremixer/booth/auth"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/audit"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/authz"
@@ -144,6 +145,10 @@ type Repository interface {
 type Store struct {
 	db      Repository
 	auditor audit.Logger
+	// Facts records review feedback (request-changes / reject) as a MemKeys fact
+	// (ISI-8453 / WS B2). Set post-construction in main; nil is a valid no-op, and
+	// the record is best-effort / fail-open (never fails the send-back).
+	Facts *memkeys.Recorder
 }
 
 // New builds a gating Store over the content persistence and the audit logger.
@@ -1362,6 +1367,12 @@ func (s *Store) UpdateIllustrationRequest(ctx context.Context, sess auth.Session
 			return appcontent.IllustrationRequest{}, fmt.Errorf("%w: request %s is no longer delivered", ErrBadRequest, id)
 		}
 		s.audit(ctx, sess, verbUpdate, kindIllustration, id, true)
+		// ISI-8453 (WS B2): record the rework reason as a MemKeys feedback fact so
+		// a later run working the same content recalls why it was sent back. The
+		// request id is the run key; Content.ID rides in the body. Best-effort.
+		s.Facts.Feedback(ctx, memkeys.EventReviewRequestChanges,
+			memkeys.Target{ContentID: r.ContentID, Run: r.ID, Agent: sess.Subject},
+			memkeys.Body{Summary: "request-changes on " + string(r.Kind), Text: req.Feedback})
 		return s.db.GetIllustrationRequest(ctx, id)
 	}
 	// Result callback (ISI-7820): a deliverable is only meaningful on the move

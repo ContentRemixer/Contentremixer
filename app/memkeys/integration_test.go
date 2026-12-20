@@ -6,7 +6,7 @@
 //	MEMKEYS_BASE_URL=http://memkeys.memkeys.svc:3000 \
 //	MEMKEYS_RUN_TOKEN_SECRET=<secret> \
 //	MEMKEYS_COMPANY_ID=<contentremixer tenant> \
-//	go test -tags memkeys_integration ./internal/memkeys/ -run Integration -v
+//	go test -tags memkeys_integration ./memkeys/ -run Integration -v
 //
 // Skips (does not fail) when the env is absent, so it is safe in CI without the
 // secret wired.

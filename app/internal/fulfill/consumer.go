@@ -33,6 +33,7 @@ import (
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 )
 
 const (
@@ -149,6 +150,11 @@ type Consumer struct {
 	// Now returns the current time for the claim→deliver latency measurement;
 	// zero → time.Now. Injected so tests can assert a deterministic duration.
 	Now func() time.Time
+	// Facts records a work-done fact in MemKeys when a deliverable is delivered
+	// (ISI-8453 / WS B2) — the agent prose reply or the media asset. A nil
+	// *memkeys.Recorder is a valid no-op (unconfigured deployment), and the record
+	// is best-effort / fail-open: it is never allowed to fail the fulfillment.
+	Facts *memkeys.Recorder
 }
 
 // Start runs the loop until ctx is cancelled (AC7). It ticks on PollInterval,
@@ -433,6 +439,9 @@ func (c *Consumer) handleRow(ctx context.Context, req appcontent.IllustrationReq
 		c.requeue(ctx, req, claimedAt, err)
 		return
 	}
+	// ISI-8453 (WS B2): record the produced work artifact in MemKeys. Best-effort
+	// / fail-open — a memory write must never undo a delivered fulfillment.
+	c.recordDeliverable(ctx, req, deliverable)
 	// S5: a delivered row closes its claim→deliver latency with the delivered
 	// outcome, and records the in_progress→delivered run-lifecycle transition
 	// (ISI-8336).
@@ -585,6 +594,27 @@ func (c *Consumer) deliver(ctx context.Context, req appcontent.IllustrationReque
 		c.Log.Info("fulfillment: row no longer in_progress at delivery; leaving as-is", "requestID", req.ID)
 	}
 	return nil
+}
+
+// recordDeliverable logs the delivered work artifact as a MemKeys deliverable
+// fact (ISI-8453 / WS B2). A media (design/video) deliverable records the asset;
+// a content/review deliverable records the agent's prose. The request id is the
+// per-execution run key; Content.ID rides in the body (there is no content
+// entity key — see memkeys/facts.go). A nil Facts recorder makes this a no-op.
+func (c *Consumer) recordDeliverable(ctx context.Context, req appcontent.IllustrationRequest, d dispatch.Deliverable) {
+	t := memkeys.Target{ContentID: req.ContentID, Run: req.ID, Agent: req.AssignedAgent}
+	detail := map[string]any{"kind": string(req.Kind)}
+	if d.Model != "" {
+		detail["model"] = d.Model
+	}
+	if d.AssetURL != "" {
+		detail["asset_url"] = d.AssetURL
+		c.Facts.Deliverable(ctx, memkeys.EventMediaAssetDelivered, t,
+			memkeys.Body{Summary: "delivered " + string(req.Kind) + " asset", Detail: detail})
+		return
+	}
+	c.Facts.Deliverable(ctx, memkeys.EventWriterDraftDelivered, t,
+		memkeys.Body{Summary: d.Title, Text: d.Prose, Detail: detail})
 }
 
 // storeDesignAsset persists a design deliverable's image onto the request's

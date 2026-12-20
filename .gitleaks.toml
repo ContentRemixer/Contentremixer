@@ -20,8 +20,14 @@ The Booth AuthN tests (P3-2, ISI-7150) likewise embed a fixed 32-byte
 session-signing key so HMAC token round-trips are deterministic — a test
 constant, not a credential. Scoped to the test files so a real leak in
 production code anywhere still fails the gate.
+
+The MemKeys body scrubber tests (WS B6, ISI-8456) are the same category as
+the checker scrubber: redact_test.go embeds fake ghp_* PATs, curl auth
+headers, and a shaped JWT to prove RedactSecrets catches and masks them
+before a content body is stored in MemKeys. Test fixtures, not credentials.
 """
 paths = [
   '''app/internal/pipeline/checker/.*_test\.go$''',
   '''booth/.*_test\.go$''',
+  '''app/memkeys/.*_test\.go$''',
 ]

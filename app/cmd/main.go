@@ -48,6 +48,7 @@ import (
 	"github.com/ContentRemixer/Contentremixer/app/internal/rag/retrieve"
 	"github.com/ContentRemixer/Contentremixer/app/internal/rag/store"
 	opwebhook "github.com/ContentRemixer/Contentremixer/app/internal/webhook"
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -528,6 +529,14 @@ func main() {
 						Log:       dispatchLog,
 					}
 				}
+				// ISI-8453 (WS B2): best-effort MemKeys recorder for delivered
+				// work artifacts. nil when MEMKEYS_* is unset (e.g. before WS B5
+				// wires the issuer secret + egress) → the consumer simply does not
+				// record. Logging is left to the recorder's swallow path (nil slog).
+				memkeysRecorder := memkeys.RecorderFromEnv(os.Getenv, "operator", nil)
+				if memkeysRecorder != nil {
+					setupLog.Info("MemKeys fact recording enabled", "subject", "operator")
+				}
 				consumer := &fulfill.Consumer{
 					Store:           contentStore,
 					Fulfiller:       contentFulfiller,
@@ -538,6 +547,9 @@ func main() {
 					Log:             ctrl.Log.WithName("fulfill"),
 					Metrics:         fulfill.DefaultMetrics(),
 					DispatchMetrics: dispatchMetrics,
+					// ISI-8453 (WS B2): record delivered work artifacts in MemKeys.
+					// nil (no MEMKEYS_* env, e.g. before WS B5) → no-op.
+					Facts: memkeysRecorder,
 				}
 				if err := mgr.Add(consumer); err != nil {
 					setupLog.Error(err, "unable to add fulfillment consumer")

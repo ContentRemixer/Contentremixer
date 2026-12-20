@@ -25,6 +25,7 @@ import (
 	appv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	apptest "github.com/ContentRemixer/Contentremixer/app/contenttest"
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	apppromote "github.com/ContentRemixer/Contentremixer/app/promote"
 
 	"github.com/ContentRemixer/Contentremixer/app/review"
@@ -166,6 +167,16 @@ func run() error {
 		}
 	}
 
+	// ISI-8453 (WS B2): best-effort MemKeys recorder for pipeline work-done facts
+	// (review request-changes feedback, publish). nil when MEMKEYS_* is unset
+	// (e.g. before WS B5 wires the issuer secret + egress) → no recording. Set on
+	// the content store here; the DraftGate gets the same recorder below.
+	memkeysRecorder := memkeys.RecorderFromEnv(os.Getenv, "booth", log)
+	if contentStore != nil && memkeysRecorder != nil {
+		contentStore.Facts = memkeysRecorder
+		log.Info("MemKeys fact recording enabled", slog.String("subject", "booth"))
+	}
+
 	// Interactive content-test + persona-validate surface (ISI-7359): wired only
 	// when the review store (StyleProfile rows) AND a LiteLLM gateway are both
 	// configured. Without either, the routes are absent.
@@ -192,7 +203,9 @@ func run() error {
 	if contentStore != nil {
 		if token := os.Getenv("BOOTH_GITHUB_TOKEN"); token != "" {
 			publisher := approve.NewGitHubPublisher(token, os.Getenv("BOOTH_GITHUB_API_URL"))
-			srv = srv.WithDraftPublish(approve.NewDraftGate(contentStore, publisher, auditor))
+			gate := approve.NewDraftGate(contentStore, publisher, auditor)
+			gate.Facts = memkeysRecorder // ISI-8453 (WS B2): record publishes; nil = no-op
+			srv = srv.WithDraftPublish(gate)
 			log.Info("approval→publish enabled")
 		} else {
 			log.Info("approval→publish disabled: BOOTH_GITHUB_TOKEN not set")

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	"github.com/ContentRemixer/Contentremixer/booth/auth"
 	"github.com/ContentRemixer/Contentremixer/booth/internal/audit"
 	bcontent "github.com/ContentRemixer/Contentremixer/booth/internal/content"
@@ -47,12 +48,31 @@ type DraftGate struct {
 	drafts    draftStore
 	publisher Publisher
 	auditor   audit.Logger
+	// Facts records a publish as a MemKeys deliverable fact (ISI-8453 / WS B2).
+	// Set post-construction in main; nil is a valid no-op, and the record is
+	// best-effort / fail-open — the PR is already open and recorded, so a memory
+	// write must never fail the published draft.
+	Facts *memkeys.Recorder
 }
 
 // NewDraftGate builds the publish action. drafts is the content gating store,
 // publisher opens the PR, auditor records the §6.4 decision.
 func NewDraftGate(drafts draftStore, publisher Publisher, auditor audit.Logger) *DraftGate {
 	return &DraftGate{drafts: drafts, publisher: publisher, auditor: auditor}
+}
+
+// recordPublish logs a published draft as a MemKeys deliverable fact. Content.ID
+// rides in the body; the origin issue ("owner/name#N") becomes entity.issue and
+// the PR URL entity.pr when known. Best-effort / nil-safe.
+func (g *DraftGate) recordPublish(ctx context.Context, sess auth.Session, c appcontent.Content, prURL string) {
+	t := memkeys.Target{ContentID: c.ID, PR: prURL, Agent: sess.Subject}
+	if c.Origin != nil && c.Origin.Issue > 0 && strings.Contains(strings.Trim(c.Origin.Repo, "/"), "/") {
+		t.Issue = fmt.Sprintf("%s#%d", strings.Trim(c.Origin.Repo, "/"), c.Origin.Issue)
+	}
+	g.Facts.Deliverable(ctx, memkeys.EventPublished, t, memkeys.Body{
+		Summary: "published: " + c.Title,
+		Detail:  map[string]any{"target_repo": c.TargetRepo, "target_path": c.TargetPath, "pr_url": prURL},
+	})
 }
 
 // PublishDraftResult is the POST /v1/content/{id}/publish response.
@@ -191,6 +211,8 @@ func (g *DraftGate) PublishDraft(ctx context.Context, sess auth.Session, id stri
 	}
 
 	g.audit(ctx, sess, id, true)
+	// ISI-8453 (WS B2): record the publish as a MemKeys deliverable fact.
+	g.recordPublish(ctx, sess, c, res.PRURL)
 	return PublishDraftResult{
 		ContentID:  c.ID,
 		Repo:       repo,
@@ -230,6 +252,8 @@ func (g *DraftGate) publishIssueForm(ctx context.Context, sess auth.Session, c a
 	}
 
 	g.audit(ctx, sess, c.ID, true)
+	// ISI-8453 (WS B2): record the publish as a MemKeys deliverable fact.
+	g.recordPublish(ctx, sess, c, url)
 	return PublishDraftResult{
 		ContentID: c.ID,
 		Repo:      repo,

@@ -14,6 +14,10 @@ COPY internal/ internal/
 # The recycle terminus deposits ContentDrafts through it (C2, ISI-7969), so the
 # operator binary now imports it and the package must be in the build context.
 COPY content/ content/
+# memkeys/ holds the MemKeys fact recorder (app/memkeys, WS B2 ISI-8453). The
+# fulfill consumer and cmd/main.go now import it to record work-done facts at
+# pipeline transitions, so the package must be in the build context.
+COPY memkeys/ memkeys/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64     go build -a -ldflags "-X main.version=" -o manager cmd/main.go
 
 # Runtime: alpine instead of distroless/static (ISI-7191). The recycle

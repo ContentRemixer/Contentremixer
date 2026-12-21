@@ -16,6 +16,7 @@ import type {
   CreateReviewRequest,
   IllustrationRequest,
   PublishDraftResult,
+  PriorWorkResponse,
   MentionDirectory,
   Revision,
   ReviewThread,
@@ -134,6 +135,12 @@ export const contentApi = {
     api
       .post<ReviewVerdict[] | null>(`/v1/content/${encodeURIComponent(id)}/verdicts`, body)
       .then(arr),
+
+  // MemKeys work-done history for this draft (ISI-8455 WS B4): deliverables,
+  // feedback, decisions. available:false means MemKeys is unwired/unreachable —
+  // the panel surfaces that rather than a misleading empty state.
+  priorWork: (id: string) =>
+    api.get<PriorWorkResponse>(`/v1/content/${encodeURIComponent(id)}/prior-work`),
 
   listIllustrationRequests: (contentId: string) =>
     api

@@ -37,6 +37,8 @@ func (s *Server) mountContent(mux *http.ServeMux) {
 	mux.Handle("DELETE /v1/content/{id}", s.protect(s.deleteContent))
 	mux.Handle("POST /v1/content/{id}/findings/waive", s.protect(s.waiveFinding))
 	// ISI-8179 S1: Google-Docs-style revision history for a draft.
+	// ISI-8455 (WS B4): read-only MemKeys work-done history for this draft.
+	mux.Handle("GET /v1/content/{id}/prior-work", s.protect(s.contentPriorWork))
 	mux.Handle("GET /v1/content/{id}/revisions", s.protect(s.listRevisions))
 	mux.Handle("GET /v1/content/{id}/revisions/{revId}", s.protect(s.getRevision))
 	mux.Handle("POST /v1/content/{id}/revisions/{revId}/restore", s.protect(s.restoreRevision))

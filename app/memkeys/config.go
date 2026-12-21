@@ -24,7 +24,7 @@ const (
 // defaultSubject names the workload for the JWT sub claim when MEMKEYS_SUBJECT
 // is unset (e.g. "operator", "booth").
 func RecorderFromEnv(getenv func(string) string, defaultSubject string, log *slog.Logger) *Recorder {
-	client := clientFromEnv(getenv, defaultSubject)
+	client := ClientFromEnv(getenv, defaultSubject)
 	if client == nil {
 		return nil
 	}
@@ -38,16 +38,21 @@ func RecorderFromEnv(getenv func(string) string, defaultSubject string, log *slo
 // mints the SAME token as the write side: the server scopes every read to the
 // JWT's company_id tenant floor, so no read-only key material is needed.
 func RecallerFromEnv(getenv func(string) string, defaultSubject string, log *slog.Logger) *Recaller {
-	client := clientFromEnv(getenv, defaultSubject)
+	client := ClientFromEnv(getenv, defaultSubject)
 	if client == nil {
 		return nil
 	}
 	return NewRecaller(client, strings.TrimSpace(getenv(EnvProject)), log)
 }
 
-// clientFromEnv builds the shared MemKeys client from MEMKEYS_*, or nil when the
-// base URL, secret, or company id is absent (an unconfigured deployment).
-func clientFromEnv(getenv func(string) string, defaultSubject string) *Client {
+// ClientFromEnv builds the shared MemKeys client from the MEMKEYS_* environment,
+// or nil when the base URL, secret, or company id is absent (an unconfigured
+// deployment). RecorderFromEnv (write side) and RecallerFromEnv (B3 read side)
+// both wrap it; it is also the read-side entry point for a bare client — the
+// booth "prior work" panel (WS B4, ISI-8455) needs the raw Fetch/Search, and
+// being exported it is reachable cross-module from booth. defaultSubject names
+// the workload for the JWT sub claim when MEMKEYS_SUBJECT is unset.
+func ClientFromEnv(getenv func(string) string, defaultSubject string) *Client {
 	base := strings.TrimSpace(getenv(EnvBaseURL))
 	secret := strings.TrimSpace(getenv(EnvSecret))
 	company := strings.TrimSpace(getenv(EnvCompanyID))

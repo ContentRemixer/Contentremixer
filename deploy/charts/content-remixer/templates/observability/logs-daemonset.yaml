@@ -1,0 +1,225 @@
+{{- if and .Values.observability.enabled .Values.observability.logsAgent.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $o := .Values.observability }}
+{{- $la := $o.logsAgent }}
+{{- $hasExporter := ne (trim $o.otlpEndpoint) "" }}
+{{- $exporter := ternary "otlphttp/export" "debug" $hasExporter }}
+{{- $hasAuth := and $o.otlpAuthHeaderSecret $o.otlpAuthHeaderKey }}
+{{- $labels := include "content-remixer.componentLabels" (dict "ctx" . "name" $la.name "component" "telemetry-log-agent") }}
+# Per-node LOG agent (ISI-8348 multi-node log coverage; ISI-8509-f ports it from
+# the k8squad collector overlay so the chart has no Layer-B log-coverage
+# regression). One pod per node tails that node's /var/log/pods for this
+# namespace's pods and ships the shaped logs straight to the OTLP backend,
+# closing the single-replica main Collector's node-local filelog blind spot.
+# When this renders, the main Collector's filelog is removed
+# (observability.collector.logCollection=false) so there is exactly ONE filelog
+# path cluster-wide — no duplicate ingestion. Reuses the Collector's
+# ServiceAccount + ClusterRole (collector.yaml); no new RBAC.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-logs-config
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  logs-daemonset-config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      # Node pod logs — identical parsing to the main Collector's filelog so the
+      # shaped output is the same regardless of which path a log took.
+      filelog/contentremixer:
+        include:
+          - /var/log/pods/{{ $ns }}_*/*/*.log
+        exclude:
+          # Never ingest our own logs or the main Collector's — feedback loop.
+          - /var/log/pods/{{ $ns }}_{{ $la.name }}-*/*/*.log
+          - /var/log/pods/{{ $ns }}_{{ $o.collector.name }}-*/*/*.log
+        start_at: end
+        include_file_path: true
+        retry_on_failure:
+          enabled: true
+        operators:
+          - type: container
+            id: cri-parser
+            format: auto
+            add_metadata_from_filepath: true
+          - type: json_parser
+            id: body-json
+            if: 'body matches "^\\s*[{]"'
+            parse_from: body
+            parse_to: attributes
+          - type: severity_parser
+            id: level-sev
+            if: 'attributes["level"] != nil'
+            parse_from: attributes["level"]
+
+    processors:
+      # MUST be FIRST — back-pressure before OOM.
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      # filter.node_from_env_var scopes the pod informer to THIS node's pods
+      # (DaemonSet efficiency — no cluster-wide pod cache per node). Associates
+      # by the pod identity the container operator lifted from the file path.
+      k8sattributes:
+        auth_type: serviceAccount
+        passthrough: false
+        filter:
+          node_from_env_var: KUBE_NODE_NAME
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - k8s.pod.name
+            - k8s.deployment.name
+            - k8s.node.name
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.name
+              - from: resource_attribute
+                name: k8s.namespace.name
+      resource/multiservice:
+        attributes:
+    {{- range $k, $v := $o.resourceAttributes }}
+          - key: {{ $k }}
+            value: {{ $v | quote }}
+            action: upsert
+    {{- end }}
+      # Promote the zap/slog message to the log body and stamp event.name —
+      # identical to the main Collector's transform/logs.
+      transform/logs:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(body, attributes["msg"]) where attributes["msg"] != nil
+              - set(attributes["event.name"], attributes["msg"]) where attributes["event.name"] == nil and attributes["msg"] != nil
+      # PII defence-in-depth — same policy as the main Collector, so direct-to-
+      # backend egress is held to the same redaction bar.
+      redaction/pii:
+        allow_all_keys: true
+        blocked_values:
+          - "[\\w.%+-]+@[\\w.-]+\\.[A-Za-z]{2,}"
+          - "\\+?\\d[\\d ()-]{7,}\\d"
+      # MUST be LAST — amortise export.
+      batch:
+        timeout: 5s
+
+    exporters:
+    {{- if $hasExporter }}
+      otlphttp/export:
+        endpoint: {{ $o.otlpEndpoint | quote }}
+      {{- if $hasAuth }}
+        headers:
+          Authorization: "${env:OTLP_AUTH_HEADER}"
+      {{- end }}
+    {{- else }}
+      # otlpEndpoint is empty: logs are collected and dropped (no egress).
+      debug:
+        verbosity: basic
+    {{- end }}
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        logs:
+          receivers: [filelog/contentremixer]
+          processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]
+          exporters: [{{ $exporter }}]
+---
+# SECURITY NOTE (Trivy KSV-0023 "hostPath volumes mounted"): the /var/log/pods
+# hostPath below is unavoidable for a node log-collector (the containerd CRI log
+# sink). Bounded: read-only mount, non-root uid 10001, readOnlyRootFilesystem,
+# drop-ALL caps, no privilege escalation, include glob scoped to this
+# namespace's pods. Accepted exception in the root .trivyignore (KSV-0023).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $la.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $la.name }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $o.collector.name }}
+      # Run on EVERY node (control-plane included) so a producer rescheduled
+      # anywhere is still captured. The filelog include glob is scoped to this
+      # namespace's pods, so tolerating all taints does not widen ingestion.
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: otel-logs
+          # Same pinned contrib distro as the main Collector — keep both in
+          # lockstep (a Collector bump can change config schema).
+          image: {{ include "content-remixer.collectorImage" . }}
+          imagePullPolicy: {{ $o.collector.image.pullPolicy }}
+          args: ["--config=/etc/otel/logs-daemonset-config.yaml"]
+          env:
+            - name: GOMEMLIMIT
+              value: {{ $la.goMemLimit | quote }}
+            # k8sattributes scopes its pod informer to THIS node.
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            {{- if $hasAuth }}
+            - name: OTLP_AUTH_HEADER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $o.otlpAuthHeaderSecret }}
+                  key: {{ $o.otlpAuthHeaderKey }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+              readOnly: true
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            {{- toYaml $la.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: otel-logs-config
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+{{- end }}

@@ -1,0 +1,156 @@
+# k8squad-equivalence preset (ISI-8509-f).
+#
+# `helm template -f ci/k8squad-values.yaml` reproduces the resource set that
+# `kubectl kustomize deploy/overlays/k8squad-test` renders today, MINUS the two
+# things rev2 intentionally drops:
+#   * ksquad-run-gc        — the k8squad-specific terminal-run GC CronJob
+#                            (ksquad.io is the k8squad product CRD, not ours).
+#   * substrate-control-plane — the in-house substrate control plane; rev2
+#                            targets the UPSTREAM Agent Substrate instead, so
+#                            the chart never renders it (its ActorTemplate /
+#                            WorkerPool / EgressPolicy seam is gated OFF here).
+#
+# The equivalence CI job (.github/workflows/content-remixer-chart-ci.yml ->
+# .github/scripts/chart-kustomize-equivalence.py) diffs this render against the
+# filtered overlay and FAILS on any inventory drift — the no-Layer-B-regression
+# guard documented in docs/design/isi-8530-chart-kustomize-equivalence.md.
+#
+# Image tags below pin to the overlay's CURRENT pins so the render matches it
+# one-to-one today; the equivalence comparator normalises image tags/digests,
+# so this file does NOT have to be re-pinned every time the overlay bumps a
+# deploy sha. It IS the k8squad deployment preset, not a CI-only fixture.
+
+imageRegistry: ghcr.io/contentremixer
+
+namespace:
+  name: contentremixer
+  create: true
+
+operator:
+  image:
+    tag: sha-0f12bfa7d7fe
+  # The overlay operator uses PAT auth (github-pat, via the skill-seed init),
+  # not a GitHub App — so no github-app env.
+  githubApp:
+    enabled: false
+  # Best-effort skill-pack pre-seed (the overlay's checkout-skill-seed init).
+  skillSeed:
+    enabled: true
+  # Deployment-specific connection env. The chart core wires only what it owns
+  # (POD_NAMESPACE, cert mount, optional github-app); the service endpoints that
+  # vary per deployment ride here, exactly as the overlay sets them. NB: the
+  # media/substrate dispatch env (SUBSTRATE_ENDPOINT / MEDIA_ACTOR_IMAGE /
+  # MEDIA_IMAGE_MODEL / FULFILL_CONCURRENCY) is intentionally ABSENT — rev2
+  # removed the in-house substrate-control-plane and relocates media
+  # fulfillment to the gated agentSubstrate.* seam (ISI-8430). That absence is
+  # a documented, sanctioned residual, not a regression.
+  extraEnv:
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.contentremixer.svc.cluster.local:4317
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: grpc
+    - name: OTEL_SERVICE_NAME
+      value: contentremixer-operator
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: service.namespace=contentremixer,deployment.environment=k8squad-test
+    - name: RECYCLE_CHECKOUT_PATH
+      value: /workspace/checkouts
+    - name: LITELLM_ENDPOINT
+      value: http://litellm.contentremixer.svc.cluster.local:4000
+    - name: LITELLM_DEFAULT_MODEL
+      value: default
+    - name: LITELLM_API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: litellm-credentials
+          key: apikey
+          optional: true
+    - name: PGVECTOR_DSN
+      valueFrom:
+        secretKeyRef:
+          name: pgvector-credentials
+          key: DSN
+          optional: true
+    - name: EMBED_DIM
+      value: "1024"
+
+booth:
+  enabled: true
+  image:
+    tag: sha-f2f2941a50f7
+  # BOOTH_SCRAPER_IMAGE env string — the scrape-job launcher reads it.
+  scraperImage: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+  # Deployment-specific booth env (OTEL export + insecure-cookie for the
+  # TLS-terminating edge), mirroring the overlay.
+  extraEnv:
+    - name: BOOTH_INSECURE_COOKIE
+      value: "true"
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.contentremixer.svc.cluster.local:4317
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: grpc
+    - name: OTEL_SERVICE_NAME
+      value: contentremixer-booth
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: service.namespace=contentremixer,deployment.environment=k8squad-test
+
+litellm:
+  enabled: true
+
+postgres:
+  enabled: true
+  storageClassName: local-path
+  storageSize: 5Gi
+
+# cert-manager issues the operator admission cert (Issuer + Certificate) and,
+# via exposure.tls.certManager, the public github-webhook serving cert — both
+# present in the overlay.
+certManager:
+  enabled: true
+  issuerName: contentremixer-selfsigned
+
+# Gateway API exposure via kgateway + MetalLB (the overlay's exposure.yaml).
+# hostname empty => the HTTPRoutes attach to all hostnames on the listener,
+# matching the overlay's host-less github-webhook / booth routes.
+exposure:
+  enabled: true
+  mode: gateway-api
+  hostname: ""
+  webhookPath: /github/webhook
+  tls:
+    enabled: true
+    secretName: github-webhook-tls
+    certManager:
+      enabled: true
+      issuerName: ""
+      # Host-less routes (hostname: "" above) but the serving cert carries the
+      # LAN host — exactly the overlay's decoupling (routes attach to all
+      # hostnames; the cert SAN is recycler.k8squad.test).
+      dnsNames:
+        - recycler.k8squad.test
+  gateway:
+    className: kgateway
+    name: contentremixer
+    boothTimeout: 300s
+
+# Full telemetry plane. otlpEndpoint stays empty so the render needs no
+# Dynatrace backend wired (the comparator treats the collector-config
+# ConfigMap data specially — see the equivalence doc); the overlay sources the
+# same endpoint from the out-of-band dynatrace-otlp Secret.
+observability:
+  enabled: true
+  resourceAttributes:
+    service.namespace: contentremixer
+  collector:
+    # Overlay topology (ISI-8348): the single main Collector does NOT tail
+    # node logs; a per-node DaemonSet (logsAgent below) does. Keep both in
+    # lockstep so there is exactly one filelog path cluster-wide.
+    logCollection: false
+  logsAgent:
+    enabled: true
+  postgresExporter:
+    enabled: true
+  networkPolicy:
+    enabled: true
+  memkeysNetworkPolicy:
+    enabled: false

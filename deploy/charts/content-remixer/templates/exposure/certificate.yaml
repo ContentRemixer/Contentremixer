@@ -3,6 +3,11 @@
 {{- if not (include "content-remixer.exposureIssuerName" .) }}
 {{- fail "exposure.tls.certManager.enabled requires an issuer: set exposure.tls.certManager.issuerName, or enable certManager (the operator self-signed Issuer). Otherwise set exposure.tls.certManager.enabled=false and supply exposure.tls.secretName out of band (BYO)." }}
 {{- end }}
+{{- /* Cert SAN(s): explicit certManager.dnsNames win (lets the serving cert
+carry a DNS name independent of the route/listener host — e.g. a LAN host for a
+host-less Gateway, as in the k8squad overlay). Fall back to exposure.hostname. */ -}}
+{{- $sans := .Values.exposure.tls.certManager.dnsNames }}
+{{- if not $sans }}{{- with .Values.exposure.hostname }}{{- $sans = list . }}{{- end }}{{- end }}
 # Serving cert for the exposure HTTPS endpoint (ISI-8509-d). Reuses the
 # operator's self-signed Issuer by default (LAN / self-signed, like the k8squad
 # overlay); point exposure.tls.certManager.issuerName at a real ACME/CA
@@ -22,11 +27,13 @@ spec:
   issuerRef:
     name: {{ include "content-remixer.exposureIssuerName" . }}
     kind: {{ $tls.certManager.issuerKind }}
-  {{- with .Values.exposure.hostname }}
+  {{- if $sans }}
   dnsNames:
+    {{- range $sans }}
     - {{ . | quote }}
+    {{- end }}
   {{- else }}
-  {{- fail "exposure.tls.certManager.enabled requires exposure.hostname for the cert SAN (no IP SAN is emitted); set a DNS host, or use BYO certs (exposure.tls.certManager.enabled=false)." }}
+  {{- fail "exposure.tls.certManager.enabled requires a cert SAN (no IP SAN is emitted): set exposure.hostname, or exposure.tls.certManager.dnsNames for a host independent of the route host; or use BYO certs (exposure.tls.certManager.enabled=false)." }}
   {{- end }}
   duration: {{ $tls.certManager.duration }}
   renewBefore: {{ $tls.certManager.renewBefore }}

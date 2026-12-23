@@ -111,6 +111,7 @@ spec:
                 - coding
                 - observability
                 - graphic
+                - video
                 - writer
                 type: string
               skillPacks:

@@ -228,3 +228,97 @@ func TestTransportErrorIsRetriable(t *testing.T) {
 		t.Fatalf("transport error should be retriable: %v", err)
 	}
 }
+
+// Fetch emits each label as an entity.labels.<k> query param, ANDed with the
+// fixed keys (ISI-8460 / c2 — S4).
+func TestFetchLabelQuery(t *testing.T) {
+	var cap capture
+	c := mock(t, http.StatusOK, `{"facts":[],"applicable_linters":[]}`, &cap)
+
+	if _, err := c.Fetch(context.Background(), Keys{
+		Project: "contentremixer",
+		Labels:  map[string]string{"wing": "devrel", "content": "c-42"},
+	}); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	for _, want := range []string{"entity.project=contentremixer", "entity.labels.wing=devrel", "entity.labels.content=c-42"} {
+		if !strings.Contains(cap.rawURL, want) {
+			t.Errorf("query missing %q: %s", want, cap.rawURL)
+		}
+	}
+}
+
+// A label alone satisfies the ≥1-key guard — a fetch keyed solely on a label is
+// valid, and blank label keys/values do not count toward the guard.
+func TestFetchLabelCountsTowardKeyGuard(t *testing.T) {
+	var cap capture
+	c := mock(t, http.StatusOK, `{"facts":[],"applicable_linters":[]}`, &cap)
+
+	if _, err := c.Fetch(context.Background(), Keys{Labels: map[string]string{"wing": "devrel"}}); err != nil {
+		t.Fatalf("label-only fetch should be valid: %v", err)
+	}
+	if !strings.Contains(cap.rawURL, "entity.labels.wing=devrel") {
+		t.Errorf("label-only query missing the label: %s", cap.rawURL)
+	}
+
+	// Blank key or value emits nothing, so the guard still rejects.
+	c2 := NewClient("http://unused", StaticToken("x"))
+	if _, err := c2.Fetch(context.Background(), Keys{Labels: map[string]string{"  ": "x", "wing": "  "}}); err == nil {
+		t.Fatal("expected ≥1-key guard to reject blank-only labels")
+	}
+}
+
+// Search emits labels into the request scope alongside the fixed dotted keys.
+func TestSearchLabelScope(t *testing.T) {
+	var cap capture
+	c := mock(t, http.StatusOK, `{"hits":[],"applicable_linters":[]}`, &cap)
+
+	if _, err := c.Search(context.Background(), Query{
+		Query:  "past work",
+		Labels: map[string]string{"wing": "devrel"},
+	}); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	var sent struct {
+		Scope map[string]string `json:"scope"`
+	}
+	if err := json.Unmarshal(cap.body, &sent); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if sent.Scope["entity.labels.wing"] != "devrel" {
+		t.Fatalf("scope missing entity.labels.wing: %+v", sent.Scope)
+	}
+}
+
+// Store carries the Labels map in the entity block under a nested "labels" key.
+func TestStoreCarriesLabels(t *testing.T) {
+	var cap capture
+	c := mock(t, http.StatusOK, `{"fact_id":"f1"}`, &cap)
+
+	if _, err := c.Store(context.Background(), Envelope{
+		Source: Source{Kind: SourceRunSettle, EmittedAt: time.Unix(1000, 0).UTC()},
+		Entity: Entity{Project: "contentremixer", Labels: map[string]string{"wing": "devrel"}},
+		Fact:   Fact{Body: "hi"},
+	}); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	var sent struct {
+		Entity struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"entity"`
+	}
+	if err := json.Unmarshal(cap.body, &sent); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if sent.Entity.Labels["wing"] != "devrel" {
+		t.Fatalf("entity.labels not carried: %+v", sent.Entity.Labels)
+	}
+}
+
+// LabelNode builds a dotted entity.labels.<k> start node, trimmed.
+func TestLabelNode(t *testing.T) {
+	n := LabelNode(" wing ", " devrel ")
+	if n.Kind != "entity.labels.wing" || n.ID != "devrel" {
+		t.Fatalf("LabelNode = %+v", n)
+	}
+}

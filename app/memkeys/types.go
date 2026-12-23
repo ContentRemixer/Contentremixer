@@ -58,6 +58,13 @@ type Entity struct {
 	Thread           string `json:"thread,omitempty"`
 	Service          string `json:"service,omitempty"`
 	CounterpartAgent string `json:"counterpart_agent,omitempty"`
+
+	// Labels is the generic client-assertable keyed-scope map (ISI-8460 / c2):
+	// each entry becomes an entity.labels.<k> keyed dimension on the server, so a
+	// non-factory domain (wing/devrel, marketing, …) gets keyed scoping without a
+	// per-domain schema change. Additive and back-compat — a pre-upgrade server
+	// that does not model labels simply ignores the block (best-effort semantics).
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // Envelope is a raw fact push (POST /memory/facts). provenance is intentionally
@@ -157,6 +164,11 @@ type Keys struct {
 	Thread  string
 	Service string
 
+	// Labels scopes the keyed fetch by one or more entity.labels.<k> dimensions
+	// (ISI-8460 / c2), ANDed with the fixed keys. Each non-empty entry counts
+	// toward the ≥1-key guard, so a fetch keyed solely on a label is valid.
+	Labels map[string]string
+
 	Type  string     // decision|outcome|observation|learning|context
 	AsOf  *time.Time // point-in-time replay
 	Valid string     // "current" (server default) | "all"
@@ -177,6 +189,11 @@ func (k Keys) query() (url.Values, error) {
 	set("entity.run", k.Run)
 	set("entity.thread", k.Thread)
 	set("entity.service", k.Service)
+	for lk, lv := range k.Labels {
+		if name := strings.TrimSpace(lk); name != "" {
+			set("entity.labels."+name, lv)
+		}
+	}
 	if len(q) == 0 {
 		return nil, &InputError{"fetch needs at least one entity key"}
 	}
@@ -201,9 +218,12 @@ type Query struct {
 	Agent    string
 	Type     string
 	Category string
-	K        int
-	Tiers    string // auto|fact|digest
-	AsOf     *time.Time
+	// Labels scopes the search by one or more entity.labels.<k> dimensions
+	// (ISI-8460 / c2), emitted into the request scope alongside the fixed keys.
+	Labels map[string]string
+	K      int
+	Tiers  string // auto|fact|digest
+	AsOf   *time.Time
 }
 
 func (q Query) body() map[string]any {
@@ -218,6 +238,11 @@ func (q Query) body() map[string]any {
 	set("entity.agent", q.Agent)
 	set("fact.type", q.Type)
 	set("category", q.Category)
+	for lk, lv := range q.Labels {
+		if name := strings.TrimSpace(lk); name != "" {
+			set("entity.labels."+name, lv)
+		}
+	}
 
 	body := map[string]any{"query": q.Query}
 	if len(scope) > 0 {
@@ -240,6 +265,14 @@ func (q Query) body() map[string]any {
 type StartNode struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
+}
+
+// LabelNode builds a traversal origin keyed on an entity.labels.<key> dimension
+// (ISI-8460 / c2): Kind is the dotted node kind "entity.labels.<key>" and ID is
+// the value, mirroring how the fixed keys (e.g. "entity.project") name a start
+// node. The server resolves it to the composite "<tenant>|<dotted-kind>|<value>".
+func LabelNode(key, value string) StartNode {
+	return StartNode{Kind: "entity.labels." + strings.TrimSpace(key), ID: strings.TrimSpace(value)}
 }
 
 // TraverseRequest walks relationships from Start (POST /memory/graph/traverse).

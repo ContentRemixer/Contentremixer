@@ -6,11 +6,11 @@ The standalone umbrella chart for **Content Remixer** (ISI-8509, plan rev2).
 > ModelProfile/ReferenceRepo controllers, admission webhook, GitHub delivery
 > receiver), the **seven `contentremixer.io` CRDs** (ISI-8509-a), and the
 > **upstream Agent Substrate dependency seam** (`agentSubstrate.*` values +
-> forward-compatible `templates/agent-substrate/`; ISI-8509-b). Booth,
-> Postgres/pgvector, LiteLLM, exposure, cert-manager-for-exposure,
-> observability, and memkeys are added by the sibling children
-> **ISI-8509-c..-g**. It folds in the former `deploy/charts/content-operator`
-> chart, which this chart supersedes.
+> forward-compatible `templates/agent-substrate/`; ISI-8509-b), and the
+> **app data plane** — Booth, Postgres/pgvector, LiteLLM (ISI-8509-c). Exposure,
+> cert-manager-for-exposure, observability, and memkeys are added by the sibling
+> children **ISI-8509-d..-g**. It folds in the former
+> `deploy/charts/content-operator` chart, which this chart supersedes.
 
 ## Kubernetes version
 
@@ -38,6 +38,27 @@ The standalone umbrella chart for **Content Remixer** (ISI-8509, plan rev2).
 | GitHub delivery Service | `Service` (`operator-webhook`, :8443) | `githubWebhookService.enabled` |
 | Skill-pack pre-seed | init container `checkout-skill-seed` | `operator.skillSeed.enabled` (default off) |
 | Media actor seam | upstream `ActorTemplate` + `WorkerPool` + `EgressPolicy` | `agentSubstrate.mediaFulfillment.enabled` (default off; forward-compatible, ISI-8430) |
+| Booth | `Deployment` + `Service` (:8080) | `booth.enabled` (default on) |
+| Booth SAs | `ServiceAccount` ×2 (`booth` + `booth-scraper`) | `booth.enabled` |
+| Booth RBAC | namespaced `Role` + `RoleBinding` | `booth.enabled` && `rbac.create` |
+| Postgres/pgvector | `StatefulSet` + headless `Service` (:5432) | `postgres.enabled` (default on; `false` = BYO external DB) |
+| LiteLLM | `Deployment` + `Service` (:4000) | `litellm.enabled` (default on) |
+| ModelProfiles | `ModelProfile` CRs | `modelProfiles.install` (default **off** — homelab model wiring stays in the overlay) |
+
+> **LiteLLM config is controller-rendered.** The chart ships **no** static
+> `litellm-config` ConfigMap — the ModelProfile controller renders it from all
+> `ModelProfile`s at runtime and rolls the Deployment via a config-checksum
+> annotation (design §7). Same contract as `deploy/base/litellm`.
+
+> **`BOOTH_SCRAPER_IMAGE` is an env string, not an image.** The scrape-review
+> Job launcher reads it to template its pods; set `booth.scraperImage` to a
+> published scrape-job tag to enable scraping (empty => the env is omitted and
+> Launch refuses with a clear error; list/approve still work).
+
+> **BYO Postgres.** Set `postgres.enabled=false` to skip the in-cluster
+> StatefulSet + Service; the app then reads the DSN straight from
+> `postgres.credentialsSecret` (point its `DSN` key at your external,
+> pgvector-enabled database).
 
 ## Quick start
 
@@ -52,6 +73,14 @@ Out-of-band Secrets (never committed) — see `deploy/README.md`:
 ```sh
 kubectl -n contentremixer create secret generic github-pat     --from-literal=token=...
 kubectl -n contentremixer create secret generic github-webhook --from-literal=hmac=...
+# Data plane (ISI-8509-c): pgvector creds (user/password/db + the full DSN booth
+# and the operator read) and Booth auth (fails CLOSED until this exists).
+kubectl -n contentremixer create secret generic pgvector-credentials \
+  --from-literal=POSTGRES_USER=... --from-literal=POSTGRES_PASSWORD=... \
+  --from-literal=POSTGRES_DB=... --from-literal=DSN=postgres://...
+kubectl -n contentremixer create secret generic booth-auth \
+  --from-literal=BOOTH_SESSION_KEY=... --from-literal=BOOTH_ADMIN_USERNAME=admin \
+  --from-literal=BOOTH_ADMIN_BCRYPT_HASH='$2y$...'
 ```
 
 ## Agent Substrate (Layer A) — pinned prerequisite

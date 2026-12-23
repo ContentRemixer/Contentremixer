@@ -1,0 +1,117 @@
+{{- if .Values.postgres.enabled }}
+# Postgres + pgvector — the platform's single relational+vector store (design
+# §4/§7, P2-deploy ISI-7148). pgvector/pgvector:pg16 ships the `vector`
+# extension so the operator's idempotent CREATE EXTENSION IF NOT EXISTS vector
+# migration (applied on boot) just works.
+#
+# BYO / external Postgres: set postgres.enabled=false — this StatefulSet + its
+# Service are then not rendered and the app reads the DSN straight from
+# postgres.credentialsSecret (which must point at the external, pgvector-enabled
+# database). Single replica, no HA (P2 scope); the corpus is re-derivable by
+# re-indexing, so PVC loss is recoverable-but-slow.
+#
+# Credentials come from the postgres.credentialsSecret Secret, created
+# out-of-band (see deploy/secrets/pgvector-credentials.example.yaml). NO secret
+# value is in this manifest or anywhere in the repo (design §8/§9).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Values.postgres.name }}
+  namespace: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.postgres.name "component" "vector-store") | nindent 4 }}
+spec:
+  serviceName: {{ .Values.postgres.name }} # bound to the headless Service
+  replicas: {{ .Values.postgres.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.postgres.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.postgres.name "component" "vector-store") | nindent 8 }}
+    spec:
+      # The stock postgres image runs as uid/gid 999 (postgres). fsGroup makes
+      # the PVC writable by that group; runAsNonRoot keeps us off the Phase-1
+      # hardening baseline's bad list.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: {{ include "content-remixer.pgvectorImage" . }}
+          imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            # PGDATA lives in a subdirectory of the mount so the volume root
+            # (which may carry a lost+found) never collides with initdb.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.credentialsSecret }}
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.credentialsSecret }}
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.credentialsSecret }}
+                  key: POSTGRES_DB
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -h 127.0.0.1"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -h 127.0.0.1"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: pgvector-data
+              mountPath: /var/lib/postgresql/data
+            # readOnlyRootFilesystem is on (below), so Postgres's non-data write
+            # paths get writable emptyDirs: the unix-socket dir and /tmp.
+            - name: run-postgresql
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: run-postgresql
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: pgvector-data
+        labels:
+          {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.postgres.name "component" "vector-store") | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.postgres.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.storageSize }}
+{{- end }}

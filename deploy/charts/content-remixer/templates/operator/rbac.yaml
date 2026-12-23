@@ -41,15 +41,23 @@ rules:
     resources: ["modelprofiles/finalizers", "referencerepos/finalizers", "devrelpersonas/finalizers"]
     verbs: ["update"]
   # PAT / webhook HMAC resolution (ReferenceRepo controller) and API key
-  # resolution (ModelProfile controller). Read-only.
+  # resolution (ModelProfile controller). Read-only (get/list/watch, NO write).
+  # Trivy KSV-0041 is accepted for this read-only access in the root
+  # .trivyignore (operator reads the PAT/HMAC/API-key Secrets it is pointed at;
+  # it never writes Secrets). Identical to deploy/base/operator/rbac.yaml.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
-  # litellm-config rendering (ModelProfile controller).
+  # litellm-config rendering (ModelProfile controller). Trivy KSV-0049 accepted
+  # in root .trivyignore — rendering/owning this ConfigMap is the controller's
+  # core reconcile output. Identical to deploy/base/operator/rbac.yaml.
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # LiteLLM gateway Deployment ownership (ModelProfile controller). No delete.
+  # Trivy KSV-0048 accepted in root .trivyignore — owning the LiteLLM gateway
+  # Deployment is the controller's designed output. Identical to
+  # deploy/base/operator/rbac.yaml.
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]

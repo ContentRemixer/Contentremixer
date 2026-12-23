@@ -138,6 +138,31 @@ func TestRecallNilRecallerIsNoOp(t *testing.T) {
 	}
 }
 
+// serverWireKinds is the fixed set the MemKeys server's from_wire_kind accepts
+// for Traverse start.kind (NodeKind, #[serde(rename_all = "snake_case")], plus
+// the labels.<k> dynamic form). The server rejects anything else as an unknown
+// variant, so the dedup-consult Traverse must emit one of these. Dotted kinds
+// (e.g. "entity.project") silently fail-open the consult to a no-op (ISI-8532).
+var serverWireKinds = map[string]bool{
+	"entity_project": true,
+	"entity_issue":   true,
+	"entity_pr":      true,
+	"entity_agent":   true,
+	"entity_run":     true,
+	"fact":           true,
+	"a2a_hint":       true,
+}
+
+// TestProjectKindIsServerAccepted guards against recall.go diverging back to a
+// dotted kind the server rejects. This is independent of nodeKindProject's own
+// value (unlike TestRecallFoldsWingIntoProjectAndTraversesIt, which compares to
+// the constant itself): it pins the emitted kind to the server contract.
+func TestProjectKindIsServerAccepted(t *testing.T) {
+	if !serverWireKinds[nodeKindProject] {
+		t.Fatalf("nodeKindProject=%q is not a server-accepted Traverse start.kind %v", nodeKindProject, serverWireKinds)
+	}
+}
+
 func TestRecallFoldsWingIntoProjectAndTraversesIt(t *testing.T) {
 	fr := &fakeReader{}
 	r := NewRecaller(fr, "", nil)

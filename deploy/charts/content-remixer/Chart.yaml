@@ -38,3 +38,32 @@ sources:
   - https://github.com/henrikrexed/contentremixer
 maintainers:
   - name: ProxOps
+
+# Upstream Agent Substrate pin (ISI-8509-b). Content Remixer's media/design
+# fulfillment runs on the upstream Agent Substrate
+# (github.com/agent-substrate/substrate — CNCF, Google + Solo.io), pinned to
+# v1.1.0. These are recorded as annotations, NOT as Helm `dependencies:`, on
+# purpose (plan §1): the substrate spans four namespaces, needs Kubernetes
+# >=1.37, and has a strict cross-namespace install order with a crash-loop
+# failure mode that a bundled subchart cannot guarantee — and declaring them as
+# `dependencies:` would also break offline `helm template`/`ct` (Helm requires
+# every declared dependency fetched into charts/ even when its condition is
+# false). The chart therefore treats the substrate as a documented, version-
+# pinned prerequisite; the README gives the exact pinned `helm install oci://...`
+# sequence, and -e's values.schema.json constrains agentSubstrate.version to the
+# pin below.
+annotations:
+  contentremixer.io/agent-substrate-project: "github.com/agent-substrate/substrate"
+  contentremixer.io/agent-substrate-version: "1.1.0"
+  contentremixer.io/agent-substrate-k8s-min: "1.37"
+  # Pinned OCI charts (install order, 1..6). kagent crash-loops if the
+  # Substrate API is unreachable, so CRDs + control plane come first.
+  contentremixer.io/agent-substrate-charts: >-
+    1:oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds:1.1.0,
+    2:oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds:1.1.0,
+    3:oci://ghcr.io/kagent-dev/substrate/helm/substrate-podcert:1.1.0,
+    4:oci://ghcr.io/kagent-dev/substrate/helm/substrate-atelet:1.1.0,
+    5:oci://ghcr.io/kagent-dev/substrate/helm/substrate:1.1.0,
+    6:oci://ghcr.io/kagent-dev/kagent/helm/kagent:1.1.0
+  contentremixer.io/agent-substrate-namespaces: >-
+    ate-system,podcertificate-controller-system,kagent

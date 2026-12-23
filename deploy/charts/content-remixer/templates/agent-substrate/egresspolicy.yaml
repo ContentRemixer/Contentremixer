@@ -1,0 +1,34 @@
+{{- /*
+Agent Substrate seam (ISI-8509-b) — EgressPolicy.
+
+Per-actor network policy for the media ActorTemplate (upstream substrate
+run-contract CRD, distinct from a k8s NetworkPolicy). ON by default when
+mediaFulfillment is enabled; still forward-compatible pending ISI-8430. With no
+rules configured it renders a documented allow-all stub that ISI-8430 tightens
+to the actor's real dependencies (LiteLLM, GitHub, MemKeys, the Substrate API).
+*/ -}}
+{{- if and .Values.agentSubstrate.mediaFulfillment.enabled .Values.agentSubstrate.mediaFulfillment.egressPolicy.enabled }}
+{{- $as := .Values.agentSubstrate }}
+{{- $mf := $as.mediaFulfillment }}
+{{- $ns := $mf.namespace | default .Values.namespace.name }}
+apiVersion: {{ $as.apiVersion }}
+kind: EgressPolicy
+metadata:
+  name: {{ $mf.actorTemplate.name }}-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ $mf.actorTemplate.name }}
+    app.kubernetes.io/component: media-actor-egress
+spec:
+  # Bind the policy to the media ActorTemplate.
+  actorTemplate: {{ $mf.actorTemplate.name }}
+  egress:
+  {{- with $mf.egressPolicy.rules }}
+    {{- toYaml . | nindent 4 }}
+  {{- else }}
+    # Forward-compatible allow-all stub (no agentSubstrate.mediaFulfillment.egressPolicy.rules
+    # configured). ISI-8430 replaces this with the media actor's real egress set.
+    - to: "0.0.0.0/0"
+  {{- end }}
+{{- end }}

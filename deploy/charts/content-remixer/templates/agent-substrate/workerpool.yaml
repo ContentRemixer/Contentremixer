@@ -1,0 +1,25 @@
+{{- /*
+Agent Substrate seam (ISI-8509-b) — WorkerPool.
+
+The sized pod pool that the media ActorTemplate's Actor instances multiplex
+onto. Gated with the ActorTemplate (agentSubstrate.mediaFulfillment.enabled);
+forward-compatible pending ISI-8430. Replicas mirror the live FULFILL_CONCURRENCY
+(ISI-8425) so the substrate pool size matches the in-house dispatcher's
+concurrency until the app wire lands.
+*/ -}}
+{{- if .Values.agentSubstrate.mediaFulfillment.enabled }}
+{{- $as := .Values.agentSubstrate }}
+{{- $mf := $as.mediaFulfillment }}
+{{- $ns := $mf.namespace | default .Values.namespace.name }}
+apiVersion: {{ $as.apiVersion }}
+kind: WorkerPool
+metadata:
+  name: {{ $mf.workerPool.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ $mf.workerPool.name }}
+    app.kubernetes.io/component: media-actor-pool
+spec:
+  replicas: {{ $mf.workerPool.replicas }}
+{{- end }}

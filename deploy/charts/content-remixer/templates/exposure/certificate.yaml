@@ -1,0 +1,36 @@
+{{- $tls := .Values.exposure.tls }}
+{{- if and (ne .Values.exposure.mode "none") $tls.enabled $tls.certManager.enabled }}
+{{- if not (include "content-remixer.exposureIssuerName" .) }}
+{{- fail "exposure.tls.certManager.enabled requires an issuer: set exposure.tls.certManager.issuerName, or enable certManager (the operator self-signed Issuer). Otherwise set exposure.tls.certManager.enabled=false and supply exposure.tls.secretName out of band (BYO)." }}
+{{- end }}
+# Serving cert for the exposure HTTPS endpoint (ISI-8509-d). Reuses the
+# operator's self-signed Issuer by default (LAN / self-signed, like the k8squad
+# overlay); point exposure.tls.certManager.issuerName at a real ACME/CA
+# (Cluster)Issuer for public github.com delivery. BYO path: set
+# exposure.tls.certManager.enabled=false and create exposure.tls.secretName
+# yourself — this Certificate is then not rendered. NO IP SAN is emitted (the
+# LB IP is internal; verify over the DNS SAN / /etc/hosts on the LAN).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $tls.secretName }}
+  namespace: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "exposure") | nindent 4 }}
+spec:
+  secretName: {{ $tls.secretName }}
+  issuerRef:
+    name: {{ include "content-remixer.exposureIssuerName" . }}
+    kind: {{ $tls.certManager.issuerKind }}
+  {{- with .Values.exposure.hostname }}
+  dnsNames:
+    - {{ . | quote }}
+  {{- else }}
+  {{- fail "exposure.tls.certManager.enabled requires exposure.hostname for the cert SAN (no IP SAN is emitted); set a DNS host, or use BYO certs (exposure.tls.certManager.enabled=false)." }}
+  {{- end }}
+  duration: {{ $tls.certManager.duration }}
+  renewBefore: {{ $tls.certManager.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+{{- end }}

@@ -1,0 +1,195 @@
+{{- if .Values.observability.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $o := .Values.observability }}
+{{- $hasExporter := ne (trim $o.otlpEndpoint) "" }}
+{{- $exporter := ternary "otlphttp/export" "debug" $hasExporter }}
+{{- $hasAuth := and $o.otlpAuthHeaderSecret $o.otlpAuthHeaderKey }}
+# Generated OTel Collector pipeline config (ISI-8509-d; ported from the k8squad
+# collector overlay). SINGLE SOURCE OF TRUTH for the pipeline, rendered by Helm
+# so otlpEndpoint / resourceAttributes / log + db toggles flow in. Editing it
+# needs a manual `kubectl rollout restart` (the Collector Deployment uses a
+# config-checksum annotation so `helm upgrade` rolls it automatically).
+#
+# Inviolable ordering (plan §5 / strategy §8): memory_limiter FIRST, batch LAST
+# in every pipeline; transform/cardinality metrics-only; redaction/pii on
+# traces+logs only; tail_sampling traces-only and NEVER samples a failure mode
+# away; k8sattributes only (in-cluster), never resourcedetection.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" $o.collector.name "component" "telemetry-collector") | nindent 4 }}
+data:
+  otel-collector-config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    {{- if $o.collector.logCollection }}
+      filelog/contentremixer:
+        include:
+          - /var/log/pods/{{ $ns }}_*/*/*.log
+        exclude:
+          - /var/log/pods/{{ $ns }}_{{ $o.collector.name }}-*/*/*.log
+        start_at: end
+        include_file_path: true
+        retry_on_failure:
+          enabled: true
+        operators:
+          - type: container
+            id: cri-parser
+            format: auto
+            add_metadata_from_filepath: true
+          - type: json_parser
+            id: body-json
+            if: 'body matches "^\\s*[{]"'
+            parse_from: body
+            parse_to: attributes
+          - type: severity_parser
+            id: level-sev
+            if: 'attributes["level"] != nil'
+            parse_from: attributes["level"]
+    {{- end }}
+    {{- if $o.postgresExporter.enabled }}
+      prometheus/pgvector:
+        config:
+          scrape_configs:
+            - job_name: pgvector-postgres-exporter
+              scrape_interval: 30s
+              static_configs:
+                - targets: ["{{ $o.postgresExporter.name }}.{{ $ns }}.svc.cluster.local:{{ $o.postgresExporter.port }}"]
+    {{- end }}
+      k8s_cluster:
+        auth_type: serviceAccount
+        collection_interval: 30s
+        node_conditions_to_report: [Ready, MemoryPressure, DiskPressure]
+        allocatable_types_to_report: [cpu, memory]
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      k8sattributes:
+        auth_type: serviceAccount
+        passthrough: false
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - k8s.pod.name
+            - k8s.deployment.name
+            - k8s.node.name
+        pod_association:
+          - sources:
+              - from: connection
+      resource/multiservice:
+        attributes:
+    {{- range $k, $v := $o.resourceAttributes }}
+          - key: {{ $k }}
+            value: {{ $v | quote }}
+            action: upsert
+    {{- end }}
+      transform/cardinality:
+        error_mode: ignore
+        metric_statements:
+          - context: datapoint
+            statements:
+              - delete_key(attributes, "source_url")
+              - delete_key(attributes, "db.query.text")
+              - delete_key(attributes, "chunk.id")
+      transform/logs:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(body, attributes["msg"]) where attributes["msg"] != nil
+              - set(attributes["event.name"], attributes["msg"]) where attributes["event.name"] == nil and attributes["msg"] != nil
+      redaction/pii:
+        allow_all_keys: true
+        blocked_values:
+          - "[\\w.%+-]+@[\\w.-]+\\.[A-Za-z]{2,}"
+          - "\\+?\\d[\\d ()-]{7,}\\d"
+      tail_sampling:
+        decision_wait: 10s
+        num_traces: 50000
+        policies:
+          - name: errors
+            type: status_code
+            status_code:
+              status_codes: [ERROR]
+          - name: degraded-bool
+            type: boolean_attribute
+            boolean_attribute:
+              key: degraded
+              value: true
+          - name: outcome-degraded
+            type: string_attribute
+            string_attribute:
+              key: outcome
+              values: ["degraded"]
+          - name: dimension-mismatch
+            type: string_attribute
+            string_attribute:
+              key: rag.embed.dimension_mismatch
+              values: [".+"]
+              enabled_regex_matching: true
+          - name: dispatch-unsatisfiable
+            type: string_attribute
+            string_attribute:
+              key: dispatch.outcome
+              values: ["rejected_unsatisfiable", "no_handler"]
+          - name: substrate-result-failure
+            type: string_attribute
+            string_attribute:
+              key: result.outcome
+              values: ["failure"]
+          - name: slow-query
+            type: latency
+            latency:
+              threshold_ms: 250
+          - name: probabilistic-baseline
+            type: probabilistic
+            probabilistic:
+              sampling_percentage: 10
+      batch:
+        timeout: 5s
+
+    exporters:
+    {{- if $hasExporter }}
+      otlphttp/export:
+        endpoint: {{ $o.otlpEndpoint | quote }}
+      {{- if $hasAuth }}
+        headers:
+          Authorization: "${env:OTLP_AUTH_HEADER}"
+      {{- end }}
+    {{- else }}
+      # otlpEndpoint is empty: telemetry is collected and dropped (no egress).
+      debug:
+        verbosity: basic
+    {{- end }}
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource/multiservice, redaction/pii, tail_sampling, batch]
+          exporters: [{{ $exporter }}]
+        metrics:
+          receivers: [otlp{{ if $o.postgresExporter.enabled }}, prometheus/pgvector{{ end }}, k8s_cluster]
+          processors: [memory_limiter, k8sattributes, resource/multiservice, transform/cardinality, batch]
+          exporters: [{{ $exporter }}]
+        logs:
+          receivers: [otlp{{ if $o.collector.logCollection }}, filelog/contentremixer{{ end }}]
+          processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]
+          exporters: [{{ $exporter }}]
+{{- end }}

@@ -1,0 +1,131 @@
+{{- /*
+Exposure mode validation — runs unconditionally (this file is always processed)
+so an invalid exposure.mode fails the render instead of silently emitting
+nothing. The three modes are mutually exclusive by construction: at most one of
+gateway.yaml / ingress.yaml renders, keyed off this single enum.
+*/ -}}
+{{- $mode := .Values.exposure.mode -}}
+{{- if not (has $mode (list "gateway-api" "ingress" "none")) -}}
+{{- fail (printf "exposure.mode must be one of gateway-api|ingress|none, got %q" $mode) -}}
+{{- end -}}
+{{- if eq $mode "gateway-api" }}
+{{- if not .Values.exposure.gateway.className }}
+{{- fail "exposure.mode=gateway-api requires exposure.gateway.className (e.g. kgateway, istio, contour)" }}
+{{- end }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $tls := .Values.exposure.tls }}
+# Gateway API exposure (ISI-8509-d, plan §3). Ported from the k8squad kgateway
+# overlay, generalised to any GatewayClass. TLS (when enabled) is terminated at
+# the Gateway; the webhook receiver stays plain-HTTP on :8443. NO LoadBalancer
+# IP is templated — pin it out of band on the generated Service (e.g. the
+# metallb.universe.tf/loadBalancerIPs annotation), keeping the LAN topology
+# private (repo is public).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.exposure.gateway.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "exposure") | nindent 4 }}
+  {{- with .Values.exposure.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ .Values.exposure.gateway.className }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      {{- with .Values.exposure.hostname }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- if $tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: 443
+      {{- with .Values.exposure.hostname }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ $tls.secretName }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+---
+# GitHub delivery receiver route. The more-specific webhookPath wins over
+# Booth's "/" on every listener (Gateway API path precedence), so Booth is
+# unaffected. Attached to http (and https when TLS) so a TLS-terminating public
+# edge can forward plain HTTP in and still land the webhook.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: github-webhook
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "exposure") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.exposure.gateway.name }}
+      sectionName: http
+    {{- if $tls.enabled }}
+    - name: {{ .Values.exposure.gateway.name }}
+      sectionName: https
+    {{- end }}
+  {{- with .Values.exposure.hostname }}
+  hostnames:
+    - {{ . | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .Values.exposure.webhookPath }}
+      backendRefs:
+        - name: {{ .Values.githubWebhookService.name }}
+          port: {{ .Values.operator.ports.github }}
+---
+# Booth web UI / API route ("/"). On the https listener the more-specific
+# webhook route above still wins for webhook traffic. The raised timeout covers
+# the ~60s+ synchronous style-profile synthesize LLM call (ISI-7503) that
+# otherwise 504s at the gateway default.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: booth
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "exposure") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.exposure.gateway.name }}
+      sectionName: http
+    {{- if $tls.enabled }}
+    - name: {{ .Values.exposure.gateway.name }}
+      sectionName: https
+    {{- end }}
+  {{- with .Values.exposure.hostname }}
+  hostnames:
+    - {{ . | quote }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Values.booth.name }}
+          port: 8080
+      {{- with .Values.exposure.gateway.boothTimeout }}
+      timeouts:
+        request: {{ . }}
+        backendRequest: {{ . }}
+      {{- end }}
+{{- end }}

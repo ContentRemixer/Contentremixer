@@ -1,0 +1,51 @@
+{{- if and .Values.observability.enabled .Values.observability.memkeysNetworkPolicy.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $m := .Values.observability.memkeysNetworkPolicy }}
+# contentremixer → MemKeys egress allow (ISI-8448; ported from the k8squad
+# memkeys-client overlay). DEFENSE-IN-DEPTH, OFF by default.
+#
+# ⚠️ Enabling this on a namespace with NO default-deny-egress baseline flips the
+# selected pods to default-deny-egress and silently drops every OTHER
+# destination they need (kube-dns, pgvector, the LLM gateway, the OTLP backend,
+# GitHub, the API server) — an outage. Activate ONLY as part of introducing a
+# namespace-wide default-deny-egress baseline, together with the companion
+# allows every producer needs. The DNS allow below is the minimum that keeps
+# the MemKeys service name resolvable once these pods are selected for Egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: memkeys-client-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "memkeys-client") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - {{ .Values.operator.name }}
+          - {{ .Values.booth.name }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $m.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $m.serviceName }}
+      ports:
+        - protocol: TCP
+          port: {{ $m.port }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}

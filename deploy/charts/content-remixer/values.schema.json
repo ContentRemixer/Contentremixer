@@ -1,0 +1,338 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "content-remixer chart values",
+  "description": "ISI-8509-e. Validated by `helm lint`/`helm install`/`helm template` against the coalesced values (defaults + overrides). Intentionally NOT `additionalProperties:false` — undocumented `--set` keys stay allowed; this schema only guards the values whose misconfiguration is silent or fatal. See README 'Values reference'.",
+  "type": "object",
+  "properties": {
+    "imageRegistry": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Registry+org prefix every first-party image with an empty `repository` inherits (=> '<imageRegistry>/<component>'). Must be non-empty or the inheriting images resolve to a leading '/'."
+    },
+    "embedDim": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Accept-time embed/pgvector vector dimension; must match the live `embed` ModelProfile output (homelab bge-m3 = 1024)."
+    },
+    "commonLabels": { "type": "object" },
+
+    "namespace": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "create": { "type": "boolean" }
+      },
+      "required": ["name"]
+    },
+
+    "operator": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "replicas": { "type": "integer", "minimum": 0 },
+        "image": { "$ref": "#/definitions/image" }
+      }
+    },
+
+    "pgvector": { "type": "object" },
+    "postgres": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 },
+        "credentialsSecret": { "type": "string", "minLength": 1 },
+        "dsnKey": { "type": "string", "minLength": 1 },
+        "storageSize": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?(E|P|T|G|M|k|Ei|Pi|Ti|Gi|Mi|Ki)?$",
+          "description": "Kubernetes resource.Quantity for the PVC (e.g. 5Gi, 20G). Plain integers are bytes."
+        },
+        "storageClassName": { "type": "string" },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": { "type": "string" },
+            "tag": { "type": "string" },
+            "digest": { "type": "string" },
+            "pullPolicy": { "$ref": "#/definitions/pullPolicy" }
+          }
+        }
+      }
+    },
+
+    "litellm": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer" },
+        "configMapName": { "type": "string", "minLength": 1 },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Upstream BerriAI image — fully pinned, does NOT inherit imageRegistry, so it must be non-empty."
+            },
+            "tag": { "type": "string", "minLength": 1 },
+            "pullPolicy": { "$ref": "#/definitions/pullPolicy" }
+          },
+          "required": ["repository", "tag"]
+        }
+      }
+    },
+
+    "booth": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 },
+        "authSecret": { "type": "string", "minLength": 1 },
+        "scraperImage": {
+          "type": "string",
+          "description": "BOOTH_SCRAPER_IMAGE env STRING (not a pod image). Empty => scraping disabled (Launch refuses with a clear error)."
+        },
+        "scraperServiceAccount": { "type": "string", "minLength": 1 },
+        "image": { "$ref": "#/definitions/image" }
+      }
+    },
+
+    "modelProfiles": {
+      "type": "object",
+      "properties": {
+        "install": { "type": "boolean" },
+        "profiles": { "type": "array" }
+      }
+    },
+
+    "rbac": { "type": "object", "properties": { "create": { "type": "boolean" } } },
+    "serviceAccount": { "type": "object" },
+    "webhook": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "failurePolicy": { "enum": ["Fail", "Ignore"] }
+      }
+    },
+    "certManager": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "issuerName": { "type": "string", "minLength": 1 }
+      }
+    },
+    "githubWebhookService": { "type": "object" },
+
+    "agentSubstrate": {
+      "type": "object",
+      "description": "Upstream Agent Substrate dependency seam (ISI-8509-b). The version is PINNED (const) so the values seam cannot drift from the Chart.yaml-annotated install order — bumping the pin is a deliberate edit here + in Chart.yaml annotations.",
+      "properties": {
+        "install": { "type": "boolean" },
+        "version": {
+          "type": "string",
+          "const": "1.1.0",
+          "description": "Pinned upstream Agent Substrate version. Must equal the Chart.yaml annotation `contentremixer.io/agent-substrate-version`."
+        },
+        "apiEndpoint": {
+          "type": "string",
+          "description": "gRPC Substrate API endpoint. Must be non-empty when mediaFulfillment is enabled (enforced below)."
+        },
+        "tokenSecret": { "type": "string", "minLength": 1 },
+        "apiVersion": { "type": "string", "minLength": 1 },
+        "mediaFulfillment": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespace": { "type": "string" },
+            "actorTemplate": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "image": { "type": "string" }
+              }
+            },
+            "workerPool": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "replicas": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "egressPolicy": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "rules": { "type": "array" }
+              }
+            }
+          },
+          "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "then": {
+            "properties": {
+              "actorTemplate": {
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Media actor image is REQUIRED when mediaFulfillment is enabled (was the operator's MEDIA_ACTOR_IMAGE; :PLACEHOLDER in base)."
+                  }
+                },
+                "required": ["image"]
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": { "mediaFulfillment": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] } },
+        "required": ["mediaFulfillment"]
+      },
+      "then": {
+        "properties": {
+          "apiEndpoint": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The Substrate API endpoint must be non-empty when mediaFulfillment is enabled — the operator has nowhere to dispatch Actor runs otherwise."
+          }
+        },
+        "required": ["apiEndpoint"]
+      }
+    },
+
+    "exposure": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": ["gateway-api", "ingress", "none"],
+          "description": "Mutually-exclusive exposure mode. At most one mode's objects render."
+        },
+        "hostname": { "type": "string" },
+        "webhookPath": { "type": "string", "minLength": 1 },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretName": { "type": "string", "minLength": 1 },
+            "certManager": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "issuerName": { "type": "string" },
+                "issuerKind": { "enum": ["Issuer", "ClusterIssuer"] }
+              }
+            }
+          }
+        },
+        "gateway": {
+          "type": "object",
+          "properties": {
+            "className": { "type": "string" },
+            "name": { "type": "string", "minLength": 1 }
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "properties": { "className": { "type": "string" } }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "ingress" } }, "required": ["mode"] },
+          "then": {
+            "properties": { "hostname": { "type": "string", "minLength": 1 } },
+            "required": ["hostname"],
+            "description": "mode=ingress needs a hostname for the Ingress host rule."
+          }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "gateway-api" } }, "required": ["mode"] },
+          "then": {
+            "properties": {
+              "gateway": {
+                "properties": { "className": { "type": "string", "minLength": 1 } },
+                "required": ["className"]
+              }
+            },
+            "description": "mode=gateway-api needs a GatewayClass name."
+          }
+        }
+      ]
+    },
+
+    "observability": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "otlpEndpoint": { "type": "string" },
+        "otlpAuthHeaderSecret": { "type": "string" },
+        "otlpAuthHeaderKey": { "type": "string" },
+        "resourceAttributes": { "type": "object" },
+        "collector": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "logCollection": { "type": "boolean" },
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": { "type": "string", "minLength": 1 },
+                "tag": { "type": "string", "minLength": 1 },
+                "digest": { "type": "string" },
+                "pullPolicy": { "$ref": "#/definitions/pullPolicy" }
+              },
+              "required": ["repository", "tag"]
+            }
+          }
+        },
+        "postgresExporter": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "name": { "type": "string", "minLength": 1 },
+            "credentialsSecret": { "type": "string", "minLength": 1 },
+            "dsnKey": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer" },
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": { "type": "string", "minLength": 1 },
+                "tag": { "type": "string", "minLength": 1 },
+                "digest": { "type": "string" },
+                "pullPolicy": { "$ref": "#/definitions/pullPolicy" }
+              },
+              "required": ["repository", "tag"]
+            }
+          }
+        },
+        "memkeysNetworkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespace": { "type": "string", "minLength": 1 },
+            "serviceName": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer" }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": { "enabled": { "type": "boolean" } }
+        }
+      }
+    }
+  },
+
+  "definitions": {
+    "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+    "image": {
+      "type": "object",
+      "description": "First-party image. Empty `repository` inherits '<imageRegistry>/<component>'; empty `tag` inherits .Chart.AppVersion.",
+      "properties": {
+        "repository": { "type": "string" },
+        "tag": { "type": "string" },
+        "digest": { "type": "string" },
+        "pullPolicy": { "$ref": "#/definitions/pullPolicy" }
+      }
+    }
+  }
+}

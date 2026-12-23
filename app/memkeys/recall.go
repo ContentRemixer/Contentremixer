@@ -66,10 +66,13 @@ const (
 	maxEntryChars = 400
 )
 
-// kindFacts is the dotted node kind for the entity.project start node
-// ("<tenant>|entity.project|<value>", contract §3). Traverse keys the start node
-// by its dotted entity kind.
-const nodeKindProject = "entity.project"
+// nodeKindProject is the snake_case wire kind for the entity.project start
+// node. The composite start id stays dotted ("<tenant>|entity.project|<value>",
+// contract §3), but start.kind deserializes against the server's NodeKind enum
+// (#[serde(rename_all = "snake_case")] / from_wire_kind), which accepts only
+// the fixed snake_case kinds — a dotted "entity.project" is rejected as an
+// unknown variant, killing the fail-open dedup consult silently (ISI-8532).
+const nodeKindProject = "entity_project"
 
 // edgeDeliverable is the graph edge the dedup consult walks: project → delivered
 // work (contract's deliverable relationship). A server that does not model it

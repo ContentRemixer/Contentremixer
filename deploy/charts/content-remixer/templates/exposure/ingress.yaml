@@ -1,0 +1,54 @@
+{{- if eq .Values.exposure.mode "ingress" }}
+{{- if not .Values.exposure.hostname }}
+{{- fail "exposure.mode=ingress requires exposure.hostname (the Ingress host rule)" }}
+{{- end }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $tls := .Values.exposure.tls }}
+# Generic networking.k8s.io/v1 Ingress exposure (ISI-8509-d, plan §3) — for
+# clusters with an Ingress controller (nginx, traefik, ...) rather than a
+# Gateway API implementation. Mutually exclusive with gateway.yaml (keyed off
+# exposure.mode). The webhook path is listed FIRST and is more specific than
+# Booth's "/" so longest-prefix matching routes /github/webhook to the receiver
+# and everything else to Booth. TLS (when enabled) terminates at the controller
+# using exposure.tls.secretName. Controller-specific concerns (the ISI-7503
+# ~60s+ synthesize timeout, body size, ...) go in exposure.ingress.annotations.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: contentremixer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" "contentremixer" "component" "exposure") | nindent 4 }}
+  {{- with .Values.exposure.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.exposure.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.exposure.hostname | quote }}
+      secretName: {{ $tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.exposure.hostname | quote }}
+      http:
+        paths:
+          - path: {{ .Values.exposure.webhookPath }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.githubWebhookService.name }}
+                port:
+                  number: {{ .Values.operator.ports.github }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.booth.name }}
+                port:
+                  number: 8080
+{{- end }}

@@ -1,0 +1,115 @@
+{{- if and .Values.observability.enabled .Values.observability.postgresExporter.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $o := .Values.observability }}
+{{- $pe := $o.postgresExporter }}
+{{- $labels := include "content-remixer.componentLabels" (dict "ctx" . "name" $pe.name "component" "db-exporter") }}
+# postgres_exporter — the pgvector availability vantage (pg_up,
+# pg_stat_database_*, connections, slow queries), scraped by the Collector's
+# prometheus/pgvector receiver (ISI-8509-d; ported from the k8squad overlay).
+# Connects with a DEDICATED read-only monitoring role (cr_exporter, pg_monitor)
+# — NOT the operator's app role — from its own credentialsSecret; role + grant
+# are documented in deploy/README.md. No SA token mounted (no API access needed).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $pe.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $pe.name }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres-exporter
+          image: {{ include "content-remixer.postgresExporterImage" . }}
+          imagePullPolicy: {{ $pe.image.pullPolicy }}
+          args:
+            - "--web.listen-address=:{{ $pe.port }}"
+          env:
+            - name: DATA_SOURCE_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pe.credentialsSecret }}
+                  key: {{ $pe.dsnKey }}
+          ports:
+            - name: metrics
+              containerPort: {{ $pe.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /
+              port: {{ $pe.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: {{ $pe.port }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml $pe.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $pe.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $pe.name }}
+  ports:
+    - name: metrics
+      port: {{ $pe.port }}
+      targetPort: metrics
+      protocol: TCP
+{{- if .Values.observability.networkPolicy.enabled }}
+---
+# Lock the exporter's metrics endpoint (DB internals) to the Collector only
+# (information-disclosure guard, ISI-7161). Probes are node-sourced; a
+# strictly-enforcing CNI that blocks node→pod traffic needs a node-CIDR allow.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-exporter-ingress
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $pe.name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $o.collector.name }}
+      ports:
+        - protocol: TCP
+          port: {{ $pe.port }}
+{{- end }}
+{{- end }}

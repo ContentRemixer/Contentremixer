@@ -95,3 +95,33 @@ Fully-qualified LiteLLM image (upstream BerriAI — repository pinned in full).
 {{- define "content-remixer.litellmImage" -}}
 {{- printf "%s:%s" .Values.litellm.image.repository .Values.litellm.image.tag -}}
 {{- end -}}
+
+{{/*
+OTel Collector image — repository pinned in full (upstream OTel), @<digest>
+appended when set.
+*/}}
+{{- define "content-remixer.collectorImage" -}}
+{{- $img := .Values.observability.collector.image -}}
+{{- $ref := printf "%s:%s" $img.repository $img.tag -}}
+{{- with $img.digest }}{{- $ref = printf "%s@%s" $ref . -}}{{- end -}}
+{{- $ref -}}
+{{- end -}}
+
+{{/*
+postgres-exporter image — repository pinned in full (quay.io), @<digest>
+appended when set.
+*/}}
+{{- define "content-remixer.postgresExporterImage" -}}
+{{- $img := .Values.observability.postgresExporter.image -}}
+{{- $ref := printf "%s:%s" $img.repository $img.tag -}}
+{{- with $img.digest }}{{- $ref = printf "%s@%s" $ref . -}}{{- end -}}
+{{- $ref -}}
+{{- end -}}
+
+{{/*
+Issuer name for the exposure serving cert — exposure.tls.certManager.issuerName
+when set, else the operator's self-signed Issuer (.Values.certManager.issuerName).
+*/}}
+{{- define "content-remixer.exposureIssuerName" -}}
+{{- .Values.exposure.tls.certManager.issuerName | default .Values.certManager.issuerName -}}
+{{- end -}}

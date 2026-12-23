@@ -1,0 +1,183 @@
+{{- if .Values.observability.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $o := .Values.observability }}
+{{- $c := $o.collector }}
+{{- $hasAuth := and $o.otlpAuthHeaderSecret $o.otlpAuthHeaderKey }}
+{{- $labels := include "content-remixer.componentLabels" (dict "ctx" . "name" $c.name "component" "telemetry-collector") }}
+# OTel Collector (contrib distro) for ContentRemixer telemetry (ISI-8509-d;
+# ported from the k8squad collector overlay). Single replica: tail_sampling is
+# stateful (a trace's spans must reach ONE instance), so scaling out needs a
+# load-balancing exporter tier — out of scope. ClusterRole is read-only
+# (get/list/watch) for k8sattributes + the k8s_cluster receiver; least
+# privilege (no secrets/configmaps).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.namespace.name }}-otel-collector
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - namespaces
+      - nodes
+      - services
+      - persistentvolumes
+      - persistentvolumeclaims
+      - resourcequotas
+      - replicationcontrollers
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - daemonsets
+      - statefulsets
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources:
+      - horizontalpodautoscalers
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.namespace.name }}-otel-collector
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.namespace.name }}-otel-collector
+subjects:
+  - kind: ServiceAccount
+    name: {{ $c.name }}
+    namespace: {{ $ns }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c.name }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+      annotations:
+        # Roll the pod when the config ConfigMap changes (helm upgrade).
+        checksum/config: {{ include (print $.Template.BasePath "/observability/collector-config.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ $c.name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: otel-collector
+          image: {{ include "content-remixer.collectorImage" . }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          args: ["--config=/etc/otel/otel-collector-config.yaml"]
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+            - name: otlp-http
+              containerPort: 4318
+              protocol: TCP
+          env:
+            - name: GOMEMLIMIT
+              value: {{ $c.goMemLimit | quote }}
+            {{- if $hasAuth }}
+            # OTLP exporter auth header (e.g. "Api-Token ..."); never templated
+            # in clear — read from the Secret and referenced as ${env:...}.
+            - name: OTLP_AUTH_HEADER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $o.otlpAuthHeaderSecret }}
+                  key: {{ $o.otlpAuthHeaderKey }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+              readOnly: true
+            {{- if $c.logCollection }}
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: otel-collector-config
+        {{- if $c.logCollection }}
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $c.name }}
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,39 @@
+{{- if and .Values.observability.enabled .Values.observability.networkPolicy.enabled }}
+{{- $ns := include "content-remixer.namespace" . }}
+{{- $o := .Values.observability }}
+# Lock the Collector's unauthenticated OTLP receivers (:4317/:4318) to the
+# ContentRemixer producers only (telemetry-poisoning / cost-DoS guard, ISI-7161).
+# The health port stays open for the node-sourced kubelet probes. Egress is NOT
+# restricted (the Collector must reach the OTLP backend + the postgres-exporter
+# + the API server); egress hardening is a documented follow-up. Defense-in-
+# depth: enforced only if the CNI implements NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-collector-ingress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" $o.collector.name "component" "telemetry-collector") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $o.collector.name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Values.operator.name }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Values.booth.name }}
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+    - ports:
+        - protocol: TCP
+          port: 13133
+{{- end }}

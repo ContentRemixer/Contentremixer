@@ -45,3 +45,28 @@ WorkerPool/{{ .Values.agentSubstrate.mediaFulfillment.workerPool.name }}{{ if .V
 dispatch Actor runs onto these until the app-side wire lands (epic ISI-8430) —
 this is a forward-compatible seam, not a working pipeline yet.
 {{- end }}
+{{- if ne .Values.exposure.mode "none" }}
+
+Exposure (exposure.mode={{ .Values.exposure.mode }}): the GitHub delivery receiver
+({{ .Values.githubWebhookService.name }}:{{ .Values.operator.ports.github }}) + Booth ({{ .Values.booth.name }}:8080) are published
+{{- if eq .Values.exposure.mode "gateway-api" }} via a Gateway API Gateway ({{ .Values.exposure.gateway.name }}, class {{ .Values.exposure.gateway.className }}) + HTTPRoutes.{{- end }}
+{{- if eq .Values.exposure.mode "ingress" }} via an Ingress{{ with .Values.exposure.ingress.className }} (class {{ . }}){{ end }} on host {{ .Values.exposure.hostname }}.{{- end }}
+{{- if .Values.exposure.tls.enabled }}
+  TLS secret: {{ .Values.exposure.tls.secretName }} ({{ if .Values.exposure.tls.certManager.enabled }}issued by cert-manager Issuer {{ include "content-remixer.exposureIssuerName" . }}{{ else }}BYO — create it out of band (type kubernetes.io/tls){{ end }}).
+{{- end }}
+  NO LoadBalancer IP is templated — pin it out of band on the LB Service (e.g.
+  the metallb.universe.tf/loadBalancerIPs annotation), keeping the LAN private.
+{{- end }}
+{{- if .Values.observability.enabled }}
+
+Observability ENABLED: OTel Collector{{ if .Values.observability.postgresExporter.enabled }} + postgres-exporter{{ end }} in namespace {{ include "content-remixer.namespace" . }}.
+{{- if .Values.observability.otlpEndpoint }}
+  OTLP egress -> {{ .Values.observability.otlpEndpoint }}{{ if and .Values.observability.otlpAuthHeaderSecret .Values.observability.otlpAuthHeaderKey }} (auth header from Secret {{ .Values.observability.otlpAuthHeaderSecret }}/{{ .Values.observability.otlpAuthHeaderKey }}){{ end }}.
+{{- else }}
+  otlpEndpoint is EMPTY: telemetry is collected and dropped (debug exporter, no
+  egress). Set observability.otlpEndpoint to ship to a backend.
+{{- end }}
+{{- if .Values.observability.postgresExporter.enabled }}
+  postgres-exporter needs its DSN Secret: kubectl -n {{ include "content-remixer.namespace" . }} get secret {{ .Values.observability.postgresExporter.credentialsSecret }}
+{{- end }}
+{{- end }}

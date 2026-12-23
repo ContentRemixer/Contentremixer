@@ -26,3 +26,22 @@ schema bump, apply them explicitly:
 Deploy-time prerequisite: the upstream Agent Substrate that Content Remixer runs
 on requires Kubernetes >=1.37. This chart's kubeVersion is >=1.27.0-0 so it
 lints/renders on CI kind, but a real install target must be 1.37+ (ISI-8509-b).
+{{- if .Values.agentSubstrate.install }}
+
+Agent Substrate (agentSubstrate.install=true): this chart does NOT bundle the
+substrate as a subchart (it spans 4 namespaces with a strict, crash-loop-prone
+install order Helm cannot guarantee). Install the pinned v{{ .Values.agentSubstrate.version }} charts once
+per cluster, in this order (see README "Agent Substrate install order"):
+  1. kagent-crds     2. substrate-crds   3. substrate-podcert
+  4. substrate-atelet  5. substrate      6. kagent
+Then create the Substrate API token Secret and point CR at the API:
+  kubectl -n {{ include "content-remixer.namespace" . }} create secret generic {{ .Values.agentSubstrate.tokenSecret }} --from-file=token=...
+  agentSubstrate.apiEndpoint = {{ .Values.agentSubstrate.apiEndpoint }}
+{{- end }}
+{{- if .Values.agentSubstrate.mediaFulfillment.enabled }}
+
+Media fulfillment seam ENABLED: rendered ActorTemplate/{{ .Values.agentSubstrate.mediaFulfillment.actorTemplate.name }},
+WorkerPool/{{ .Values.agentSubstrate.mediaFulfillment.workerPool.name }}{{ if .Values.agentSubstrate.mediaFulfillment.egressPolicy.enabled }} + EgressPolicy{{ end }}. NOTE: CR's operator cannot
+dispatch Actor runs onto these until the app-side wire lands (epic ISI-8430) —
+this is a forward-compatible seam, not a working pipeline yet.
+{{- end }}

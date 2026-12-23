@@ -2,13 +2,15 @@
 
 The standalone umbrella chart for **Content Remixer** (ISI-8509, plan rev2).
 
-> **Scaffold status (ISI-8509-a).** This revision installs the **operator half**
-> (manager + ModelProfile/ReferenceRepo controllers, admission webhook, GitHub
-> delivery receiver) and the **seven `contentremixer.io` CRDs**. Booth,
+> **Status.** This revision installs the **operator half** (manager +
+> ModelProfile/ReferenceRepo controllers, admission webhook, GitHub delivery
+> receiver), the **seven `contentremixer.io` CRDs** (ISI-8509-a), and the
+> **upstream Agent Substrate dependency seam** (`agentSubstrate.*` values +
+> forward-compatible `templates/agent-substrate/`; ISI-8509-b). Booth,
 > Postgres/pgvector, LiteLLM, exposure, cert-manager-for-exposure,
-> observability, memkeys, and the **upstream Agent Substrate** values seam are
-> added by the sibling children **ISI-8509-b..-g**. It folds in the former
-> `deploy/charts/content-operator` chart, which this chart supersedes.
+> observability, and memkeys are added by the sibling children
+> **ISI-8509-c..-g**. It folds in the former `deploy/charts/content-operator`
+> chart, which this chart supersedes.
 
 ## Kubernetes version
 
@@ -35,6 +37,7 @@ The standalone umbrella chart for **Content Remixer** (ISI-8509, plan rev2).
 | Serving cert | cert-manager `Issuer` + `Certificate` | `certManager.enabled` |
 | GitHub delivery Service | `Service` (`operator-webhook`, :8443) | `githubWebhookService.enabled` |
 | Skill-pack pre-seed | init container `checkout-skill-seed` | `operator.skillSeed.enabled` (default off) |
+| Media actor seam | upstream `ActorTemplate` + `WorkerPool` + `EgressPolicy` | `agentSubstrate.mediaFulfillment.enabled` (default off; forward-compatible, ISI-8430) |
 
 ## Quick start
 
@@ -50,6 +53,82 @@ Out-of-band Secrets (never committed) — see `deploy/README.md`:
 kubectl -n contentremixer create secret generic github-pat     --from-literal=token=...
 kubectl -n contentremixer create secret generic github-webhook --from-literal=hmac=...
 ```
+
+## Agent Substrate (Layer A) — pinned prerequisite
+
+Content Remixer's media/design fulfillment runs on the **upstream Agent
+Substrate** (`github.com/agent-substrate/substrate` — CNCF, co-maintained by
+Google + Solo.io), pinned to **v1.1.0**. The chart treats the substrate as a
+**documented, version-pinned prerequisite with a values seam** (`agentSubstrate.*`),
+**not** a hard-bundled Helm subchart: it spans four namespaces, requires
+Kubernetes **≥ 1.37** (`PodCertificateRequest` + `ClusterTrustBundle`), and has
+a strict cross-namespace install order with a crash-loop failure mode (kagent
+crash-loops if the Substrate API is unreachable) that Helm subchart ordering
+cannot guarantee. Declaring the substrate charts as Helm `dependencies:` would
+also break offline `helm template`/`ct` (Helm requires every declared dependency
+fetched into `charts/` even when its `condition` is false). The authoritative
+pin lives in **`Chart.yaml` annotations** (`contentremixer.io/agent-substrate-*`).
+
+### Install order (once per cluster)
+
+Install the pinned charts in this exact order — kagent crash-loops if the
+Substrate API is not already serving:
+
+```sh
+# 1. kagent CRDs
+helm install kagent-crds       oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds           --version 1.1.0 -n kagent --create-namespace
+# 2. substrate CRDs
+helm install substrate-crds    oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds      --version 1.1.0 -n ate-system --create-namespace
+# 3. pod-certificate controller
+helm install substrate-podcert oci://ghcr.io/kagent-dev/substrate/helm/substrate-podcert   --version 1.1.0 -n podcertificate-controller-system --create-namespace
+# 4. atelet (node agent)
+helm install substrate-atelet  oci://ghcr.io/kagent-dev/substrate/helm/substrate-atelet    --version 1.1.0 -n ate-system
+# 5. substrate control/data plane (ate-api-server, atenet-router)
+helm install substrate         oci://ghcr.io/kagent-dev/substrate/helm/substrate           --version 1.1.0 -n ate-system
+# 6. kagent build/run layer
+helm install kagent            oci://ghcr.io/kagent-dev/kagent/helm/kagent                 --version 1.1.0 -n kagent
+```
+
+Then point Content Remixer at the Substrate API and provide its token:
+
+```sh
+kubectl -n contentremixer create secret generic agent-substrate-token --from-file=token=./substrate.token
+helm upgrade cr deploy/charts/content-remixer -n contentremixer \
+  --set agentSubstrate.apiEndpoint=ate-api-server.ate-system.svc:8080
+```
+
+> `agentSubstrate.install=true` is a convenience flag that only emits an
+> install-order reminder in `NOTES.txt`; it does **not** pull or order the
+> upstream charts for you (see the subchart-ordering caveat above). Run the six
+> `helm install` commands above.
+>
+> **Maturity caveat (upstream):** the Agent Substrate is early — its security
+> hardening / authorization is experimental and GPUs are temporarily
+> unsupported.
+
+### Media fulfillment seam (`agentSubstrate.mediaFulfillment`)
+
+When `agentSubstrate.mediaFulfillment.enabled=true`, the chart renders an
+upstream **`ActorTemplate`** + **`WorkerPool`** (+ optional **`EgressPolicy`**)
+for CR's media/design actor. This is **forward-compatible and OFF by default**:
+CR's operator cannot dispatch Actor runs onto them until the app-side dispatcher
+re-wire lands in **epic ISI-8430** (ISI-8429 confirmed no Substrate client
+exists in the app today). This child (ISI-8509-b) ships **only the chart seam**,
+no app code. The run-contract CRD apiVersion is a value
+(`agentSubstrate.apiVersion`, default `substrate.ate.dev/v1alpha1`) confirmed
+against the pinned v1.1.0 CRDs in ISI-8430.
+
+| Value | Default | Purpose |
+|---|---|---|
+| `agentSubstrate.install` | `false` | Emit the 6-step install-order reminder (does not bundle the substrate) |
+| `agentSubstrate.version` | `1.1.0` | Pinned upstream version (constrained by `values.schema.json` in -e) |
+| `agentSubstrate.apiEndpoint` | `ate-api-server.ate-system.svc:8080` | gRPC Substrate API the operator dispatches to (ISI-8430) |
+| `agentSubstrate.tokenSecret` | `agent-substrate-token` | Token-file auth Secret name (out-of-band) |
+| `agentSubstrate.apiVersion` | `substrate.ate.dev/v1alpha1` | API group/version of the run-contract CRDs |
+| `agentSubstrate.mediaFulfillment.enabled` | `false` | Render ActorTemplate/WorkerPool/EgressPolicy seam |
+| `agentSubstrate.mediaFulfillment.actorTemplate.image` | `""` | Media actor image (required when enabled; was `MEDIA_ACTOR_IMAGE`) |
+| `agentSubstrate.mediaFulfillment.workerPool.replicas` | `4` | Pool size (mirrors live `FULFILL_CONCURRENCY`) |
+| `agentSubstrate.mediaFulfillment.egressPolicy.enabled` | `true` | Render the per-actor EgressPolicy |
 
 ## CRD upgrades
 

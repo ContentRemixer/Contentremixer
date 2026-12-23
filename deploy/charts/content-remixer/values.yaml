@@ -140,3 +140,83 @@ certManager:
 githubWebhookService:
   enabled: true
   name: operator-webhook
+
+# ---------------------------------------------------------------------------
+# Layer A — upstream Agent Substrate dependency boundary (ISI-8509-b).
+# ---------------------------------------------------------------------------
+# Content Remixer runs its media/design fulfillment on the upstream Agent
+# Substrate (github.com/agent-substrate/substrate — CNCF, Google + Solo.io),
+# pinned to v1.1.0. The substrate is treated as a *documented, version-pinned
+# prerequisite with a values seam*, NOT a hard-bundled Helm subchart: it spans
+# four namespaces (ate-system, podcertificate-controller-system, kagent),
+# requires Kubernetes >= 1.37 (PodCertificateRequest + ClusterTrustBundle), and
+# has a strict install order with a crash-loop failure mode (kagent crash-loops
+# if the Substrate API is unreachable) that Helm subchart ordering cannot
+# guarantee. The authoritative OCI chart coordinates + install order live in
+# Chart.yaml annotations and README "Agent Substrate install order"; this block
+# is the app-facing seam. See docs/design/isi-8509-content-remixer-helm-chart-plan.md §1,§2.
+agentSubstrate:
+  # -- Convenience flag. false (default) = the substrate is assumed already
+  # present (install it once per cluster via the pinned 6-step OCI sequence in
+  # the README). true = emit a NOTES reminder of that sequence; the chart does
+  # NOT bundle the substrate as a subchart (see the block comment above), so
+  # this never pulls or orders the upstream charts for you.
+  install: false
+  # -- Pinned upstream version. -e's values.schema.json constrains this to the
+  # Chart.yaml-annotated pin so the seam cannot drift from the documented
+  # install order.
+  version: "1.1.0"
+  # -- gRPC endpoint of the substrate control plane (ate-api-server). The CR
+  # operator's media dispatcher targets this once the app-side wire lands
+  # (ISI-8430); forward-compatible / unused by Layer-B templates today.
+  apiEndpoint: "ate-api-server.ate-system.svc:8080"
+  # -- Token-file auth Secret for the Substrate API (name only; created
+  # out-of-band, never committed — see deploy/README.md).
+  tokenSecret: agent-substrate-token
+  # -- API group/version of the substrate run-contract CRDs
+  # (ActorTemplate / WorkerPool / EgressPolicy). A forward-compatible default;
+  # ISI-8430 confirms it against the pinned v1.1.0 CRDs + `kubectl ate`
+  # resources. Kept as a value so a pin bump does not require editing templates.
+  apiVersion: substrate.ate.dev/v1alpha1
+  # -- Media/design fulfillment seam. When enabled, renders the upstream
+  # ActorTemplate + WorkerPool (+ EgressPolicy) that CR's operator will dispatch
+  # Actor runs onto, replacing the raw batch/v1 Jobs. Gated OFF by default: the
+  # app-side dispatcher re-wire is epic ISI-8430 (ISI-8429 confirmed no
+  # Substrate client exists today), so the chart ships the seam forward-
+  # compatible but cannot exercise it until that integration lands.
+  mediaFulfillment:
+    enabled: false
+    # -- Namespace the ActorTemplate/WorkerPool/EgressPolicy are created in.
+    # Empty => the CR install namespace (namespace.name). ISI-8430 confirms
+    # whether these belong in the CR namespace or ate-system.
+    namespace: ""
+    actorTemplate:
+      # -- ActorTemplate name (the snapshotted agent definition).
+      name: cr-media-actor
+      # -- Image the actor runs. Was the operator's MEDIA_ACTOR_IMAGE env
+      # string (not an image: field). REQUIRED when mediaFulfillment.enabled —
+      # -e's values.schema.json enforces a non-empty tag.
+      image: ""
+      # -- Per-actor resources (mirror the ISI-8426 actorResources() release:
+      # 1 vCPU / 1536Mi).
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1536Mi
+        limits:
+          cpu: "1"
+          memory: 1536Mi
+    workerPool:
+      # -- WorkerPool name (the sized pod pool actors multiplex onto).
+      name: cr-media-pool
+      # -- Pool size. Mirrors the live FULFILL_CONCURRENCY=4 (ISI-8425).
+      replicas: 4
+    egressPolicy:
+      # -- Per-actor EgressPolicy. ON by default when mediaFulfillment is
+      # enabled (defense-in-depth for the media actor's network reach).
+      enabled: true
+      # -- Allowed egress rules (upstream EgressPolicy spec.egress shape).
+      # Empty => a forward-compatible allow-all stub, documented as tightened
+      # by ISI-8430 once the actor's real dependencies (LiteLLM, GitHub,
+      # MemKeys, the Substrate API) are wired.
+      rules: []

@@ -9,9 +9,17 @@ the upstream Agent Substrate seam arrive in the sibling children
 (ISI-8509-b..-g).
 
 Next steps:
-  1. Create the out-of-band Secrets (never in the repo) — see deploy/README.md:
+  1. Create the out-of-band Secrets (never in the repo) — see deploy/README.md
+     and deploy/secrets/*.example.yaml:
        kubectl -n {{ include "content-remixer.namespace" . }} create secret generic github-pat     --from-literal=token=...
        kubectl -n {{ include "content-remixer.namespace" . }} create secret generic github-webhook --from-literal=hmac=...
+{{- if .Values.postgres.enabled }}
+       kubectl -n {{ include "content-remixer.namespace" . }} create secret generic {{ .Values.postgres.credentialsSecret }} --from-literal=POSTGRES_USER=... --from-literal=POSTGRES_PASSWORD=... --from-literal=POSTGRES_DB=... --from-literal={{ .Values.postgres.dsnKey }}=postgres://...
+{{- end }}
+{{- if .Values.booth.enabled }}
+       # Booth fails CLOSED (CreateContainerConfigError) until {{ .Values.booth.authSecret }} exists:
+       kubectl -n {{ include "content-remixer.namespace" . }} create secret generic {{ .Values.booth.authSecret }} --from-literal=BOOTH_SESSION_KEY=... --from-literal=BOOTH_ADMIN_USERNAME=admin --from-literal=BOOTH_ADMIN_BCRYPT_HASH='$2y$...'
+{{- end }}
   2. Check rollout:
        kubectl -n {{ include "content-remixer.namespace" . }} rollout status deploy/{{ .Values.operator.name }}
 {{- if .Values.certManager.enabled }}

@@ -315,10 +315,11 @@ func TestStoreCarriesLabels(t *testing.T) {
 	}
 }
 
-// LabelNode builds a dotted entity.labels.<k> start node, trimmed.
+// LabelNode builds a "labels.<k>" start node (the server's start.kind wire form
+// per MemKeys ADR-0005 / ISI-8467; "entity.labels.<k>" would be rejected), trimmed.
 func TestLabelNode(t *testing.T) {
 	n := LabelNode(" wing ", " devrel ")
-	if n.Kind != "entity.labels.wing" || n.ID != "devrel" {
+	if n.Kind != "labels.wing" || n.ID != "devrel" {
 		t.Fatalf("LabelNode = %+v", n)
 	}
 }

@@ -268,11 +268,13 @@ type StartNode struct {
 }
 
 // LabelNode builds a traversal origin keyed on an entity.labels.<key> dimension
-// (ISI-8460 / c2): Kind is the dotted node kind "entity.labels.<key>" and ID is
-// the value, mirroring how the fixed keys (e.g. "entity.project") name a start
-// node. The server resolves it to the composite "<tenant>|<dotted-kind>|<value>".
+// (ISI-8460 / c2). The server's start.kind wire form for a label node is
+// "labels.<key>" (MemKeys ADR-0005 / ISI-8467: NodeKind::Label serializes as
+// labels.<key>, and from_wire_kind parses by stripping the "labels." prefix) —
+// NOT "entity.labels.<key>", which the server rejects as an invalid node kind.
+// The server resolves it to the composite node id "<tenant>|labels.<key>|<value>".
 func LabelNode(key, value string) StartNode {
-	return StartNode{Kind: "entity.labels." + strings.TrimSpace(key), ID: strings.TrimSpace(value)}
+	return StartNode{Kind: "labels." + strings.TrimSpace(key), ID: strings.TrimSpace(value)}
 }
 
 // TraverseRequest walks relationships from Start (POST /memory/graph/traverse).

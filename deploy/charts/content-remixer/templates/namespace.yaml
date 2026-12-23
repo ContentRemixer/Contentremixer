@@ -1,0 +1,8 @@
+{{- if .Values.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.labels" . | nindent 4 }}
+{{- end }}

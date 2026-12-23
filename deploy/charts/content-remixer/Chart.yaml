@@ -1,0 +1,40 @@
+apiVersion: v2
+name: content-remixer
+description: >-
+  Content Remixer — the standalone umbrella chart (ISI-8509 rev2). This child
+  (ISI-8509-a) scaffolds the chart and folds in the former content-operator
+  chart: the operator (manager + ModelProfile/ReferenceRepo controllers, the
+  admission webhook, the GitHub delivery receiver) plus the seven
+  contentremixer.io CRDs. Booth, Postgres/pgvector, LiteLLM, exposure,
+  observability, and the upstream Agent Substrate seam land in the sibling
+  children (ISI-8509-b..-g).
+type: application
+
+# Chart version — bump on chart changes.
+version: 0.1.0
+
+# appVersion = the operator image tag rendered by default (overridable via
+# .Values.operator.image.tag). Pinned to the current k8squad-verified operator
+# image (ISI-8425/8426: operator+substrate sha-0f12bfa7d7fe, FULFILL_CONCURRENCY
+# + actorResources release).
+appVersion: "sha-0f12bfa7d7fe"
+
+# The chart templates themselves only need core + cert-manager + admissionreg.
+# APIs (>=1.27). NOTE: the upstream Agent Substrate that Content Remixer will
+# run on (ISI-8509-b) requires Kubernetes >=1.37 (PodCertificateRequest +
+# ClusterTrustBundle). That is a deploy-time prerequisite documented in the
+# README, NOT enforced by this kubeVersion (which gates only Layer-B app
+# templates so the chart still lints/renders on a 1.27+ CI kind cluster).
+kubeVersion: ">=1.27.0-0"
+
+keywords:
+  - contentremixer
+  - content-remixer
+  - operator
+  - content
+  - kubernetes-operator
+home: https://github.com/henrikrexed/contentremixer
+sources:
+  - https://github.com/henrikrexed/contentremixer
+maintainers:
+  - name: ProxOps

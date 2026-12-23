@@ -1,0 +1,21 @@
+# chart-testing (`ct install`) value overrides for the ISI-8509-a scaffold.
+#
+# The ISI-8509-f child wires the full lint/kubeconform/ct CI; this file makes
+# the operator-half install self-contained on a bare kind node so the scaffold
+# is already ct-installable:
+#
+#   * operator.image -> the image the workflow `docker build`s and `kind load`s
+#     locally; pullPolicy Never so kind never reaches GHCR (the released image
+#     may not exist for the PR's sha).
+#
+# cert-manager stays enabled (chart default): the workflow installs cert-manager
+# before `ct install`, so the admission serving Certificate is issued and the
+# operator Deployment's webhook-cert mount is satisfied.
+#
+# NOTE: this directory is listed in .helmignore, so it is never packaged into
+# the published artifact — it exists only for CI install testing.
+operator:
+  image:
+    repository: content-operator
+    tag: ct-test
+    pullPolicy: Never

@@ -3,7 +3,7 @@
 - **Epic:** ISI-8444 (MemKeys agent-memory in contentremixer, Option B)
 - **Plan:** ISI-8439 §3
 - **Author:** Architect (Winston)
-- **Date:** 2026-12-19 (**rev 2** — corrected premise)
+- **Date:** 2026-12-19 (**rev 3**, 2026-12-23 ISI-8466 — `entity.labels` live, `entity.project` wing stopgap retired)
 
 > **CORRECTION (board, 2026-12-19).** MemKeys is **not MemPalace**. MemKeys is our own
 > open-source project — `https://github.com/MemKeys/memkeys` — a mature **attribute-based memory
@@ -43,25 +43,26 @@ v1. (Repo write access is also a non-issue — the contentremixer PAT already ha
 ## 2. Board decisions (ISI-8439 interaction `eb8eb122`, answered)
 
 1. **We-build in the MemKeys repo** — satisfied: it *is* our repo and already runs; no build needed for v1.
-2. **Single tenant**, scoped by `entity.devrel`/wing. MemKeys tenant floor = the JWT `company_id`
+2. **Single tenant**, scoped by `entity.labels.wing`. MemKeys tenant floor = the JWT `company_id`
    claim → one contentremixer tenant.
-   - ⚠️ **F1 (ISI-8450/ISI-8452):** the canonical MemKeys keyset is **fixed** (`project | issue |
-     pr | agent | run | thread | service | counterpart_agent` — `docs/architecture.md`). There is
-     **no `devrel`/`wing` entity key**, so "`devrel`/wing is an `entity.*` key" is not literally
-     true in v1 and the B1 client correctly omits it.
-   - **✅ DECIDED (board-confirmed 2026-12-20).** v1 uses **(a)** as a stopgap and **(c2)** as the
-     strategic direction (board: *"C2 is the right option, handling this with labels is making
-     memkeys generic"*). Tracked MemKeys-repo enhancement = **ISI-8460**.
-   - **v1 resolution (option a — stopgap):** fold wing into the `entity.project` value
-     namespace — the project id carries the wing (e.g. `contentremixer/<wing>`). Zero server
-     change; keyed Fetch/Traverse still scope correctly because they key on `entity.project`.
-     Rejected: (b) search `category` is search-scope-only and does not scope keyed reads.
-   - **Strategic direction (option c2 — MemKeys enhancement ISI-8460):** add a generic
-     client-assertable `entity.labels{}` / `attributes{}` map to the MemKeys server keyed filter
-     surface (one open-ended migration), then widen the B1 client `Entity` struct + `Keys`. New
-     usage domains (wing/devrel, marketing, other product lines) then need **no further schema
-     change**. Preferred over (c1) per-domain bespoke keys. B2 maps wing onto this once it lands;
-     until then B2 uses the (a) `entity.project` stopgap.
+   - **✅ LIVE (updated 2026-12-23, ISI-8466).** The `(c2)` generic `entity.labels{}` strategy
+     (board: *"C2 is the right option, handling this with labels is making memkeys generic"*) has
+     **shipped on both sides**: MemKeys server **ISI-8463 (S2)** — the authoritative server-side
+     source of truth — and the contentremixer Go client **ISI-8465 (S4)**. Wing scoping is now an
+     `entity.labels.wing` keyed dimension. The `entity.project=contentremixer/<wing>` stopgap
+     (option a) is **retired** — new facts carry `entity.project=contentremixer` (unqualified) plus
+     `entity.labels.wing=<wing>`, and keyed reads scope on the label.
+   - **History (F1, ISI-8450/ISI-8452):** the original canonical keyset was **fixed** (`project |
+     issue | pr | agent | run | thread | service | counterpart_agent`) with **no `devrel`/`wing`
+     entity key**. v1 shipped option (a) — fold wing into the `entity.project` value namespace
+     (`contentremixer/<wing>`) — as a zero-server-change stopgap while (c2) was built. Rejected
+     alternatives: (b) search `category` (search-scope-only, does not scope keyed reads) and
+     (c1) one bespoke `wing`/`devrel` key per domain (a migration each time).
+   - **Delivered shape (c2):** a generic client-assertable `entity.labels{}` map promoted onto the
+     MemKeys keyed filter surface (one open-ended migration — JSONB + `btree_gin` on
+     `entity_labels`, ISI-8460). New usage domains (wing/devrel, marketing, other product lines)
+     need **no further schema change** — they assert their own `entity.labels.<k>` keys. The B1/B4
+     client `Entity`/`Keys`/`Query` surface was widened for `entity.labels` in S4 (ISI-8465).
    - **Board steer (local-board, 2026-12-19): generality beyond the software-factory shape.** The
      board asked whether MemKeys handles metadata for usage sets *other than* a software factory,
      and if not, to consider MemKeys changes compatible with varied usage. Assessment against the
@@ -76,13 +77,13 @@ v1. (Repo write access is also a non-issue — the contentremixer PAT already ha
        line) has **no native keyed dimension** and must overload `entity.project` (option a) or
        wait for a schema migration. `category[]` is LLM-*derived* and search-scope-only, so it does
        not give client-asserted keyed scoping.
-     - **Refined recommendation:** (a) remains the **v1 stopgap** (zero server change, unblocks B2
-       now), but **(c) is elevated to the strategic direction** per the board's reusability goal.
-       Preferred (c) shape = **(c2) a generic client-assertable `entity.labels{}` / `attributes{}`
-       map** promoted onto the keyed filter surface (one migration, open-ended), rather than
-       **(c1)** bolting on one bespoke `wing`/`devrel` key per domain (another migration each time).
-       (c2) makes MemKeys reusable across usage sets without a schema change per domain. Tracked as
-       a MemKeys-repo enhancement; sizing + sequencing vs B2 to be scheduled on the epic.
+     - **Refined recommendation (delivered):** (a) served as the **v1 stopgap** (zero server change,
+       unblocked B2), and **(c) was elevated to the strategic direction** per the board's reusability
+       goal. Delivered (c) shape = **(c2) a generic client-assertable `entity.labels{}` map**
+       promoted onto the keyed filter surface (one open-ended migration), rather than **(c1)**
+       bolting on one bespoke `wing`/`devrel` key per domain. (c2) makes MemKeys reusable across
+       usage sets without a schema change per domain. **Shipped: server ISI-8463 (S2), client
+       ISI-8465 (S4); the (a) stopgap is retired (ISI-8466).**
 3. **Store full content bodies** — `fact.body` accepts free text or structured payload (retention/
    redaction caveat handled downstream in B2/B6).
 4. **Booth history panel in v1** — served by `GET /memory/facts` (keyed read) + the read-only
@@ -91,7 +92,9 @@ v1. (Repo write access is also a non-issue — the contentremixer PAT already ha
 ## 3. The contract (authoritative = MemKeys `docs/retrieval-contract.md`)
 
 Four operations over two transports. Cluster workloads use **HTTP**. Canonical reference:
-`MemKeys/memkeys:docs/retrieval-contract.md` (+ `docs/architecture.md` for the envelope). B1 is
+`MemKeys/memkeys:docs/retrieval-contract.md` (+ `docs/architecture.md` for the envelope); the
+`entity.labels.<k>` keyed-scope surface is defined server-side in the MemKeys retrieval-contract
+update from **ISI-8463 (S2)** — the authoritative source of truth for label semantics. B1 is
 written against that doc; the shapes below are the summary B1 needs.
 
 HTTP memory listener on port **3000** (behind the gateway VIP). All calls:
@@ -101,10 +104,14 @@ HTTP memory listener on port **3000** (behind the gateway VIP). All calls:
 
 | Op | HTTP | Notes |
 |----|------|-------|
-| **Store** | `POST /memory/facts` + fact envelope | → `{fact_id, keyed, entity_keys_resolved, duplicate}`. Idempotent on repeat. |
-| **Fetch** | `GET /memory/facts?entity.<k>=…&type=…&as_of=…&valid=current\|all&limit=…` | ≥1 `entity.*` key, ANDed. `valid=current` collapses supersession; `as_of` = point-in-time replay. Also returns additive `applicable_linters`. |
-| **Search** | `POST /memory/search` `{query, scope{entity.*,fact.type,category}, k, tiers, as_of}` | semantic, bounded to tenant floor; `501 feature_disabled` if semantic off. |
-| **Traverse** | `POST /memory/graph/traverse` `{start{kind,id}, edges?, direction?, depth?, hydrate?}` | `start.id` is the composite node id `<tenant>\|<dotted-kind>\|<value>`. |
+| **Store** | `POST /memory/facts` + fact envelope | → `{fact_id, keyed, entity_keys_resolved, duplicate}`. Idempotent on repeat. Generic scope keys ride in a **nested `entity.labels{}` object** (JSON `"labels"`). |
+| **Fetch** | `GET /memory/facts?entity.<k>=…&entity.labels.<k>=…&type=…&as_of=…&valid=current\|all&limit=…` | ≥1 `entity.*` key (incl. `entity.labels.<k>`), ANDed. `valid=current` collapses supersession; `as_of` = point-in-time replay. Also returns additive `applicable_linters`. |
+| **Search** | `POST /memory/search` `{query, scope{entity.*,entity.labels.<k>,fact.type,category}, k, tiers, as_of}` | semantic, bounded to tenant floor; `501 feature_disabled` if semantic off. |
+| **Traverse** | `POST /memory/graph/traverse` `{start{kind,id}, edges?, direction?, depth?, hydrate?}` | `start.id` is the composite node id `<tenant>\|<dotted-kind>\|<value>`. A label origin uses `kind="labels.<k>"` (**not** `entity.labels.<k>`; MemKeys ADR-0005 / ISI-8467 `NodeKind::Label` ⇒ wire `labels.<k>`) resolving to `<tenant>\|labels.<k>\|<value>`. |
+
+**Authoritative `entity.labels.<k>` wire forms** (server = ISI-8463 S2; client = ISI-8465 S4):
+Store → nested `"entity":{"labels":{"<k>":"<v>"}}`; Fetch → query param `entity.labels.<k>=<v>`;
+Search → `scope.entity.labels.<k>`; Traverse → `start.kind="labels.<k>"`.
 
 **Fact envelope (store):** producer sends a *raw* envelope; the server does the modeling (keys,
 temporal validity, supersession, embeddings). Required = `source.kind`
@@ -113,9 +120,11 @@ per-source anchor key, and `fact.body`. `provenance` MUST be absent (server-stam
 principal). `fact.subject` required when `fact.supersedes` is set. See architecture doc for the
 per-source required/allowed/server-enriched matrix.
 
-For contentremixer, the natural mapping (B2 finalizes):
-`entity.project=contentremixer`, `entity.issue=<ISI-…>`, `entity.devrel=<wing>`, plus `entity.run`/
-`entity.pr` where known; `source.kind=run_settle` for work-done facts; `fact.type=outcome|context`.
+For contentremixer, the mapping (live):
+`entity.project=contentremixer` (unqualified — the `contentremixer/<wing>` stopgap is retired),
+`entity.labels.wing=<wing>`, `entity.issue=<ISI-…>`, plus `entity.run`/`entity.pr` where known;
+`source.kind=run_settle` for work-done facts; `fact.type=outcome|context`. Wing scoping on reads is
+a keyed `entity.labels.wing` filter (Fetch/Search), not an `entity.project` value suffix.
 
 ## 4. Service auth for cluster workloads
 

@@ -1,0 +1,254 @@
+# content-remixer umbrella chart PUBLISH — ISI-8509-g (plan rev2 §6).
+#
+# Publishes the standalone content-remixer chart for community consumption on
+# TWO channels, so operators can `helm install` from whichever they prefer:
+#
+#   (b) OCI artifact   ghcr.io/contentremixer/charts/content-remixer
+#       -> on a `v*` tag. Chart version = tag without `v`; appVersion = tag
+#          verbatim (so the released chart's default operator.image.tag matches
+#          the release image published by image-publish.yml). Signed keyless
+#          (cosign -> Fulcio -> Rekor), same posture as the content-operator
+#          chart (chart-publish.yml) and the first-party images.
+#
+#   (a) GitHub Pages Helm repo  https://contentremixer.github.io/Contentremixer
+#       -> chart-releaser packages the version pinned in Chart.yaml on every
+#          push to main, creates a `content-remixer-<version>` GitHub Release
+#          with the .tgz asset, and refreshes index.yaml on the gh-pages branch
+#          (`helm repo add content-remixer https://...`). Version-driven and
+#          idempotent (skip_existing) — re-bump Chart.yaml to cut a new one.
+#
+# A tagged OCI publish is followed by `verify-install`: it pulls the just-
+# published chart FROM THE OCI REGISTRY and `helm install`s it on a kind 1.37
+# cluster (the Agent Substrate's required k8s floor), proving the published
+# artifact is consumable — the ISI-8531 DoD.
+#
+# This workflow does NOT re-run chart lint/test — that is owned by
+# content-remixer-chart-ci.yml (ISI-8509-f). It is also distinct from the
+# former content-operator chart's chart-publish.yml, which keeps publishing the
+# superseded operator-only chart to ghcr.io/contentremixer/charts/content-operator.
+name: content-remixer-chart-publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "deploy/charts/content-remixer/**"
+      - ".github/workflows/content-remixer-chart-publish.yml"
+  # Allow a manual Pages re-index without a new chart version bump.
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize publishes per ref so a tag and a main push can't race the
+  # gh-pages index or the OCI tag.
+  group: content-remixer-chart-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CHART_DIR: deploy/charts/content-remixer
+  CHART_NAME: content-remixer
+  # Dedicated chart registry — a SEPARATE GHCR package from the operator image.
+  # helm push appends /<chartname>, giving the final package path
+  # ghcr.io/contentremixer/charts/content-remixer.
+  CHART_REGISTRY: oci://ghcr.io/contentremixer/charts
+  HELM_VERSION: v3.16.3
+  CERT_MANAGER_VERSION: v1.16.2
+  # kind node image for k8s 1.37 — the Agent Substrate's required floor, matched
+  # by the chart's deploy target (content-remixer-chart-ci.yml uses the same).
+  # Pinned by digest to the kind v0.33.0 release (first kind with 1.37 support);
+  # the kind BINARY must match (KIND_VERSION) because older kind templates a
+  # kubeadm v1beta3 ClusterConfiguration that 1.37's kubeadm rejects.
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  KIND_CLUSTER: content-remixer-publish-ct
+
+jobs:
+  # --------------------------------------------------------------------------
+  # (b) OCI publish — release tags only.
+  oci-publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push the chart to its GHCR package
+      id-token: write   # cosign keyless OIDC (Fulcio)
+    outputs:
+      chart: ${{ steps.ver.outputs.chart }}
+      app: ${{ steps.ver.outputs.app }}
+    env:
+      COSIGN_VERSION: v2.4.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Compute chart version
+        id: ver
+        run: |
+          set -euo pipefail
+          APP_VERSION="${GITHUB_REF_NAME}"           # v1.2.3
+          CHART_VERSION="${APP_VERSION#v}"           # 1.2.3
+          echo "app=${APP_VERSION}" >>"$GITHUB_OUTPUT"
+          echo "chart=${CHART_VERSION}" >>"$GITHUB_OUTPUT"
+
+      - name: helm package
+        id: pkg
+        run: |
+          set -euo pipefail
+          helm package "${CHART_DIR}" \
+            --version "${{ steps.ver.outputs.chart }}" \
+            --app-version "${{ steps.ver.outputs.app }}" \
+            --destination dist
+          echo "tgz=dist/${CHART_NAME}-${{ steps.ver.outputs.chart }}.tgz" >>"$GITHUB_OUTPUT"
+
+      - name: helm registry login (GHCR)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: helm push (OCI)
+        id: push
+        run: |
+          set -euo pipefail
+          helm push "${{ steps.pkg.outputs.tgz }}" "${CHART_REGISTRY}" 2>&1 | tee push.log
+          DIGEST="$(grep -oE 'sha256:[0-9a-f]{64}' push.log | head -1)"
+          echo "digest=${DIGEST}" >>"$GITHUB_OUTPUT"
+          {
+            echo "### content-remixer chart-publish (OCI)"
+            echo "- package: \`ghcr.io/contentremixer/charts/${CHART_NAME}:${{ steps.ver.outputs.chart }}\`"
+            echo "- appVersion: \`${{ steps.ver.outputs.app }}\`"
+            echo "- digest: \`${DIGEST}\`"
+            echo "- pull: \`helm pull oci://ghcr.io/contentremixer/charts/${CHART_NAME} --version ${{ steps.ver.outputs.chart }}\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Sign chart (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "ghcr.io/contentremixer/charts/${CHART_NAME}@${DIGEST}"
+          echo "signed ghcr.io/contentremixer/charts/${CHART_NAME}@${DIGEST}" >>"$GITHUB_STEP_SUMMARY"
+
+  # --------------------------------------------------------------------------
+  # Pull the just-published chart FROM OCI and install it on kind 1.37. Proves
+  # the published artifact is consumable (ISI-8531 DoD). The operator image is
+  # built + kind-loaded and pinned via ci/ct-values.yaml (pullPolicy Never) so
+  # this gate isolates "is the published CHART installable" from image-publish
+  # timing/visibility; the data plane stays disabled (needs out-of-band Secrets
+  # + first-party GHCR images a bare kind node lacks — same as chart-ci).
+  verify-install:
+    needs: oci-publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read    # pull the chart from its GHCR package
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: helm/kind-action@v1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          cluster_name: content-remixer-publish-ct
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          wait: 120s
+
+      - name: Build + load operator image into kind
+        run: |
+          set -euo pipefail
+          docker build -t content-operator:ct-test app
+          kind load docker-image content-operator:ct-test --name "${KIND_CLUSTER}"
+
+      - name: Install cert-manager
+        run: |
+          set -euo pipefail
+          kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
+          for d in cert-manager cert-manager-webhook cert-manager-cainjector; do
+            kubectl -n cert-manager rollout status "deploy/${d}" --timeout=180s
+          done
+
+      - name: helm registry login (GHCR)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: helm install FROM the published OCI artifact
+        run: |
+          set -euo pipefail
+          helm install cr "${CHART_REGISTRY}/${CHART_NAME}" \
+            --version "${{ needs.oci-publish.outputs.chart }}" \
+            --namespace contentremixer --create-namespace \
+            -f "${CHART_DIR}/ci/ct-values.yaml" \
+            --wait --timeout 300s
+          kubectl -n contentremixer rollout status deploy/contentremixer-operator --timeout=120s \
+            || { kubectl -n contentremixer get deploy; exit 1; }
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A || true
+          kubectl -n contentremixer get deploy -o wide || true
+          kubectl -n contentremixer describe deploy || true
+          kubectl -n contentremixer logs deploy/contentremixer-operator --tail=200 || true
+          kubectl get certificate -A -o wide || true
+
+  # --------------------------------------------------------------------------
+  # (a) GitHub Pages Helm repo via chart-releaser — version-driven, on main.
+  # Staged into a single-chart dir so chart-releaser only releases
+  # content-remixer (NOT the sibling content-operator chart, which keeps its own
+  # OCI publish). Creates a `content-remixer-<version>` Release + refreshes
+  # index.yaml on gh-pages. skip_existing keeps re-runs idempotent until the
+  # Chart.yaml version is bumped.
+  #
+  # One-time admin prerequisite (documented in the chart README): enable GitHub
+  # Pages for this repo with source = the `gh-pages` branch so the published
+  # index.yaml is served over HTTP. chart-releaser creates/pushes gh-pages on
+  # its own; it does not flip the Pages setting.
+  pages-release:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create GitHub Releases + push the gh-pages index
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # chart-releaser needs full history + tags
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
+
+      - name: Stage content-remixer as the only release chart
+        run: |
+          set -euo pipefail
+          rm -rf .cr-release-charts
+          mkdir -p .cr-release-charts
+          cp -R "${CHART_DIR}" ".cr-release-charts/${CHART_NAME}"
+
+      - name: Run chart-releaser
+        uses: helm/chart-releaser-action@v1.6.0
+        with:
+          charts_dir: .cr-release-charts
+          skip_existing: true
+          mark_as_latest: false
+        env:
+          CR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,11 +10,14 @@ kustomize overlay.
 > **upstream Agent Substrate dependency seam** (`agentSubstrate.*`; ISI-8509-b),
 > the **app data plane** — Booth, Postgres/pgvector, LiteLLM (ISI-8509-c), and
 > **pluggable exposure + cert-manager + observability + memkeys** (ISI-8509-d).
-> This child (ISI-8509-e) adds the **`values.schema.json`** validation contract
-> and this documentation. The remaining siblings are CI/packaging only, not
-> chart content: **ISI-8509-f** (lint/kubeconform/ct + kustomize-equivalence CI)
-> and **ISI-8509-g** (chart-releaser + OCI publish). The chart folds in and
-> supersedes the former `deploy/charts/content-operator` chart.
+> **ISI-8509-e** adds the **`values.schema.json`** validation contract and this
+> documentation; **ISI-8509-f** the lint/kubeconform/ct + kustomize-equivalence
+> CI; and **ISI-8509-g** the **publish workflow** — OCI push to
+> `ghcr.io/contentremixer/charts/content-remixer` on a `v*` tag plus a
+> chart-releaser GitHub Pages Helm repo (see
+> [Installing from a published release](#installing-from-a-published-release)).
+> The chart folds in and supersedes the former `deploy/charts/content-operator`
+> chart.
 
 ## Kubernetes version
 
@@ -119,6 +122,50 @@ annotations, `values.yaml` default, and the `const` in `values.schema.json`.
 helm install cr deploy/charts/content-remixer \
   --namespace contentremixer --create-namespace
 ```
+
+## Installing from a published release
+
+The chart is published on two channels by
+`.github/workflows/content-remixer-chart-publish.yml` (ISI-8509-g). Pick either
+— both install the identical chart. **cert-manager must already be present** for
+the admission serving cert, and the install target must be **Kubernetes 1.37+**
+if you also run the Agent Substrate data plane (see below).
+
+**(b) OCI artifact — released on a `v*` tag.** The chart version is the tag
+without its leading `v`; the chart is signed keyless (cosign → Fulcio → Rekor).
+
+```sh
+# Install a pinned version straight from the OCI registry (no `helm repo add`):
+helm install cr oci://ghcr.io/contentremixer/charts/content-remixer \
+  --version 1.2.3 \
+  --namespace contentremixer --create-namespace
+
+# Optional — verify the signature before installing:
+cosign verify ghcr.io/contentremixer/charts/content-remixer:1.2.3 \
+  --certificate-identity-regexp 'https://github.com/ContentRemixer/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**(a) GitHub Pages Helm repo — released from the version pinned in `Chart.yaml`
+on every push to `main`.** chart-releaser packages that version, cuts a
+`content-remixer-<version>` GitHub Release, and refreshes `index.yaml` on the
+`gh-pages` branch.
+
+```sh
+helm repo add content-remixer https://contentremixer.github.io/Contentremixer
+helm repo update
+helm install cr content-remixer/content-remixer \
+  --version 1.2.3 \
+  --namespace contentremixer --create-namespace
+```
+
+> **One-time admin step for the Pages channel.** chart-releaser creates and
+> pushes the `gh-pages` branch on its own, but **GitHub Pages must be enabled**
+> for the repo with source = the `gh-pages` branch for `index.yaml` to be served
+> over HTTP (Settings → Pages). Until that is flipped the OCI channel (b) is the
+> consumable path. Cutting a new Pages release = bump `version:` in `Chart.yaml`
+> and merge to `main` (publishes are idempotent — an existing version is
+> skipped).
 
 ## Secrets (out-of-band, never committed)
 

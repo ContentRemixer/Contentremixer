@@ -50,7 +50,7 @@ concurrency:
 env:
   CHART_DIR: deploy/charts/content-remixer
   OVERLAY_DIR: deploy/overlays/k8squad-test
-  PRESET: deploy/charts/content-remixer/ci/k8squad-values.yaml
+  PRESET: deploy/charts/content-remixer/ci/presets/k8squad-values.yaml
   GOLDEN: deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff
   HELM_VERSION: v3.16.3
   KUBECONFORM_VERSION: v0.6.7

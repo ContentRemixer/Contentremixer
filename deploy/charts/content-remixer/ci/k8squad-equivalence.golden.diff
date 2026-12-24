@@ -1,0 +1,550 @@
+--- overlay:Certificate/contentremixer/github-webhook-tls
++++ chart:Certificate/contentremixer/github-webhook-tls
+@@ -2,6 +2,8 @@
+ kind: Certificate
+ metadata:
+   labels:
++    app.kubernetes.io/component: exposure
++    app.kubernetes.io/name: contentremixer
+     app.kubernetes.io/part-of: contentremixer
+   name: github-webhook-tls
+   namespace: contentremixer
+--- overlay:ConfigMap/contentremixer/otel-collector-config
++++ chart:ConfigMap/contentremixer/otel-collector-config
+@@ -1,136 +1,59 @@
+ apiVersion: v1
+ data:
+-  otel-collector-config.yaml: "# OTel Collector pipeline for ContentRemixer telemetry\
+-    \ on k8Squad test.\n# (O11y-4, ISI-7161 bootstrapped the persona/RAG pipeline;\
+-    \ ISI-8341 / plan \xA75\n# extends it to the three-service Collect phase of the\
+-    \ ISI-8323 observability\n# plan \u2014 multi-service intake, a real log pipeline,\
+-    \ and failure-mode-safe\n# sampling for the new dispatch/substrate signals.)\n\
+-    #\n# This file is the SINGLE SOURCE OF TRUTH for the pipeline: kustomize's\n#\
+-    \ configMapGenerator mounts it into the Collector, and\n# .github/scripts/validate-collector-config.sh\
+-    \ runs it through\n# `otelcol-contrib validate` in CI (collector-validate.yml)\
+-    \ \u2014 which fails if ANY\n# component below is absent from the contrib distro.\
+-    \ That IS the\n# \"validate-ocb-manifest\" check: no custom OCB build is needed\
+-    \ because every\n# component here ships in opentelemetry-collector-contrib (0.116.x\
+-    \ \u2014 note the\n# ISI-8282 footgun: 0.116.0 was broken on a scratch base; the\
+-    \ GHCR contrib image\n# we run is distroless and fine). A second CI gate,\n# .github/scripts/assert-collector-policies.py,\
+-    \ proves the ordering/retention\n# invariants below structurally (plan \xA75 acceptance).\n\
+-    #\n# Inviolable ordering rules (plan \xA75 / strategy \xA78):\n#   * memory_limiter\
+-    \ is FIRST and batch is LAST in every pipeline.\n#   * transform/cardinality is\
+-    \ metrics-only (it must not strip source_url from\n#     traces, where it is wanted).\n\
+-    #   * redaction/pii is on traces+logs only (never metrics).\n#   * tail_sampling\
+-    \ is traces-only, and NEVER samples a failure mode away.\n#   * k8sattributes\
+-    \ only (in-cluster); NEVER resourcedetection.\n\nextensions:\n  # Liveness/readiness\
+-    \ for the Collector pod (probes in deployment.yaml).\n  health_check:\n    endpoint:\
+-    \ 0.0.0.0:13133\n\nreceivers:\n  # OTLP from the three ContentRemixer producers\
+-    \ \u2014 operator, substrate and booth\n  # each arrive with a distinct service.name\
+-    \ (contentremixer-operator /\n  # contentremixer-substrate / contentremixer-booth;\
+-    \ plan \xA75.1). No per-service\n  # receiver: one OTLP endpoint fans in, k8sattributes\
+-    \ + resource attribute them.\n  otlp:\n    protocols:\n      grpc:\n        endpoint:\
+-    \ 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\n\n  # Log pillar\
+-    \ (plan \xA75.2). The Go processes log zap\u2192stdout as JSON (the operator's\n\
+-    \  # setupOTLP wires trace+metric providers but NO LoggerProvider \u2014 verified\
+-    \ in\n  # app/cmd/main.go \u2014 so nothing exports OTLP logs today).\n  #\n \
+-    \ # THE FILELOG RECEIVER MOVED OUT OF THIS COLLECTOR (ISI-8348). B1 ran filelog\n\
+-    \  # here, but this Collector is a SINGLE replica (stateful tail_sampling can't\n\
+-    \  # scale out without a routing tier \u2014 see deployment.yaml), so its filelog\
+-    \ only\n  # saw pods co-scheduled on ITS node and silently missed producers on\
+-    \ other\n  # nodes of this multi-node cluster. Logs \u2014 unlike traces \u2014\
+-    \ have no stateful\n  # requirement (tail_sampling is traces-only), so the node-agnostic\
+-    \ fix is a\n  # stateless logs-only DaemonSet agent (one pod per node \u2192 direct\
+-    \ to DT): see\n  # collector/logs-daemonset.yaml + logs-daemonset-config.yaml.\
+-    \ filelog lives\n  # ONLY there now, so there is exactly one filelog path cluster-wide\
+-    \ and no node\n  # is read twice (ISI-8348 dedupe acceptance).\n  #\n  # The `otlp`\
+-    \ receiver above still accepts logs: if the producers later add a\n  # LoggerProvider\
+-    \ + zap\u2192OTel bridge (the ISI-8348 Option-1 producer-OTLP path),\n  # their\
+-    \ OTLP logs flow through this pipeline with no config change \u2014 and the\n\
+-    \  # DaemonSet's filelog is disabled then to keep a single path (no duplication).\n\
+-    \n  # \xA79 vantage 2 \u2014 the database's own view. Scrapes the postgres_exporter\n\
+-    \  # Deployment (postgres-exporter/) which reads the pgvector DSN and exposes\n\
+-    \  # pg_up, pg_stat_database_*, connection counts and slow-query stats.\n  prometheus/pgvector:\n\
+-    \    config:\n      scrape_configs:\n        - job_name: pgvector-postgres-exporter\n\
+-    \          scrape_interval: 30s\n          static_configs:\n            - targets:\
+-    \ [\"postgres-exporter.contentremixer.svc.cluster.local:9187\"]\n\n  # \xA79 vantage\
+-    \ 3 \u2014 the infra view. StatefulSet replicas-ready, pod restarts,\n  # PVC\
+-    \ bound state. Single cluster-wide instance (RBAC in rbac.yaml).\n  k8s_cluster:\n\
++  otel-collector-config.yaml: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\n\
++    \nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n\
++    \      http:\n        endpoint: 0.0.0.0:4318\n  prometheus/pgvector:\n    config:\n\
++    \      scrape_configs:\n        - job_name: pgvector-postgres-exporter\n     \
++    \     scrape_interval: 30s\n          static_configs:\n            - targets:\
++    \ [\"postgres-exporter.contentremixer.svc.cluster.local:9187\"]\n  k8s_cluster:\n\
+     \    auth_type: serviceAccount\n    collection_interval: 30s\n    node_conditions_to_report:\
+     \ [Ready, MemoryPressure, DiskPressure]\n    allocatable_types_to_report: [cpu,\
+-    \ memory]\n\nprocessors:\n  # MUST be FIRST \u2014 back-pressure before OOM (plan\
+-    \ \xA75.5 / strategy \xA78).\n  memory_limiter:\n    check_interval: 1s\n    limit_percentage:\
+-    \ 80\n    spike_limit_percentage: 25\n\n  # k8s ONLY (we are in-cluster) \u2014\
+-    \ NEVER resourcedetection here (\xA78).\n  k8sattributes:\n    auth_type: serviceAccount\n\
++    \ memory]\n\nprocessors:\n  memory_limiter:\n    check_interval: 1s\n    limit_percentage:\
++    \ 80\n    spike_limit_percentage: 25\n  k8sattributes:\n    auth_type: serviceAccount\n\
+     \    passthrough: false\n    extract:\n      metadata:\n        - k8s.namespace.name\n\
+     \        - k8s.pod.name\n        - k8s.deployment.name\n        - k8s.node.name\n\
+-    \    pod_association:\n      - sources:\n          - from: connection\n\n  # \xA7\
+-    5.1 multi-service intake \u2014 assert the namespace that ties every signal from\n\
+-    \  # all three producers to this app, regardless of how each process set its\n\
+-    \  # resource. k8sattributes above still supplies the pod/deployment identity.\n\
+-    \  resource/multiservice:\n    attributes:\n      - key: service.namespace\n \
+-    \       value: contentremixer\n        action: upsert\n\n  # \xA73 cardinality\
+-    \ guard \u2014 strip unbounded attrs from the METRIC pipeline only.\n  # (On traces\
+-    \ these are wanted: source_url is the whole point of the scrape span.)\n  transform/cardinality:\n\
+-    \    error_mode: ignore\n    metric_statements:\n      - context: datapoint\n\
+-    \        statements:\n          - delete_key(attributes, \"source_url\")\n   \
+-    \       - delete_key(attributes, \"db.query.text\")\n          - delete_key(attributes,\
+-    \ \"chunk.id\")\n\n  # \xA75.2 log shaping \u2014 promote the structured zap/slog\
+-    \ message to the log body\n  # (readable in DT) and stamp an event.name so dispatch.unsatisfiable\
+-    \ is a\n  # first-class, greppable event. kind/target/outcome ride as attributes\
+-    \ (already\n  # lifted by the filelog json_parser) and stay queryable. Logs only.\n\
+-    \  transform/logs:\n    error_mode: ignore\n    log_statements:\n      - context:\
+-    \ log\n        statements:\n          - set(body, attributes[\"msg\"]) where attributes[\"\
+-    msg\"] != nil\n          - set(attributes[\"event.name\"], attributes[\"msg\"\
+-    ]) where attributes[\"event.name\"] == nil and attributes[\"msg\"] != nil\n\n\
+-    \  # \xA75.3 PII defence-in-depth on free-text surfaces (traces + logs, never\
+-    \ metrics).\n  # Redacts anything matching an email / phone shape from attribute\
+-    \ values.\n  redaction/pii:\n    allow_all_keys: true\n    blocked_values:\n \
+-    \     - \"[\\\\w.%+-]+@[\\\\w.-]+\\\\.[A-Za-z]{2,}\"\n      - \"\\\\+?\\\\d[\\\
+-    \\d ()-]{7,}\\\\d\"\n\n  # \xA77/\xA75.3 tail-based sampling \u2014 traces pipeline\
+-    \ only. Failure modes are NEVER\n  # sampled away: errors, degraded conditioning,\
+-    \ dimension mismatch, the latency\n  # tail AND the new dispatch/substrate failure\
+-    \ modes are all kept at 100%; only\n  # the happy path is probabilistic. Policies\
+-    \ are OR'd, so any one match keeps the\n  # whole trace \u2014 the probabilistic\
+-    \ baseline only applies to traces no keep-policy\n  # matched.\n  tail_sampling:\n\
+-    \    decision_wait: 10s\n    num_traces: 50000\n    policies:\n      - name: errors\n\
+-    \        type: status_code\n        status_code:\n          status_codes: [ERROR]\n\
+-    \      - name: degraded-bool\n        type: boolean_attribute\n        boolean_attribute:\n\
++    \    pod_association:\n      - sources:\n          - from: connection\n  resource/multiservice:\n\
++    \    attributes:\n      - key: service.namespace\n        value: \"contentremixer\"\
++    \n        action: upsert\n  transform/cardinality:\n    error_mode: ignore\n \
++    \   metric_statements:\n      - context: datapoint\n        statements:\n    \
++    \      - delete_key(attributes, \"source_url\")\n          - delete_key(attributes,\
++    \ \"db.query.text\")\n          - delete_key(attributes, \"chunk.id\")\n  transform/logs:\n\
++    \    error_mode: ignore\n    log_statements:\n      - context: log\n        statements:\n\
++    \          - set(body, attributes[\"msg\"]) where attributes[\"msg\"] != nil\n\
++    \          - set(attributes[\"event.name\"], attributes[\"msg\"]) where attributes[\"\
++    event.name\"] == nil and attributes[\"msg\"] != nil\n  redaction/pii:\n    allow_all_keys:\
++    \ true\n    blocked_values:\n      - \"[\\\\w.%+-]+@[\\\\w.-]+\\\\.[A-Za-z]{2,}\"\
++    \n      - \"\\\\+?\\\\d[\\\\d ()-]{7,}\\\\d\"\n  tail_sampling:\n    decision_wait:\
++    \ 10s\n    num_traces: 50000\n    policies:\n      - name: errors\n        type:\
++    \ status_code\n        status_code:\n          status_codes: [ERROR]\n      -\
++    \ name: degraded-bool\n        type: boolean_attribute\n        boolean_attribute:\n\
+     \          key: degraded\n          value: true\n      - name: outcome-degraded\n\
+     \        type: string_attribute\n        string_attribute:\n          key: outcome\n\
+     \          values: [\"degraded\"]\n      - name: dimension-mismatch\n        type:\
+     \ string_attribute\n        string_attribute:\n          key: rag.embed.dimension_mismatch\n\
+-    \          values: [\".+\"]\n          enabled_regex_matching: true\n      # ISI-8341\
+-    \ / plan \xA75.3 \u2014 the new failure modes must survive sampling.\n      #\
+-    \ dispatch.outcome=rejected_unsatisfiable|no_handler is the ISI-8318 silent\n\
+-    \      # no-op (a request its resolved target cannot fulfil); keep every one.\n\
+-    \      - name: dispatch-unsatisfiable\n        type: string_attribute\n      \
+-    \  string_attribute:\n          key: dispatch.outcome\n          values: [\"rejected_unsatisfiable\"\
+-    , \"no_handler\"]\n      # substrate result.outcome=failure \u2014 a spawned actor\
+-    \ that failed; keep all.\n      - name: substrate-result-failure\n        type:\
+-    \ string_attribute\n        string_attribute:\n          key: result.outcome\n\
+-    \          values: [\"failure\"]\n      - name: slow-query\n        type: latency\n\
+-    \        latency:\n          threshold_ms: 250\n      - name: probabilistic-baseline\n\
+-    \        type: probabilistic\n        probabilistic:\n          sampling_percentage:\
+-    \ 10\n\n  # MUST be LAST \u2014 amortise export (\xA78).\n  batch:\n    timeout:\
+-    \ 5s\n\nexporters:\n  # Single egress \u2192 Dynatrace Grail (plan \xA75.4). Endpoint\
+-    \ + Api-Token come from\n  # the dynatrace-otlp Secret, injected as env on the\
+-    \ Collector container. No\n  # second backend is in scope. Retention is DT-side\
+-    \ (Grail buckets), configured\n  # in Dynatrace, not here \u2014 document the\
+-    \ per-signal-class tiers there:\n  #   * metrics \u2014 LONG  (trend/capacity;\
+-    \ plan \xA75.4 / \xA78.3 default)\n  #   * logs    \u2014 MEDIUM\n  #   * traces\
+-    \  \u2014 SHORT (failure-mode traces are the ones worth keeping, which is\n  #\
+-    \                      exactly what tail_sampling guarantees above)\n  # These\
+-    \ are the plan defaults to apply unless the owner sets a cost constraint.\n  otlphttp/dynatrace:\n\
+-    \    endpoint: ${env:DT_OTLP_ENDPOINT}\n    headers:\n      Authorization: \"\
+-    Api-Token ${env:DT_API_TOKEN}\"\n\nservice:\n  extensions: [health_check]\n  pipelines:\n\
+-    \    traces:\n      receivers: [otlp]\n      processors: [memory_limiter, k8sattributes,\
+-    \ resource/multiservice, redaction/pii, tail_sampling, batch]\n      exporters:\
+-    \ [otlphttp/dynatrace]\n    metrics:\n      receivers: [otlp, prometheus/pgvector,\
+-    \ k8s_cluster]\n      processors: [memory_limiter, k8sattributes, resource/multiservice,\
+-    \ transform/cardinality, batch]\n      exporters: [otlphttp/dynatrace]\n    logs:\n\
+-    \      # filelog moved to the per-node DaemonSet agent (ISI-8348). This leaves\
+-    \ the\n      # OTLP logs path wired for the future producer-OTLP-logs option (dormant\n\
+-    \      # until a LoggerProvider is added app-side).\n      receivers: [otlp]\n\
+-    \      processors: [memory_limiter, k8sattributes, resource/multiservice, transform/logs,\
+-    \ redaction/pii, batch]\n      exporters: [otlphttp/dynatrace]\n"
++    \          values: [\".+\"]\n          enabled_regex_matching: true\n      - name:\
++    \ dispatch-unsatisfiable\n        type: string_attribute\n        string_attribute:\n\
++    \          key: dispatch.outcome\n          values: [\"rejected_unsatisfiable\"\
++    , \"no_handler\"]\n      - name: substrate-result-failure\n        type: string_attribute\n\
++    \        string_attribute:\n          key: result.outcome\n          values: [\"\
++    failure\"]\n      - name: slow-query\n        type: latency\n        latency:\n\
++    \          threshold_ms: 250\n      - name: probabilistic-baseline\n        type:\
++    \ probabilistic\n        probabilistic:\n          sampling_percentage: 10\n \
++    \ batch:\n    timeout: 5s\n\nexporters:\n  # otlpEndpoint is empty: telemetry\
++    \ is collected and dropped (no egress).\n  debug:\n    verbosity: basic\n\nservice:\n\
++    \  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n\
++    \      processors: [memory_limiter, k8sattributes, resource/multiservice, redaction/pii,\
++    \ tail_sampling, batch]\n      exporters: [debug]\n    metrics:\n      receivers:\
++    \ [otlp, prometheus/pgvector, k8s_cluster]\n      processors: [memory_limiter,\
++    \ k8sattributes, resource/multiservice, transform/cardinality, batch]\n      exporters:\
++    \ [debug]\n    logs:\n      receivers: [otlp]\n      processors: [memory_limiter,\
++    \ k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]\n\
++    \      exporters: [debug]\n"
+ kind: ConfigMap
+ metadata:
++  labels:
++    app.kubernetes.io/component: telemetry-collector
++    app.kubernetes.io/name: otel-collector
++    app.kubernetes.io/part-of: contentremixer
+   name: otel-collector-config
+   namespace: contentremixer
+--- overlay:ConfigMap/contentremixer/otel-logs-config
++++ chart:ConfigMap/contentremixer/otel-logs-config
+@@ -1,85 +1,51 @@
+ apiVersion: v1
+ data:
+-  logs-daemonset-config.yaml: "# Per-node LOG agent config for the ISI-8348 multi-node\
+-    \ log coverage fix\n# (follow-up to ISI-8341 B1 / plan \xA75.2).\n#\n# WHY A SEPARATE\
+-    \ AGENT: the main Collector (otel-collector-config.yaml) is a\n# SINGLE replica\
+-    \ because its tail_sampling is stateful (a trace's spans must all\n# reach ONE\
+-    \ instance). A single replica's filelog receiver only sees pods on ITS\n# OWN\
+-    \ node, so on this 3-node k8Squad cluster it silently misses operator /\n# substrate\
+-    \ / booth logs scheduled on another node. Logs, unlike traces, have NO\n# stateful\
+-    \ requirement (tail_sampling is traces-only), so the node-agnostic fix\n# is a\
+-    \ stateless logs-only agent running as a DaemonSet \u2014 one pod per node, each\n\
+-    # tailing its own node's /var/log/pods \u2014 that ships logs straight to Dynatrace.\n\
+-    #\n# DEDUPE (acceptance \xA73): the main Collector's `filelog/contentremixer`\
+-    \ receiver\n# is REMOVED in the same change (see otel-collector-config.yaml),\
+-    \ so this agent\n# is the ONLY filelog path cluster-wide \u2014 no node is read\
+-    \ twice. The main\n# Collector keeps its OTLP logs receiver, dormant until the\
+-    \ producers add a\n# LoggerProvider (the ISI-8348 Option-1 producer-OTLP path);\
+-    \ if that lands, this\n# agent's filelog is disabled to keep a single path.\n\
+-    #\n# This file is validated in CI exactly like the main config:\n# .github/scripts/validate-collector-config.sh\
+-    \ runs `otelcol-contrib validate`\n# over BOTH, and .github/scripts/assert-collector-policies.py\
+-    \ asserts the\n# ordering / placement / single-egress invariants on BOTH.\n\n\
+-    extensions:\n  # Liveness/readiness for the agent pod (probes in logs-daemonset.yaml).\n\
+-    \  health_check:\n    endpoint: 0.0.0.0:13133\n\nreceivers:\n  # Node pod logs\
+-    \ \u2014 identical parsing to the B1 main-Collector filelog so the\n  # shaped\
+-    \ output (and thus every DT query, e.g. dispatch.unsatisfiable by\n  # kind/target/outcome)\
+-    \ is byte-for-byte the same regardless of which path a log\n  # took. The container\
+-    \ operator lifts k8s.pod.name / k8s.namespace.name /\n  # k8s.container.name from\
+-    \ the file path (world-readable 0644 containerd logs;\n  # mounted read-only,\
+-    \ non-root uid, no privilege escalation \u2014 see the DaemonSet).\n  filelog/contentremixer:\n\
+-    \    include:\n      - /var/log/pods/contentremixer_*/*/*.log\n    exclude:\n\
+-    \      # Never ingest our own logs or the main Collector's \u2014 telemetry feedback\
+-    \ loop.\n      - /var/log/pods/contentremixer_otel-logs-*/*/*.log\n      - /var/log/pods/contentremixer_otel-collector-*/*/*.log\n\
+-    \    # Tail only new lines; on an agent restart we do NOT replay historical logs\n\
+-    \    # into Dynatrace (cost + duplication guard) \u2014 same policy as the main\
+-    \ config.\n    start_at: end\n    include_file_path: true\n    retry_on_failure:\n\
+-    \      enabled: true\n    operators:\n      - type: container\n        id: cri-parser\n\
+-    \        format: auto\n        add_metadata_from_filepath: true\n      - type:\
+-    \ json_parser\n        id: body-json\n        if: 'body matches \"^\\\\s*[{]\"\
+-    '\n        parse_from: body\n        parse_to: attributes\n      - type: severity_parser\n\
+-    \        id: level-sev\n        if: 'attributes[\"level\"] != nil'\n        parse_from:\
+-    \ attributes[\"level\"]\n\nprocessors:\n  # MUST be FIRST \u2014 back-pressure\
+-    \ before OOM (strategy \xA78).\n  memory_limiter:\n    check_interval: 1s\n  \
+-    \  limit_percentage: 80\n    spike_limit_percentage: 25\n\n  # k8s enrichment.\
+-    \ Unlike the main Collector (which associates by OTLP\n  # connection \u2014 a\
+-    \ no-op for file-sourced logs), a log agent associates by the\n  # pod identity\
+-    \ the container operator already lifted from the file path, so\n  # deployment.name\
+-    \ / node.name actually attach. filter.node_from_env_var scopes\n  # the informer\
+-    \ to THIS node's pods (DaemonSet efficiency \u2014 no cluster-wide pod\n  # cache\
+-    \ per node). NEVER resourcedetection (in-cluster only, \xA78).\n  k8sattributes:\n\
+-    \    auth_type: serviceAccount\n    passthrough: false\n    filter:\n      node_from_env_var:\
+-    \ KUBE_NODE_NAME\n    extract:\n      metadata:\n        - k8s.namespace.name\n\
+-    \        - k8s.pod.name\n        - k8s.deployment.name\n        - k8s.node.name\n\
+-    \    pod_association:\n      - sources:\n          - from: resource_attribute\n\
+-    \            name: k8s.pod.name\n          - from: resource_attribute\n      \
+-    \      name: k8s.namespace.name\n\n  # \xA75.1 multi-service intake \u2014 tie\
+-    \ every log to this app's namespace, matching\n  # the main Collector so logs\
+-    \ from both paths carry the same service.namespace.\n  resource/multiservice:\n\
+-    \    attributes:\n      - key: service.namespace\n        value: contentremixer\n\
+-    \        action: upsert\n\n  # \xA75.2 log shaping \u2014 promote the zap/slog\
+-    \ message to the log body and stamp\n  # event.name so dispatch.unsatisfiable\
+-    \ is a first-class, greppable event.\n  # kind/target/outcome ride as attributes\
+-    \ (lifted by the filelog json_parser).\n  # Logs only. Identical to the main Collector's\
+-    \ transform/logs.\n  transform/logs:\n    error_mode: ignore\n    log_statements:\n\
+-    \      - context: log\n        statements:\n          - set(body, attributes[\"\
+-    msg\"]) where attributes[\"msg\"] != nil\n          - set(attributes[\"event.name\"\
+-    ], attributes[\"msg\"]) where attributes[\"event.name\"] == nil and attributes[\"\
+-    msg\"] != nil\n\n  # \xA75.3 PII defence-in-depth \u2014 redact email / phone\
+-    \ shapes from attribute values.\n  # Logs (and traces) only, never metrics. Identical\
+-    \ policy to the main Collector,\n  # so this agent's direct-to-DT egress is held\
+-    \ to the same redaction bar.\n  redaction/pii:\n    allow_all_keys: true\n   \
+-    \ blocked_values:\n      - \"[\\\\w.%+-]+@[\\\\w.-]+\\\\.[A-Za-z]{2,}\"\n    \
+-    \  - \"\\\\+?\\\\d[\\\\d ()-]{7,}\\\\d\"\n\n  # MUST be LAST \u2014 amortise export\
+-    \ (\xA78).\n  batch:\n    timeout: 5s\n\nexporters:\n  # Direct egress \u2192\
+-    \ Dynatrace Grail. Logs need no stateful collector hop, so this\n  # agent exports\
+-    \ on its own (same dynatrace-otlp Secret as the main Collector,\n  # injected\
+-    \ as env). Single backend, matching the main Collector (\xA75.4).\n  otlphttp/dynatrace:\n\
+-    \    endpoint: ${env:DT_OTLP_ENDPOINT}\n    headers:\n      Authorization: \"\
+-    Api-Token ${env:DT_API_TOKEN}\"\n\nservice:\n  extensions: [health_check]\n  pipelines:\n\
+-    \    logs:\n      receivers: [filelog/contentremixer]\n      processors: [memory_limiter,\
++  logs-daemonset-config.yaml: "extensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\n\
++    \nreceivers:\n  # Node pod logs \u2014 identical parsing to the main Collector's\
++    \ filelog so the\n  # shaped output is the same regardless of which path a log\
++    \ took.\n  filelog/contentremixer:\n    include:\n      - /var/log/pods/contentremixer_*/*/*.log\n\
++    \    exclude:\n      # Never ingest our own logs or the main Collector's \u2014\
++    \ feedback loop.\n      - /var/log/pods/contentremixer_otel-logs-*/*/*.log\n \
++    \     - /var/log/pods/contentremixer_otel-collector-*/*/*.log\n    start_at: end\n\
++    \    include_file_path: true\n    retry_on_failure:\n      enabled: true\n   \
++    \ operators:\n      - type: container\n        id: cri-parser\n        format:\
++    \ auto\n        add_metadata_from_filepath: true\n      - type: json_parser\n\
++    \        id: body-json\n        if: 'body matches \"^\\\\s*[{]\"'\n        parse_from:\
++    \ body\n        parse_to: attributes\n      - type: severity_parser\n        id:\
++    \ level-sev\n        if: 'attributes[\"level\"] != nil'\n        parse_from: attributes[\"\
++    level\"]\n\nprocessors:\n  # MUST be FIRST \u2014 back-pressure before OOM.\n\
++    \  memory_limiter:\n    check_interval: 1s\n    limit_percentage: 80\n    spike_limit_percentage:\
++    \ 25\n  # filter.node_from_env_var scopes the pod informer to THIS node's pods\n\
++    \  # (DaemonSet efficiency \u2014 no cluster-wide pod cache per node). Associates\n\
++    \  # by the pod identity the container operator lifted from the file path.\n \
++    \ k8sattributes:\n    auth_type: serviceAccount\n    passthrough: false\n    filter:\n\
++    \      node_from_env_var: KUBE_NODE_NAME\n    extract:\n      metadata:\n    \
++    \    - k8s.namespace.name\n        - k8s.pod.name\n        - k8s.deployment.name\n\
++    \        - k8s.node.name\n    pod_association:\n      - sources:\n          -\
++    \ from: resource_attribute\n            name: k8s.pod.name\n          - from:\
++    \ resource_attribute\n            name: k8s.namespace.name\n  resource/multiservice:\n\
++    \    attributes:\n      - key: service.namespace\n        value: \"contentremixer\"\
++    \n        action: upsert\n  # Promote the zap/slog message to the log body and\
++    \ stamp event.name \u2014\n  # identical to the main Collector's transform/logs.\n\
++    \  transform/logs:\n    error_mode: ignore\n    log_statements:\n      - context:\
++    \ log\n        statements:\n          - set(body, attributes[\"msg\"]) where attributes[\"\
++    msg\"] != nil\n          - set(attributes[\"event.name\"], attributes[\"msg\"\
++    ]) where attributes[\"event.name\"] == nil and attributes[\"msg\"] != nil\n  #\
++    \ PII defence-in-depth \u2014 same policy as the main Collector, so direct-to-\n\
++    \  # backend egress is held to the same redaction bar.\n  redaction/pii:\n   \
++    \ allow_all_keys: true\n    blocked_values:\n      - \"[\\\\w.%+-]+@[\\\\w.-]+\\\
++    \\.[A-Za-z]{2,}\"\n      - \"\\\\+?\\\\d[\\\\d ()-]{7,}\\\\d\"\n  # MUST be LAST\
++    \ \u2014 amortise export.\n  batch:\n    timeout: 5s\n\nexporters:\n  # otlpEndpoint\
++    \ is empty: logs are collected and dropped (no egress).\n  debug:\n    verbosity:\
++    \ basic\n\nservice:\n  extensions: [health_check]\n  pipelines:\n    logs:\n \
++    \     receivers: [filelog/contentremixer]\n      processors: [memory_limiter,\
+     \ k8sattributes, resource/multiservice, transform/logs, redaction/pii, batch]\n\
+-    \      exporters: [otlphttp/dynatrace]\n"
++    \      exporters: [debug]\n"
+ kind: ConfigMap
+ metadata:
++  labels:
++    app.kubernetes.io/component: telemetry-log-agent
++    app.kubernetes.io/name: otel-logs
++    app.kubernetes.io/part-of: contentremixer
+   name: otel-logs-config
+   namespace: contentremixer
+--- overlay:DaemonSet/contentremixer/otel-logs
++++ chart:DaemonSet/contentremixer/otel-logs
+@@ -22,23 +22,14 @@
+       - args:
+         - --config=/etc/otel/logs-daemonset-config.yaml
+         env:
+-        - name: DT_OTLP_ENDPOINT
+-          valueFrom:
+-            secretKeyRef:
+-              key: DT_OTLP_ENDPOINT
+-              name: dynatrace-otlp
+-        - name: DT_API_TOKEN
+-          valueFrom:
+-            secretKeyRef:
+-              key: DT_API_TOKEN
+-              name: dynatrace-otlp
++        - name: GOMEMLIMIT
++          value: 192MiB
+         - name: KUBE_NODE_NAME
+           valueFrom:
+             fieldRef:
+               fieldPath: spec.nodeName
+-        - name: GOMEMLIMIT
+-          value: 192MiB
+         image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           httpGet:
+             path: /
+--- overlay:Deployment/contentremixer/booth
++++ chart:Deployment/contentremixer/booth
+@@ -88,10 +88,10 @@
+               key: apikey
+               name: litellm-credentials
+               optional: true
++        - name: BOOTH_SCRAPER_IMAGE
++          value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+         - name: BOOTH_INSECURE_COOKIE
+           value: 'true'
+-        - name: BOOTH_SCRAPER_IMAGE
+-          value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+         - name: OTEL_EXPORTER_OTLP_ENDPOINT
+           value: http://otel-collector.contentremixer.svc.cluster.local:4317
+         - name: OTEL_EXPORTER_OTLP_PROTOCOL
+@@ -101,6 +101,7 @@
+         - name: OTEL_RESOURCE_ATTRIBUTES
+           value: service.namespace=contentremixer,deployment.environment=k8squad-test
+         image: ghcr.io/contentremixer/booth:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           httpGet:
+             path: /healthz
+--- overlay:Deployment/contentremixer/contentremixer-operator
++++ chart:Deployment/contentremixer/contentremixer-operator
+@@ -56,15 +56,8 @@
+               optional: true
+         - name: EMBED_DIM
+           value: '1024'
+-        - name: SUBSTRATE_ENDPOINT
+-          value: http://substrate-control-plane.contentremixer.svc.cluster.local:8080
+-        - name: MEDIA_ACTOR_IMAGE
+-          value: ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a
+-        - name: MEDIA_IMAGE_MODEL
+-          value: default
+-        - name: FULFILL_CONCURRENCY
+-          value: '4'
+         image: ghcr.io/contentremixer/content-operator:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           httpGet:
+             path: /healthz
+@@ -110,21 +103,18 @@
+         - -c
+         - "set -u\nBASE=/workspace/checkouts\nREF=\"${SEED_REF:-main}\"\nREMOTE=\"\
+           https://x-access-token:${GITHUB_TOKEN}@github.com/${SEED_REPO}.git\"\nseed()\
+-          \ {\n  # The emptyDir mount root is root-owned but git runs as uid\n  #\
+-          \ 65532; mark it safe so git ops do not refuse with \"detected\n  # dubious\
+-          \ ownership\".\n  git config --global --add safe.directory \"${BASE}\" ||\
+-          \ return 1\n  if [ -d \"${BASE}/.git\" ]; then\n    echo \"checkout-skill-seed:\
+-          \ refreshing ${SEED_REPO}@${REF}\"\n    git -C \"${BASE}\" remote set-url\
+-          \ origin \"${REMOTE}\" || return 1\n  else\n    echo \"checkout-skill-seed:\
+-          \ seeding ${SEED_REPO}@${REF}\"\n    git -C \"${BASE}\" init -q || return\
+-          \ 1\n    git -C \"${BASE}\" remote add origin \"${REMOTE}\" || return 1\n\
+-          \  fi\n  git -C \"${BASE}\" fetch --depth 1 origin \"${REF}\" || return\
+-          \ 1\n  # -f overwrites tracked files but leaves untracked per-repo\n  #\
+-          \ <owner>/<name> subtrees in place.\n  git -C \"${BASE}\" checkout -f FETCH_HEAD\
+-          \ || return 1\n}\nif seed; then\n  echo \"checkout-skill-seed: ready ${SEED_REPO}@$(git\
+-          \ -C \"${BASE}\" rev-parse HEAD 2>/dev/null || echo unknown)\"\nelse\n \
+-          \ echo \"checkout-skill-seed: WARN seed failed; writer runs without skill\
+-          \ packs (non-fatal)\" >&2\nfi\nexit 0\n"
++          \ {\n  git config --global --add safe.directory \"${BASE}\" || return 1\n\
++          \  if [ -d \"${BASE}/.git\" ]; then\n    echo \"checkout-skill-seed: refreshing\
++          \ ${SEED_REPO}@${REF}\"\n    git -C \"${BASE}\" remote set-url origin \"\
++          ${REMOTE}\" || return 1\n  else\n    echo \"checkout-skill-seed: seeding\
++          \ ${SEED_REPO}@${REF}\"\n    git -C \"${BASE}\" init -q || return 1\n  \
++          \  git -C \"${BASE}\" remote add origin \"${REMOTE}\" || return 1\n  fi\n\
++          \  git -C \"${BASE}\" fetch --depth 1 origin \"${REF}\" || return 1\n  git\
++          \ -C \"${BASE}\" checkout -f FETCH_HEAD || return 1\n}\nif seed; then\n\
++          \  echo \"checkout-skill-seed: ready ${SEED_REPO}@$(git -C \"${BASE}\" rev-parse\
++          \ HEAD 2>/dev/null || echo unknown)\"\nelse\n  echo \"checkout-skill-seed:\
++          \ WARN seed failed; writer runs without skill packs (non-fatal)\" >&2\n\
++          fi\nexit 0\n"
+         env:
+         - name: SEED_REPO
+           value: ContentRemixer/Contentremixer
+--- overlay:Deployment/contentremixer/litellm
++++ chart:Deployment/contentremixer/litellm
+@@ -26,6 +26,7 @@
+         - --port
+         - '4000'
+         image: ghcr.io/berriai/litellm:<pinned>
++        imagePullPolicy: IfNotPresent
+         name: litellm
+         ports:
+         - containerPort: 4000
+--- overlay:Deployment/contentremixer/otel-collector
++++ chart:Deployment/contentremixer/otel-collector
+@@ -25,19 +25,10 @@
+       - args:
+         - --config=/etc/otel/otel-collector-config.yaml
+         env:
+-        - name: DT_OTLP_ENDPOINT
+-          valueFrom:
+-            secretKeyRef:
+-              key: DT_OTLP_ENDPOINT
+-              name: dynatrace-otlp
+-        - name: DT_API_TOKEN
+-          valueFrom:
+-            secretKeyRef:
+-              key: DT_API_TOKEN
+-              name: dynatrace-otlp
+         - name: GOMEMLIMIT
+           value: 768MiB
+         image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           httpGet:
+             path: /
+--- overlay:Deployment/contentremixer/postgres-exporter
++++ chart:Deployment/contentremixer/postgres-exporter
+@@ -30,6 +30,7 @@
+               key: DSN
+               name: postgres-exporter-credentials
+         image: quay.io/prometheuscommunity/postgres-exporter:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           httpGet:
+             path: /
+--- overlay:Gateway/contentremixer/contentremixer
++++ chart:Gateway/contentremixer/contentremixer
+@@ -2,6 +2,8 @@
+ kind: Gateway
+ metadata:
+   labels:
++    app.kubernetes.io/component: exposure
++    app.kubernetes.io/name: contentremixer
+     app.kubernetes.io/part-of: contentremixer
+   name: contentremixer
+   namespace: contentremixer
+--- overlay:HTTPRoute/contentremixer/booth
++++ chart:HTTPRoute/contentremixer/booth
+@@ -2,6 +2,8 @@
+ kind: HTTPRoute
+ metadata:
+   labels:
++    app.kubernetes.io/component: exposure
++    app.kubernetes.io/name: contentremixer
+     app.kubernetes.io/part-of: contentremixer
+   name: booth
+   namespace: contentremixer
+--- overlay:HTTPRoute/contentremixer/github-webhook
++++ chart:HTTPRoute/contentremixer/github-webhook
+@@ -2,6 +2,8 @@
+ kind: HTTPRoute
+ metadata:
+   labels:
++    app.kubernetes.io/component: exposure
++    app.kubernetes.io/name: contentremixer
+     app.kubernetes.io/part-of: contentremixer
+   name: github-webhook
+   namespace: contentremixer
+--- overlay:NetworkPolicy/contentremixer/otel-collector-ingress
++++ chart:NetworkPolicy/contentremixer/otel-collector-ingress
+@@ -15,9 +15,6 @@
+           app.kubernetes.io/name: contentremixer-operator
+     - podSelector:
+         matchLabels:
+-          app.kubernetes.io/name: substrate-control-plane
+-    - podSelector:
+-        matchLabels:
+           app.kubernetes.io/name: booth
+     ports:
+     - port: 4317
+--- overlay:StatefulSet/contentremixer/pgvector
++++ chart:StatefulSet/contentremixer/pgvector
+@@ -40,6 +40,7 @@
+               key: POSTGRES_DB
+               name: pgvector-credentials
+         image: ghcr.io/contentremixer/pgvector:<pinned>
++        imagePullPolicy: IfNotPresent
+         livenessProbe:
+           exec:
+             command:
+@@ -97,6 +98,7 @@
+   volumeClaimTemplates:
+   - metadata:
+       labels:
++        app.kubernetes.io/component: vector-store
+         app.kubernetes.io/name: pgvector
+         app.kubernetes.io/part-of: contentremixer
+       name: pgvector-data
+--- overlay:ValidatingWebhookConfiguration/-/contentremixer-validating-webhooks
++++ chart:ValidatingWebhookConfiguration/-/contentremixer-validating-webhooks
+@@ -3,6 +3,9 @@
+ metadata:
+   annotations:
+     cert-manager.io/inject-ca-from: contentremixer/contentremixer-operator-webhook-tls
++  labels:
++    app.kubernetes.io/name: contentremixer-operator
++    app.kubernetes.io/part-of: contentremixer
+   name: contentremixer-validating-webhooks
+ webhooks:
+ - admissionReviewVersions:

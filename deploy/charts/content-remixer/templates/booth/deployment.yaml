@@ -142,6 +142,13 @@ spec:
             - name: BOOTH_SCRAPER_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.booth.extraEnv }}
+            # Deployment-specific env (OTEL_* export, BOOTH_INSECURE_COOKIE for a
+            # TLS-terminating edge, ...). The chart core wires only what it owns;
+            # endpoints/flags that vary per deployment ride here (mirrors
+            # operator.extraEnv). The k8squad preset supplies the overlay's set.
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

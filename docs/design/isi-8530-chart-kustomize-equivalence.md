@@ -1,0 +1,109 @@
+# ISI-8509-f — Helm chart ⇄ kustomize equivalence
+
+Part of the standalone Helm chart epic (ISI-8509, plan rev2 §6). This documents
+the **no-Layer-B-regression** proof for `deploy/charts/content-remixer`: that
+installing the chart with the k8squad preset produces the same cluster state the
+homelab runs today via `kubectl apply -k deploy/overlays/k8squad-test`.
+
+## What is compared
+
+```
+helm template cr deploy/charts/content-remixer --include-crds \
+    -f deploy/charts/content-remixer/ci/k8squad-values.yaml
+```
+
+vs.
+
+```
+kubectl kustomize deploy/overlays/k8squad-test
+```
+
+**minus two things rev2 intentionally drops** from the overlay:
+
+| Excluded from the overlay side | Why |
+| --- | --- |
+| `ksquad-run-gc` (Namespace, ServiceAccount, ClusterRole, ClusterRoleBinding, CronJob) | k8squad-specific terminal-run GC. `ksquad.io` is the k8squad product's CRD, not ours; it has no place in a portable chart (plan §6.2). |
+| in-house `substrate-control-plane` (Deployment, Service, ServiceAccount + `substrate` Gateway/HTTPRoute + `substrate-agentgateway` GatewayParameters) | rev2 targets the **upstream Agent Substrate**, so the chart never ships the in-house control plane. Media fulfillment moves to the gated `agentSubstrate.*` seam (ISI-8430). |
+
+## How the guard works
+
+`.github/scripts/chart-kustomize-equivalence.py` (run by the `equivalence` job
+in `.github/workflows/content-remixer-chart-ci.yml`) applies **two checks**:
+
+1. **Inventory parity (hard gate).** The set of `(kind, namespace, name)`
+   rendered by the chart must equal the filtered overlay set exactly. Any
+   missing resource (a Layer-B regression) or extra resource fails CI. An absent
+   namespace on a namespaced kind is canonicalised to the install namespace
+   (`contentremixer`) first, because kustomize's `configMapGenerator` emits the
+   `otel-collector-config` / `otel-logs-config` ConfigMaps without one.
+
+2. **Normalised field diff (golden gate).** For every shared resource the script
+   strips render-engine provenance that Helm and kustomize each add differently
+   — the `helm.sh/chart` / `app.kubernetes.io/managed-by` labels and
+   `checksum/config` annotations — and normalises container image tags/digests
+   to `:<pinned>` (deploy-time pins drift and are not part of topology). The
+   residual is compared against the committed golden baseline
+   `deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff`. CI fails
+   if the residual *changes*, forcing any chart/overlay drift to be re-reviewed
+   and the golden regenerated.
+
+Run locally:
+
+```sh
+helm template cr deploy/charts/content-remixer --include-crds \
+    -f deploy/charts/content-remixer/ci/k8squad-values.yaml > /tmp/helm.yaml
+kubectl kustomize deploy/overlays/k8squad-test > /tmp/kustomize.yaml
+python3 .github/scripts/chart-kustomize-equivalence.py \
+    --helm /tmp/helm.yaml --kustomize /tmp/kustomize.yaml \
+    --golden deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff
+```
+
+Regenerate the golden after an intended change (and update this doc):
+
+```sh
+python3 .github/scripts/chart-kustomize-equivalence.py \
+    --helm /tmp/helm.yaml --kustomize /tmp/kustomize.yaml \
+    --golden deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff \
+    --write-golden
+```
+
+## Result
+
+**Inventory parity: exact.** 43 resources on each side after the exclusions.
+
+Reaching exact inventory required three chart changes, all in this child:
+
+- **`otel-logs` per-node log DaemonSet + config** (`observability.logsAgent`),
+  ported from the overlay (ISI-8348). The chart's observability group had only
+  the single main Collector; on a multi-node cluster its filelog silently misses
+  producers on other nodes. The preset sets `collector.logCollection=false` +
+  `logsAgent.enabled=true` so there is exactly one filelog path cluster-wide.
+- **Independent cert SAN** (`exposure.tls.certManager.dnsNames`). The chart had
+  conflated the serving-cert SAN with the route/listener host (`exposure.hostname`).
+  The overlay decouples them — host-less routes, cert SAN `recycler.k8squad.test`
+  — and forcing the host onto the routes would be a behavioural change. The new
+  value lets the cert carry a host while the Gateway/HTTPRoutes stay host-less.
+- **Re-vendored `agents` CRD.** The chart's copy was stale, missing the `video`
+  enum value (ISI-8354). Re-copied from `deploy/base/crds/`.
+- **`booth.extraEnv` seam** (mirrors `operator.extraEnv`) so deployment-specific
+  booth env (OTEL export, `BOOTH_INSECURE_COOKIE`) is expressible.
+
+**Normalised field diff: documented residual, no functional regression.** Every
+remaining difference falls into one of these classes:
+
+| Class | Where | Nature |
+| --- | --- | --- |
+| Richer labels | Gateway, HTTPRoutes, Certificate, ValidatingWebhookConfiguration, pgvector PVC | The chart's `componentLabels` helper adds `app.kubernetes.io/name` + `/component`; the overlay's raw manifests set only `part-of`. Extra labels, no behaviour change. |
+| Explicit `imagePullPolicy` | every workload | The chart emits `imagePullPolicy: IfNotPresent` explicitly; the overlay relies on the Kubernetes default (identical for tagged images). |
+| OTLP backend wiring | `otel-collector` / `otel-logs` Deployments + the `otel-collector-config` / `otel-logs-config` ConfigMaps | The overlay injects `DT_OTLP_ENDPOINT` + `DT_API_TOKEN` env from the out-of-band `dynatrace-otlp` Secret and references `${env:…}` in the config. The chart models egress declaratively (`observability.otlpEndpoint` value + optional `otlpAuthHeaderSecret`). The preset leaves `otlpEndpoint` empty (so the render needs no backend and no tenant URL is committed), which selects the `debug` exporter; real egress is wired per-deploy. Functionally equivalent, textually different. |
+| Comment stripping | both collector ConfigMaps + the skill-seed init script | Helm renders the config/script bodies without the overlay's inline `#` comments. The executable content is identical. |
+| Env ordering | booth / operator containers | `extraEnv` appends after the chart's owned env; the overlay interleaves. Same vars, different order. |
+| **Sanctioned rev2 deltas** | `otel-collector-ingress` NetworkPolicy; operator env | The collector NP drops the removed `substrate-control-plane` producer. The operator loses `SUBSTRATE_ENDPOINT` / `MEDIA_ACTOR_IMAGE` / `MEDIA_IMAGE_MODEL` / `FULFILL_CONCURRENCY` — the media/substrate dispatch env, relocated to the gated `agentSubstrate.*` seam (ISI-8430). These are the intended consequence of removing the in-house substrate-control-plane. |
+
+All first-party connection env the operator and booth need to run — `PGVECTOR_DSN`,
+`LITELLM_ENDPOINT` / `LITELLM_DEFAULT_MODEL` / `LITELLM_API_KEY`, the `OTEL_*`
+export set, `EMBED_DIM`, `RECYCLE_CHECKOUT_PATH`, the `checkout-skill-seed`
+initContainer, `BOOTH_SCRAPER_IMAGE` — **is present and matches** the overlay
+(the preset supplies the deployment-specific values through `operator.extraEnv` /
+`booth.extraEnv` / `operator.skillSeed`). The chart therefore installs a working
+content-remixer with no loss of Layer-B capability.

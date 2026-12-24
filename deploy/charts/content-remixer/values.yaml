@@ -254,6 +254,10 @@ booth:
   # -- ServiceAccount the scrape-review Job pods run as (booth-scraper). Booth
   # reads it from BOOTH_SCRAPER_SA (defaults to this name in the binary).
   scraperServiceAccount: booth-scraper
+  # -- Extra env appended to the Booth container (mirrors operator.extraEnv).
+  # Deployment-specific wiring the chart core does not own — OTEL_* export,
+  # BOOTH_INSECURE_COOKIE for a TLS-terminating edge, etc.
+  extraEnv: []
   resources:
     requests:
       cpu: 50m
@@ -407,6 +411,12 @@ exposure:
       issuerName: ""
       # Issuer | ClusterIssuer.
       issuerKind: Issuer
+      # -- Explicit cert SAN(s). When set, these DNS names go on the serving
+      # cert INSTEAD of exposure.hostname — so the cert can carry a LAN/service
+      # host while the Gateway listeners + HTTPRoutes stay host-less (attach to
+      # all hostnames, as in the k8squad overlay). Empty => the SAN falls back
+      # to [exposure.hostname]. No IP SAN is ever emitted.
+      dnsNames: []
       duration: 8760h
       renewBefore: 720h
 
@@ -491,6 +501,31 @@ observability:
       limits:
         cpu: "2"
         memory: 1Gi
+  # Per-node LOG agent (ISI-8348 multi-node log coverage). A stateless DaemonSet
+  # — one pod per node — that tails its own node's /var/log/pods for this
+  # namespace's pods and ships logs straight to the OTLP backend. The single
+  # main Collector above only sees pods co-scheduled on its node, so on a
+  # multi-node cluster its filelog silently misses producers elsewhere; this
+  # agent closes that blind spot. When enabled, set collector.logCollection=false
+  # so there is exactly ONE filelog path cluster-wide (no duplicate ingestion).
+  # Reuses the Collector's ServiceAccount + ClusterRole (no new RBAC).
+  logsAgent:
+    # -- Render the per-node log DaemonSet. OFF by default: the chart default is
+    # the single-Collector topology (collector.logCollection=true). Flip this
+    # on (and collector.logCollection off) for multi-node clusters — the
+    # k8squad preset (ci/k8squad-values.yaml) does exactly that.
+    enabled: false
+    name: otel-logs
+    # GOMEMLIMIT backstops memory_limiter against the pod limit before OOM —
+    # sized for one node's log volume, well under the 256Mi limit.
+    goMemLimit: "192MiB"
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
 
   # postgres-exporter — the DB's own availability vantage (pg_up,
   # pg_stat_database_*, connections, slow queries), scraped by the Collector.

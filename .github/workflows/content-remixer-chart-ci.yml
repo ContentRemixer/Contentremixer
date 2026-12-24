@@ -1,0 +1,193 @@
+# content-remixer umbrella chart CI — ISI-8509-f (plan rev2 §6).
+#
+# Two gates for the NEW standalone chart (deploy/charts/content-remixer), which
+# targets the UPSTREAM Agent Substrate and folds in the former content-operator
+# chart:
+#
+#   lint-test   : helm lint + helm template | kubeconform (default, data-plane,
+#                 and k8squad-preset renders) + chart-testing `ct install` on a
+#                 kind cluster pinned to k8s 1.37 (the Agent Substrate needs
+#                 1.37 — PodCertificateRequest / ClusterTrustBundle — so CI
+#                 matches the deployment target's API surface).
+#   equivalence : `helm template` (k8squad preset) renders the SAME resource set
+#                 as `kubectl kustomize deploy/overlays/k8squad-test` MINUS
+#                 ksquad-run-gc and the removed in-house substrate-control-plane
+#                 — the no-Layer-B-regression guard. The normalised residual is
+#                 pinned to a committed golden baseline and documented in
+#                 docs/design/isi-8530-chart-kustomize-equivalence.md.
+#
+# This is NOT the `ci-required` aggregate (ci.yml) and NOT the existing
+# content-operator chart-publish.yml — it owns the content-remixer chart's lint/
+# test/equivalence. Publishing (chart-releaser + OCI) is the sibling ISI-8509-g.
+name: content-remixer-chart-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/charts/content-remixer/**"
+      - "deploy/overlays/k8squad-test/**"
+      - "deploy/base/**"
+      - ".github/workflows/content-remixer-chart-ci.yml"
+      - ".github/scripts/chart-kustomize-equivalence.py"
+      - ".github/ct.yaml"
+  pull_request:
+    paths:
+      - "deploy/charts/content-remixer/**"
+      - "deploy/overlays/k8squad-test/**"
+      - "deploy/base/**"
+      - ".github/workflows/content-remixer-chart-ci.yml"
+      - ".github/scripts/chart-kustomize-equivalence.py"
+      - ".github/ct.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: content-remixer-chart-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CHART_DIR: deploy/charts/content-remixer
+  OVERLAY_DIR: deploy/overlays/k8squad-test
+  PRESET: deploy/charts/content-remixer/ci/k8squad-values.yaml
+  GOLDEN: deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff
+  HELM_VERSION: v3.16.3
+  KUBECONFORM_VERSION: v0.6.7
+  CERT_MANAGER_VERSION: v1.16.2
+  # kind node image for k8s 1.37 — the Agent Substrate's required floor. Pinned
+  # by digest to the kind v0.33.0 release (the first kind with 1.37 support);
+  # the kind BINARY must match (KIND_VERSION) because older kind templates a
+  # kubeadm v1beta3 ClusterConfiguration that 1.37's kubeadm rejects.
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  KIND_CLUSTER: content-remixer-ct
+
+jobs:
+  # --------------------------------------------------------------------------
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # ct's changed-chart detection needs history
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: helm lint (defaults + k8squad preset)
+        run: |
+          set -euo pipefail
+          helm lint "${CHART_DIR}"
+          helm lint "${CHART_DIR}" -f "${PRESET}"
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+          kubeconform -v
+
+      # Validate the default render, the full data-plane render (mode stays
+      # none), and the k8squad preset (exercises gateway-api exposure + the
+      # per-node log DaemonSet + the full stack). CRDs + custom resources
+      # (Gateway/HTTPRoute/Certificate/Issuer) have no built-in schema ->
+      # -ignore-missing-schemas; -skip CustomResourceDefinition avoids
+      # re-validating the bundled CRDs against apiextensions.
+      - name: helm template | kubeconform
+        run: |
+          set -euo pipefail
+          declare -A MODES=(
+            [defaults]=""
+            [data-plane]="--set observability.enabled=true --set litellm.enabled=true --set booth.enabled=true --set postgres.enabled=true"
+            [k8squad-preset]="-f ${PRESET}"
+          )
+          for name in "${!MODES[@]}"; do
+            echo "::group::kubeconform (${name})"
+            # shellcheck disable=SC2086
+            helm template cr "${CHART_DIR}" --include-crds ${MODES[$name]} \
+              | kubeconform -strict -summary \
+                  -kubernetes-version 1.31.0 \
+                  -skip CustomResourceDefinition \
+                  -ignore-missing-schemas
+            echo "::endgroup::"
+          done
+
+      - uses: helm/chart-testing-action@v2
+
+      - name: ct lint
+        run: ct lint --config .github/ct.yaml --charts "${CHART_DIR}"
+
+      - uses: helm/kind-action@v1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          cluster_name: content-remixer-ct
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          wait: 120s
+
+      # The operator image the chart references is not published for a PR sha;
+      # build it locally and load it into kind. ci/ct-values.yaml pins
+      # operator.image to content-operator:ct-test with pullPolicy Never and
+      # disables the data plane (booth/pgvector/litellm need out-of-band Secrets
+      # + GHCR images a bare kind node has none of — their *rendering* is
+      # covered by kubeconform above).
+      - name: Build + load operator image into kind
+        run: |
+          set -euo pipefail
+          docker build -t content-operator:ct-test app
+          kind load docker-image content-operator:ct-test --name "${KIND_CLUSTER}"
+
+      - name: Install cert-manager
+        run: |
+          set -euo pipefail
+          kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
+          for d in cert-manager cert-manager-webhook cert-manager-cainjector; do
+            kubectl -n cert-manager rollout status "deploy/${d}" --timeout=180s
+          done
+
+      - name: ct install
+        run: |
+          ct install --config .github/ct.yaml --charts "${CHART_DIR}" \
+            --helm-extra-args "--timeout 300s"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A || true
+          kubectl -n contentremixer describe deploy/contentremixer-operator || true
+          kubectl -n contentremixer logs deploy/contentremixer-operator --tail=200 || true
+          kubectl get certificate -A -o wide || true
+
+  # --------------------------------------------------------------------------
+  # Equivalence: the chart (k8squad preset) renders the same resource set as the
+  # live kustomize overlay minus the two sanctioned exclusions. Fails on ANY
+  # inventory drift, or if the normalised field diff drifts from the committed,
+  # documented golden baseline.
+  equivalence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: azure/setup-kubectl@v4
+
+      - name: Install PyYAML
+        run: pip install "pyyaml==6.0.2"
+
+      - name: Render both sides
+        run: |
+          set -euo pipefail
+          helm template cr "${CHART_DIR}" --include-crds -f "${PRESET}" > /tmp/helm.yaml
+          kubectl kustomize "${OVERLAY_DIR}" > /tmp/kustomize.yaml
+
+      - name: Equivalence diff vs golden
+        run: |
+          python3 .github/scripts/chart-kustomize-equivalence.py \
+            --helm /tmp/helm.yaml \
+            --kustomize /tmp/kustomize.yaml \
+            --golden "${GOLDEN}"

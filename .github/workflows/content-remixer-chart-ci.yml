@@ -50,7 +50,7 @@ concurrency:
 env:
   CHART_DIR: deploy/charts/content-remixer
   OVERLAY_DIR: deploy/overlays/k8squad-test
-  PRESET: deploy/charts/content-remixer/ci/k8squad-values.yaml
+  PRESET: deploy/charts/content-remixer/ci/presets/k8squad-values.yaml
   GOLDEN: deploy/charts/content-remixer/ci/k8squad-equivalence.golden.diff
   HELM_VERSION: v3.16.3
   KUBECONFORM_VERSION: v0.6.7
@@ -146,15 +146,6 @@ jobs:
           for d in cert-manager cert-manager-webhook cert-manager-cainjector; do
             kubectl -n cert-manager rollout status "deploy/${d}" --timeout=180s
           done
-
-      - name: Install Gateway API CRDs
-        run: |
-          set -euo pipefail
-          # k8squad-values.yaml sets exposure.mode=gateway-api so ct install runs
-          # a test with Gateway+HTTPRoute resources; those CRDs must exist first.
-          kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml"
-          kubectl wait --for=condition=Established crd/gateways.gateway.networking.k8s.io \
-            crd/httproutes.gateway.networking.k8s.io --timeout=60s
 
       - name: ct install
         run: |

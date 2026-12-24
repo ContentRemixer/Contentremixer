@@ -350,3 +350,188 @@ agentSubstrate:
       # by ISI-8430 once the actor's real dependencies (LiteLLM, GitHub,
       # MemKeys, the Substrate API) are wired.
       rules: []
+
+# ---------------------------------------------------------------------------
+# Exposure — how the GitHub delivery receiver (operator-webhook:8443) and Booth
+# (:8080) are published outside the cluster (ISI-8509-d, plan §3). The k8squad
+# overlay finalised a kgateway Gateway + HTTPRoutes fronted by MetalLB, but that
+# is cluster-specific; the chart must install on any cluster, so exposure is
+# pluggable across three mutually-exclusive modes. `helm template` renders at
+# most ONE mode's objects:
+#   * gateway-api — Gateway API Gateway + HTTPRoutes (kgateway/Istio/Contour/...)
+#   * ingress     — a generic networking.k8s.io/v1 Ingress (nginx/traefik/...)
+#   * none        — render nothing; expose out of band (port-forward, a
+#                   pre-existing Ingress/Gateway, Tailscale Funnel, ...).
+#
+# NO LoadBalancer IP is ever templated here — the repo is public and the LAN
+# topology stays private; pin the LB address out of band on the generated
+# Service (e.g. the `metallb.universe.tf/loadBalancerIPs` annotation), exactly
+# as the k8squad overlay does (see deploy/README.md / the overlay exposure.yaml).
+exposure:
+  # -- gateway-api | ingress | none. Default none: safe on any cluster, nothing
+  # cluster-specific is assumed present.
+  mode: none
+
+  # -- Public DNS host the webhook + Booth answer on. Used as the HTTPRoute /
+  # Ingress host match AND as the TLS cert SAN. REQUIRED for mode=ingress
+  # (Ingress host rules); for gateway-api an empty host attaches the routes to
+  # all hostnames on the listener. No IP SAN is ever emitted (LAN IP is private).
+  hostname: ""
+
+  # -- Path prefix the GitHub delivery receiver is mounted on. The more-specific
+  # webhook route wins over Booth's "/" (Gateway API path precedence / Ingress
+  # longest-prefix), so Booth is unaffected. Matches the overlay.
+  webhookPath: /github/webhook
+
+  # TLS for the published HTTPS endpoint. Two ways to supply the serving cert:
+  #   * cert-manager (certManager.enabled=true, default) — the chart renders a
+  #     Certificate into `secretName` from the referenced Issuer. Reuses the
+  #     operator's self-signed Issuer by default (requires certManager.enabled
+  #     at the top level, or point issuerName at your own ClusterIssuer/Issuer).
+  #   * BYO (certManager.enabled=false) — you create `secretName` out of band
+  #     (ACME, a corporate CA, kubectl create secret tls ...); the chart renders
+  #     NO Certificate and just references the Secret on the Gateway/Ingress.
+  tls:
+    # -- Terminate TLS at the edge. false = HTTP-only listener/Ingress (e.g. a
+    # TLS-terminating public edge like Tailscale Funnel forwards plain HTTP in).
+    enabled: true
+    # -- Secret holding the serving cert (type kubernetes.io/tls). Produced by
+    # the Certificate below when certManager.enabled, else BYO.
+    secretName: github-webhook-tls
+    certManager:
+      # -- Issue `secretName` via cert-manager. false => BYO (no Certificate).
+      enabled: true
+      # -- Issuer to sign with. Empty => the operator's self-signed Issuer
+      # (.Values.certManager.issuerName, which requires .Values.certManager.enabled).
+      # Point at a real ACME/CA (Cluster)Issuer for public github.com delivery.
+      issuerName: ""
+      # Issuer | ClusterIssuer.
+      issuerKind: Issuer
+      duration: 8760h
+      renewBefore: 720h
+
+  # Gateway API mode (mode=gateway-api).
+  gateway:
+    # -- GatewayClass (e.g. kgateway, istio, contour). REQUIRED for this mode.
+    className: ""
+    # -- Gateway resource name (also the HTTPRoute parentRef name).
+    name: contentremixer
+    # -- Annotations on the Gateway (e.g. MetalLB LB-IP pin — applied out of
+    # band in the overlay, left empty here so no LAN IP is committed).
+    annotations: {}
+    # -- Booth route upstream timeout. The O6->O7 style-profile synthesize is a
+    # single ~60s+ synchronous LLM call; without a raised timeout the gateway
+    # cuts the browser at ~60s and returns 504 (ISI-7503). Mirrors the overlay.
+    boothTimeout: 300s
+
+  # Ingress mode (mode=ingress).
+  ingress:
+    # -- IngressClass (e.g. nginx, traefik). Empty => the cluster default class.
+    className: ""
+    # -- Annotations on the Ingress (controller-specific — e.g.
+    # nginx.ingress.kubernetes.io/proxy-read-timeout for the ISI-7503 synthesize
+    # call, cert-manager.io/cluster-issuer, ...).
+    annotations: {}
+
+# ---------------------------------------------------------------------------
+# Observability — the in-cluster OTel Collector + DB/infra vantages (ISI-8509-d,
+# plan §3/§5; ported from the k8squad collector + postgres-exporter overlays).
+# Entirely gated by `enabled`: default OFF so the chart installs cleanly on a
+# cluster with no telemetry backend. When on, renders the Collector
+# (Deployment+Service+SA+ClusterRole/Binding+NetworkPolicy + a generated config
+# ConfigMap), optionally the postgres-exporter DB vantage, and optionally the
+# MemKeys egress NetworkPolicy.
+observability:
+  # -- Master switch for the whole observability stack.
+  enabled: false
+
+  # -- OTLP/HTTP egress endpoint for the Collector's single exporter (e.g. a
+  # Dynatrace Grail OTLP URL). EMPTY ('') DISABLES the real exporter: the
+  # Collector still runs and every pipeline stays valid, but egress is swapped
+  # for the `debug` exporter (telemetry is collected and dropped, not shipped) —
+  # so the Collector renders and runs on any cluster with no backend wired.
+  otlpEndpoint: ""
+  # -- Optional Secret + key holding an auth header value for the OTLP exporter
+  # (e.g. a Dynatrace "Api-Token ..." string). When both are set the Collector
+  # sends `Authorization: <value>`; injected as env, never templated in clear.
+  # Leave empty for an unauthenticated endpoint.
+  otlpAuthHeaderSecret: ""
+  otlpAuthHeaderKey: ""
+
+  # -- Resource attributes upserted onto every signal (resource processor). The
+  # default ties all producers to this app's namespace (the overlay's
+  # resource/multiservice); add e.g. deployment.environment here. Rendered as
+  # upsert statements so they override per-process resource values.
+  resourceAttributes:
+    service.namespace: contentremixer
+
+  collector:
+    name: otel-collector
+    image:
+      # Canonical contrib distro on GHCR (OTel project registry). Pinned by
+      # digest for provenance (ISI-7161 / ISI-8282: 0.116.0 was broken on a
+      # scratch base; the distroless GHCR contrib image is fine). Bump both in a
+      # reviewed PR — a Collector bump can change config schema.
+      repository: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib
+      tag: "0.116.0"
+      digest: "sha256:70217a89d27c678ead44f196d80aa8c2717cb68d0301dbdc40331dbec0a3e605"
+      pullPolicy: IfNotPresent
+    # -- Node pod-log tailing (filelog receiver). Reads /var/log/pods for this
+    # namespace's pods (world-readable 0644, read-only hostPath mount, non-root
+    # uid). Single-replica only sees co-scheduled pods (documented limitation —
+    # the node-agnostic fix is producer-side OTLP logs). Set false to drop the
+    # hostPath mount entirely (e.g. a locked-down PSS cluster).
+    logCollection: true
+    # GOMEMLIMIT backstops memory_limiter against the pod limit before OOM.
+    goMemLimit: "768MiB"
+    resources:
+      requests:
+        cpu: 200m
+        memory: 384Mi
+      limits:
+        cpu: "2"
+        memory: 1Gi
+
+  # postgres-exporter — the DB's own availability vantage (pg_up,
+  # pg_stat_database_*, connections, slow queries), scraped by the Collector.
+  postgresExporter:
+    # -- Render the exporter. Only meaningful when observability.enabled.
+    enabled: true
+    name: postgres-exporter
+    image:
+      # prometheus-community postgres_exporter (quay.io). Pinned by digest.
+      repository: quay.io/prometheuscommunity/postgres-exporter
+      tag: "v0.16.0"
+      digest: "sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0"
+      pullPolicy: IfNotPresent
+    # -- Secret + key holding the exporter's DEDICATED read-only monitoring DSN
+    # (role `cr_exporter`, pg_monitor — NOT the operator's app role). Created
+    # out of band (deploy/secrets/postgres-exporter-credentials.example.yaml).
+    credentialsSecret: postgres-exporter-credentials
+    dsnKey: DSN
+    port: 9187
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
+
+  # MemKeys egress NetworkPolicy (ISI-8448). DEFENSE-IN-DEPTH, OFF by default:
+  # the contentremixer namespace has no default-deny-egress baseline, so
+  # selecting these pods for Egress would flip them to default-deny and drop
+  # every OTHER destination (DNS, pgvector, the gateway, OTLP, GitHub, the API
+  # server) — an outage. Enable ONLY as part of introducing a namespace-wide
+  # default-deny-egress baseline together with the companion allows.
+  memkeysNetworkPolicy:
+    enabled: false
+    # -- MemKeys listener location (contract isi-8445 §4).
+    namespace: memkeys
+    serviceName: memkeys
+    port: 3000
+
+  # NetworkPolicies for the Collector / exporter ingress locks. Defense-in-depth
+  # (enforced only if the CNI implements NetworkPolicy). ON with observability.
+  networkPolicy:
+    enabled: true

@@ -68,3 +68,46 @@ KSV-0125
 # Added: 2026-12-16  Review: 2027-03-16
 # Owner: DevOps Engineer (ISI-8348)
 KSV-0023
+# Justification: the LiteLLM gateway container-hardening findings (KSV-0001
+#   allowPrivilegeEscalation, KSV-0012 runAsNonRoot, KSV-0014 readOnlyRoot-
+#   Filesystem, KSV-0104 seccomp, KSV-0118 default securityContext). LiteLLM is
+#   a third-party upstream image (ghcr.io/berriai/litellm); it runs unhardened
+#   BOTH in deploy/base/litellm/litellm.yaml (on main) AND in the operator's own
+#   shipped spec app/internal/litellm/render.go `DesiredDeployment` — the stock
+#   image needs its default user and a writable root FS at startup, and the
+#   ModelProfile controller OWNS the live Deployment at runtime (creates it if
+#   absent, reconciles only env + the config checksum), so a hardened chart
+#   securityContext would be overwritten there and diverge from the base the
+#   ISI-8509-c chart must render equivalently to (DoD: equivalent to deploy/base,
+#   no app-code changes). Risk is bounded: the gateway is cluster-internal only
+#   (ClusterIP :4000, no Ingress/NodePort), its config is mounted read-only, and
+#   it holds no node/host access. These are the SAME already-accepted findings
+#   deploy/base/litellm carries on main; the chart template is a duplicate render
+#   of them. Trivy's Helm scan renders the chart, so an inline `trivy:ignore`
+#   cannot anchor to the rendered resource — this file-level entry is the working
+#   mechanism. Drop when LiteLLM ships a hardened image or the operator hardens
+#   `DesiredDeployment` (both would need the app-code change this child excludes).
+# Added: 2026-12-23  Review: 2027-03-23
+# Owner: ProxOps (ISI-8527, ISI-8509-c)
+KSV-0001
+KSV-0012
+KSV-0014
+KSV-0104
+KSV-0118
+# Justification: the Booth Role capability findings (KSV-0048 "manage workloads"
+#   = create batch/Jobs; KSV-0113 "manage namespace secrets" = get/create/update
+#   Secrets). Both are designed, Admin-gated, audited capabilities documented in
+#   deploy/base/booth/rbac.yaml (on main — the SAME accepted findings): the
+#   scraper-review launcher CREATEs Jobs (create only, no update/patch/delete),
+#   and the reference-repo writer create/updates a per-repo Secret server-side
+#   (get/create/update only — no list/delete, and no secret value is ever read
+#   back, only written + referenced by name). The Role is namespaced (not a
+#   ClusterRole). KSV-0048 is the same rule already tolerated on the operator
+#   ClusterRole baseline. The ISI-8509-c chart renders this Role equivalently to
+#   the base (DoD), so it is a duplicate render of already-accepted findings;
+#   file-level entry because Trivy's Helm scan cannot honor an inline ignore on
+#   the rendered resource. Revisit if the Booth authz surface changes.
+# Added: 2026-12-23  Review: 2027-03-23
+# Owner: ProxOps (ISI-8527, ISI-8509-c)
+KSV-0048
+KSV-0113

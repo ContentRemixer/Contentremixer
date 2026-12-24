@@ -56,3 +56,42 @@ ServiceAccount name.
 {{- define "content-remixer.serviceAccountName" -}}
 {{- .Values.serviceAccount.name | default .Values.operator.name -}}
 {{- end -}}
+
+{{/*
+Component labels — common set plus the per-component name label. `component`
+is optional (adds app.kubernetes.io/component). Call with a dict:
+  (dict "ctx" . "name" "booth")  or  (dict "ctx" . "name" "pgvector" "component" "vector-store")
+*/}}
+{{- define "content-remixer.componentLabels" -}}
+app.kubernetes.io/name: {{ .name }}
+{{- with .component }}
+app.kubernetes.io/component: {{ . }}
+{{- end }}
+{{ include "content-remixer.labels" .ctx }}
+{{- end -}}
+
+{{/*
+Fully-qualified Booth image. Repository falls back to "<imageRegistry>/booth".
+*/}}
+{{- define "content-remixer.boothImage" -}}
+{{- $repo := .Values.booth.image.repository | default (printf "%s/booth" .Values.imageRegistry) -}}
+{{- printf "%s:%s" $repo .Values.booth.image.tag -}}
+{{- end -}}
+
+{{/*
+Fully-qualified pgvector image. Repository falls back to
+"<imageRegistry>/pgvector"; appends @<digest> when postgres.image.digest is set.
+*/}}
+{{- define "content-remixer.pgvectorImage" -}}
+{{- $repo := .Values.postgres.image.repository | default (printf "%s/pgvector" .Values.imageRegistry) -}}
+{{- $ref := printf "%s:%s" $repo .Values.postgres.image.tag -}}
+{{- with .Values.postgres.image.digest }}{{- $ref = printf "%s@%s" $ref . -}}{{- end -}}
+{{- $ref -}}
+{{- end -}}
+
+{{/*
+Fully-qualified LiteLLM image (upstream BerriAI — repository pinned in full).
+*/}}
+{{- define "content-remixer.litellmImage" -}}
+{{- printf "%s:%s" .Values.litellm.image.repository .Values.litellm.image.tag -}}
+{{- end -}}

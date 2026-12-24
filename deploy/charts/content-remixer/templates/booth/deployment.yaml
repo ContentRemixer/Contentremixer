@@ -1,0 +1,166 @@
+{{- if .Values.booth.enabled }}
+# Booth Deployment (ISI-7340, ISI-7334 Phase 2): the web UI / API server (single
+# front door to the CRs, design §6). 1 replica — the user store and sessions are
+# IN-MEMORY (the seed Admin is re-created from booth.authSecret at every start),
+# so more replicas would not share state.
+#
+# Secrets (out-of-band, design §8):
+#   - booth.authSecret: BOOTH_SESSION_KEY / BOOTH_ADMIN_USERNAME /
+#     BOOTH_ADMIN_BCRYPT_HASH — fail-closed (CreateContainerConfigError until it
+#     exists; no silent no-auth boot).
+#   - postgres.credentialsSecret: DSN backs scraper-review (BOOTH_REVIEW_DSN) and
+#     content collaboration (BOOTH_CONTENT_DSN); absent => CR-only API.
+#   - booth.litellmApiKeySecret: LITELLM_API_KEY is optional (Phase-1 keyless).
+#
+# Base assumes TLS upstream (secure cookies). Clusters serving Booth over plain
+# HTTP set BOOTH_INSECURE_COOKIE=true in the overlay (ISI-8509-d exposure).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.booth.name) | nindent 4 }}
+spec:
+  replicas: {{ .Values.booth.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.booth.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.booth.name) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.booth.name }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: booth
+          # trivy:ignore:KSV-0125 — ghcr.io/contentremixer is this project's own
+          #   GHCR namespace (cosign-signed by CI, ISI-7339), not an untrusted
+          #   third-party registry. Owner: DevOps (ISI-7340).
+          image: {{ include "content-remixer.boothImage" . }}
+          imagePullPolicy: {{ .Values.booth.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Resolve the namespace live; the binary's default is a dev default.
+            - name: BOOTH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Auth — fails closed when the auth Secret is missing (see header).
+            - name: BOOTH_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_SESSION_KEY
+            - name: BOOTH_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_ADMIN_USERNAME
+            - name: BOOTH_ADMIN_BCRYPT_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_ADMIN_BCRYPT_HASH
+            # Optional DevRel demo-user seed (ISI-7455). All optional:true so
+            # Booth still boots when they are absent (behaviour unchanged).
+            - name: BOOTH_SEED_DEVREL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_SEED_DEVREL_USERNAME
+                  optional: true
+            - name: BOOTH_SEED_DEVREL_BCRYPT_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_SEED_DEVREL_BCRYPT_HASH
+                  optional: true
+            - name: BOOTH_SEED_DEVREL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecret }}
+                  key: BOOTH_SEED_DEVREL_PASSWORD
+                  optional: true
+            # Scraper-review (ISI-7207) + content collaboration (ISI-7208): the
+            # same live pgvector DSN the operator uses. Absent => CR-only API.
+            - name: BOOTH_REVIEW_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.credentialsSecret }}
+                  key: {{ .Values.postgres.dsnKey }}
+            - name: BOOTH_CONTENT_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.credentialsSecret }}
+                  key: {{ .Values.postgres.dsnKey }}
+            # Scraper Job pods resolve their own REVIEW_DSN from this Secret —
+            # the launcher injects it as a SecretKeyRef (DSN never rides in the
+            # Job manifest). Pin the name+key explicitly.
+            - name: BOOTH_REVIEW_DSN_SECRET_NAME
+              value: {{ .Values.postgres.credentialsSecret | quote }}
+            - name: BOOTH_REVIEW_DSN_SECRET_KEY
+              value: {{ .Values.postgres.dsnKey | quote }}
+            # Accept-time persona corpus embeddings + style/content/promote LLM
+            # calls run through the LiteLLM gateway (same endpoint the operator's
+            # writer uses).
+            - name: BOOTH_LITELLM_URL
+              value: http://{{ .Values.litellm.name }}.{{ include "content-remixer.namespace" . }}.svc:{{ .Values.litellm.port }}
+            # EMBED_DIM pins the accept-time embed/pgvector vector dimension to
+            # the configured `embed` ModelProfile's output (ISI-7503).
+            - name: EMBED_DIM
+              value: {{ .Values.embedDim | quote }}
+            # LiteLLM rejects an empty/None model, so pin the served alias here
+            # (same fix the operator writer carries as LITELLM_DEFAULT_MODEL).
+            - name: BOOTH_STYLE_SYNTH_MODEL
+              value: "default"
+            - name: BOOTH_CONTENT_TEST_MODEL
+              value: "default"
+            - name: BOOTH_PROMOTE_MODEL
+              value: "default"
+            # Skill-pack discovery (ISI-7856): the image COPYs the repo-root
+            # skills/ to /skills (booth/Dockerfile). Degrade-never.
+            - name: BOOTH_SKILLS_DIR
+              value: /skills
+            - name: LITELLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.litellmApiKeySecret }}
+                  key: {{ .Values.booth.litellmApiKeyKey }}
+                  optional: true
+            {{- with .Values.booth.scraperImage }}
+            # BOOTH_SCRAPER_IMAGE is an env STRING value (NOT a container image:
+            # field) — the launcher reads it to template scrape-job pods. Unset
+            # (empty) => the launcher refuses Launch with a clear error.
+            - name: BOOTH_SCRAPER_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            # The distroless-static binary writes nothing to the root FS (slog to
+            # stdout; no temp files), so lock it down (Trivy KSV-0014).
+            readOnlyRootFilesystem: true
+          resources:
+            {{- toYaml .Values.booth.resources | nindent 12 }}
+{{- end }}

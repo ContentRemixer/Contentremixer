@@ -142,6 +142,136 @@ githubWebhookService:
   name: operator-webhook
 
 # ---------------------------------------------------------------------------
+# App data plane — Postgres/pgvector, LiteLLM, Booth (ISI-8509-c).
+# `helm template` with these defaults renders the same booth + pgvector +
+# litellm resource set as `kubectl kustomize deploy/base`. The litellm-config
+# ConfigMap is intentionally NOT shipped — the ModelProfile controller renders
+# it at runtime (design §7); same contract as deploy/base/litellm.
+# ---------------------------------------------------------------------------
+
+# -- EMBED_DIM: the accept-time embed/pgvector vector dimension. Pins Booth's
+# EMBED_DIM env to the live gateway's `embed` ModelProfile output. The homelab
+# serves bge-m3 (1024-dim); pgvector persona_chunks/style_profiles are
+# provisioned to match (ISI-7503). Default 1024 mirrors the k8squad overlay.
+embedDim: 1024
+
+# Postgres + pgvector — the platform's single relational+vector store (design
+# §4/§7, P2-deploy ISI-7148). pgvector/pgvector:pg16 ships the `vector`
+# extension so the operator's idempotent CREATE EXTENSION migration just works.
+postgres:
+  # -- Install the in-cluster StatefulSet + headless Service. Set false for a
+  # BYO / external managed Postgres: the chart then renders NEITHER object and
+  # the app reads the DSN straight from `credentialsSecret` (point its DSN key
+  # at your external host). pgvector must be installed on that database.
+  enabled: true
+  # -- Resource basename (StatefulSet, Service, headless serviceName, PVC).
+  name: pgvector
+  replicas: 1
+  image:
+    # Empty repository => "<imageRegistry>/pgvector" (the ISI-7173 mirror of
+    # docker.io/pgvector/pgvector; rides the same supply chain as the operator
+    # so Trivy KSV-0125 does not fire). Override to pin the upstream image.
+    repository: ""
+    # Human-readable Postgres-major hint; the digest below is authoritative.
+    tag: pg16
+    # Digest pin (content-addressed; identical across the mirror + upstream).
+    # Bumping pgvector = edit this digest in a reviewed PR. Empty => tag only.
+    digest: "sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f"
+    pullPolicy: IfNotPresent
+  # -- Secret holding POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB (the
+  # StatefulSet) and DSN (consumed by booth + the operator). Created out-of-band
+  # (never committed — see deploy/secrets/pgvector-credentials.example.yaml).
+  credentialsSecret: pgvector-credentials
+  # -- Key in credentialsSecret holding the full connection DSN.
+  dsnKey: DSN
+  # -- PVC size for the StatefulSet's volumeClaimTemplate.
+  storageSize: 5Gi
+  # -- StorageClass for the PVC. Empty => the cluster default. Pin it when the
+  # default is not what you want (changing it later requires recreating the PVC).
+  storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+# LiteLLM gateway (design §7). Deployment + Service ONLY: the litellm-config
+# ConfigMap is rendered by the ModelProfile controller at runtime, so this
+# chart ships no static config (matches deploy/base/litellm/litellm.yaml).
+litellm:
+  enabled: true
+  name: litellm
+  replicas: 1
+  image:
+    # Upstream BerriAI image. Not a first-party image, so repository is pinned
+    # in full (does NOT inherit imageRegistry). Bump deliberately.
+    repository: ghcr.io/berriai/litellm
+    tag: main-v1.82.3
+    pullPolicy: IfNotPresent
+  # -- Name of the controller-rendered config ConfigMap mounted at /etc/litellm.
+  # The ModelProfile controller owns its contents (zero config shipped here).
+  configMapName: litellm-config
+  port: 4000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      # 1Gi, not 512Mi: litellm:main OOMKills at startup under 512Mi (ISI-7503).
+      memory: 1Gi
+
+# Booth web UI / API server (ISI-7340, ISI-7334 Phase 2): the single front door
+# to the CRs (design §6). 1 replica — the user store + sessions are IN-MEMORY,
+# so more replicas would not share state.
+booth:
+  enabled: true
+  name: booth
+  replicas: 1
+  image:
+    # Empty repository => "<imageRegistry>/booth". Booth has its own release
+    # cadence (booth-image-publish.yml), so tag is pinned here independently of
+    # the operator's appVersion. Override to a mirror or a newer sha- tag.
+    repository: ""
+    tag: sha-f3a372a6ec1c
+    pullPolicy: IfNotPresent
+  # -- Auth Secret (BOOTH_SESSION_KEY / BOOTH_ADMIN_USERNAME /
+  # BOOTH_ADMIN_BCRYPT_HASH, + optional DevRel seed keys). Created out-of-band;
+  # Booth fails closed (CreateContainerConfigError) until it exists.
+  authSecret: booth-auth
+  # -- Secret + key for the optional LiteLLM API key (keyless Phase-1 gateway =>
+  # optional:true, so Booth boots without it).
+  litellmApiKeySecret: litellm-credentials
+  litellmApiKeyKey: apikey
+  # -- BOOTH_SCRAPER_IMAGE is an env STRING value (NOT a container image: field)
+  # — the scrape-review Job launcher reads it to template its pods. Empty =>
+  # the env is omitted and the launcher refuses Launch with a clear error
+  # (list/approve still work), matching deploy/base. Set to a published
+  # ghcr.io scrape-job tag to enable scraping.
+  scraperImage: ""
+  # -- ServiceAccount the scrape-review Job pods run as (booth-scraper). Booth
+  # reads it from BOOTH_SCRAPER_SA (defaults to this name in the binary).
+  scraperServiceAccount: booth-scraper
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# -- Optional ModelProfile CRs. OFF by default so the chart's git defaults stay
+# cluster-neutral — the homelab's Ollama/on-prem model wiring lives in the
+# overlay, NOT in the chart (matches deploy/base, which ships no ModelProfiles).
+# Set install:true and populate `profiles` (full ModelProfile spec objects) to
+# have the chart render them.
+modelProfiles:
+  install: false
+  profiles: []
+
+# ---------------------------------------------------------------------------
 # Layer A — upstream Agent Substrate dependency boundary (ISI-8509-b).
 # ---------------------------------------------------------------------------
 # Content Remixer runs its media/design fulfillment on the upstream Agent

@@ -55,8 +55,12 @@ env:
   HELM_VERSION: v3.16.3
   KUBECONFORM_VERSION: v0.6.7
   CERT_MANAGER_VERSION: v1.16.2
-  # kind node image for k8s 1.37 — the Agent Substrate's required floor.
-  KIND_NODE_IMAGE: kindest/node:v1.37.0
+  # kind node image for k8s 1.37 — the Agent Substrate's required floor. Pinned
+  # by digest to the kind v0.33.0 release (the first kind with 1.37 support);
+  # the kind BINARY must match (KIND_VERSION) because older kind templates a
+  # kubeadm v1beta3 ClusterConfiguration that 1.37's kubeadm rejects.
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
   KIND_CLUSTER: content-remixer-ct
 
 jobs:
@@ -118,8 +122,9 @@ jobs:
 
       - uses: helm/kind-action@v1
         with:
+          version: ${{ env.KIND_VERSION }}
           cluster_name: content-remixer-ct
-          node_image: kindest/node:v1.37.0
+          node_image: ${{ env.KIND_NODE_IMAGE }}
           wait: 120s
 
       # The operator image the chart references is not published for a PR sha;

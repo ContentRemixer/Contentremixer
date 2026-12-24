@@ -1,0 +1,43 @@
+package dispatch
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/agentsubstrate"
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
+)
+
+// BackendConfig selects which Dispatcher backend a work-order runs on. Swapping
+// backends is config, not a caller change (ISI-8429 §6.4): callers hold a
+// port.Dispatcher and never learn which backend satisfied it.
+type BackendConfig struct {
+	// Backend is "inhouse" (default + permanent fallback) or "agentsubstrate".
+	// Empty => inhouse.
+	Backend string
+	// SubstrateEndpoint is the in-house substrate control-plane base URL
+	// (agentgateway front door). Required for the inhouse backend.
+	SubstrateEndpoint string
+	// Upstream is the pinned upstream client for the agentsubstrate backend.
+	// Nil until ISI-8429 pins the run contract — selecting agentsubstrate without
+	// it yields an adapter that returns port.ErrContractUnpinned on every verb.
+	Upstream agentsubstrate.Upstream
+}
+
+// NewDispatcher builds the configured Dispatcher backend. The inhouse backend is
+// the default and the permanent fallback; an unknown backend name is an error
+// rather than a silent fallback, so a misconfiguration is loud.
+func NewDispatcher(cfg BackendConfig) (port.Dispatcher, error) {
+	switch strings.TrimSpace(cfg.Backend) {
+	case "", port.BackendInhouse:
+		if strings.TrimSpace(cfg.SubstrateEndpoint) == "" {
+			return nil, fmt.Errorf("dispatch: inhouse backend needs a substrate endpoint")
+		}
+		return NewInhouseDispatcher(NewSubstrateClient(cfg.SubstrateEndpoint)), nil
+	case port.BackendAgentSubstrate:
+		return &agentsubstrate.Adapter{Upstream: cfg.Upstream}, nil
+	default:
+		return nil, fmt.Errorf("dispatch: unknown backend %q (want %q or %q)",
+			cfg.Backend, port.BackendInhouse, port.BackendAgentSubstrate)
+	}
+}

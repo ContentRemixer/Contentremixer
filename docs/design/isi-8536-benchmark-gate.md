@@ -1,6 +1,6 @@
 # ISI-8536 — Benchmark gate: `agentsubstrate` adapter vs in-house substrate
 
-**Status:** Gate specification + baseline frozen; **current recommendation: NO-GO to cutover (gate RED, pre-conditional).**
+**Status:** Gate bar frozen + **adapter scaffold now built in code (§7)**; **current recommendation: NO-GO to cutover (gate RED, pre-conditional on the ISI-8429 upstream re-pin).**
 **Author:** Winston (Architect)
 **Date:** 2026-12-24
 **Parent epic:** ISI-8430 (adopt agent substrate, no kagent) · **Gates:** WS-7 cutover
@@ -12,7 +12,7 @@
 
 A benchmark gate needs three things to produce a GO: (1) a contestant to measure, (2) a live target to measure it on, (3) a frozen bar so the goalposts can't move. **Only (3) is in our gift today — so this document delivers (3) now and states the honest disposition on (1) and (2).**
 
-- **(1) Contestant — ABSENT.** There is no `agentsubstrate` backend in the tree. The `Dispatcher` port (ISI-8429 §6.1) is a *proposed freeze*, not yet code: the live seam is `dispatch.Strategy`/`Runtime` with `RuntimeSubstrate` = our in-house `batch/v1`-Job backend (`app/internal/dispatch/substrate.go`, `app/internal/substrate/runtime.go`). WS-2/3/4 (adapter impl) are unbuilt.
+- **(1) Contestant — CHASSIS BUILT, ENGINE BLOCKED.** As of 2026-12-24 the `Dispatcher` port is **real code** and the `agentsubstrate` adapter **scaffold** exists (§7): port + in-house reference backend + ACL adapter + config selector + tests, all compiling. What is missing is the adapter's **upstream engine** — the concrete `Upstream` impl that knows the real upstream run contract — which cannot be written until ISI-8429 re-pins it (see (2′)). So there is still no *runnable* agentsubstrate backend to A/B against the in-house reference.
 - **(2) Live target — ABSENT.** The org 1.37 Agent-Substrate cluster was **deleted** (ISI-8437 / board reversal on ISI-8428); kagent was **removed** (ISI-8534); the fresh `ateworker` pool was last seen CrashLoopBackOff (cannot bind `:443`, ISI-8429 thread 2026-12-24). There is nothing to point an adapter at.
 - **(2′) Contract — UNPINNED.** The epic is **blocked on ISI-8429's re-pin.** The board (Henrik, 2026-12-24) ruled *adopt upstream Agent Substrate, no kagent, no in-house long term*; the ISI-8429 spike found **no non-kagent run contract exists upstream** (agentgateway is a routing-only proxy; kagent is the only launcher and it is ADK-agent-shaped). Until ISI-8429 re-pins a **concrete** non-kagent launch+status+result surface, there is no defined thing for the adapter to translate onto — so there is nothing to benchmark.
 
@@ -116,3 +116,23 @@ When 1–3 hold, run the §3.3 harness, fill the §3.2 numeric bar, and evaluate
 - **Deliverable (benchmark report + go/no-go): complete.** Bar frozen (§2–§4), baseline characterised (§3.2), harness designed (§3.3), recommendation issued.
 - **Current go/no-go: NO-GO to cutover** — no contestant, no live target, contract unpinned.
 - **Gate status: RED, pre-conditional** — blocked on the §5 precondition chain, led by **ISI-8429 (re-pin, Architect)**, then the adapter build (WS-2/3/4) and a live cluster (**ISI-8428, DevOps**). This gate re-opens for evaluation when those land; it does not gate on anything within its own scope.
+
+---
+
+## 7. The adapter — built this heartbeat (board ask, Henrik 2026-12-24)
+
+The board asked to **build the adapter now** — the insurance layer that lets us absorb upstream change without a caller rewrite — rather than wait on the full benchmark. That is buildable today, independent of the unpinned upstream contract, and it is now in the tree:
+
+| Package / file | Role |
+|---|---|
+| `app/internal/dispatch/port/` | **The frozen port (ISI-8429 §6.1) as real code.** `Dispatcher` interface + backend-agnostic DTOs (`SpawnRequest`/`StatusResponse`/`Result`/…) + `State` enum + sentinels `ErrUnsupported`, `ErrContractUnpinned`. The one thing callers may depend on; no upstream type may appear here. |
+| `app/internal/dispatch/inhouse.go` | **In-house reference backend** (`InhouseDispatcher`) — binds the live `batch/v1`-Job `SubstrateClient` to the port, 1:1. Defines "correct" for the gate; the default + permanent fallback (ISI-8429 §6.4). |
+| `app/internal/dispatch/agentsubstrate/` | **The anti-corruption adapter** (`Adapter`) — the ONLY package permitted to import upstream types (§6.3 invariant 1). Every port verb maps its DTO onto an `Upstream` seam (`Launch`/`Poll`/`Reap`) and maps the response back; work-order travels as container env, token by `SecretRef`, scratch + 1 vCPU/1536Mi asserted on the launch spec. |
+| `app/internal/dispatch/backend.go` | **Config selector** (`NewDispatcher(BackendConfig)`) — `inhouse` (default) \| `agentsubstrate`; unknown backend is a loud error, not a silent fallback. |
+| `*_test.go` | Both backends satisfy `port.Dispatcher` (compile-time); in-house translates through the port (httptest); the adapter translates work-order env/token/scratch/resources onto the `Upstream` seam and is idempotent on `Terminate`; **selecting `agentsubstrate` before the re-pin returns `ErrContractUnpinned` on every verb — honest, never a silent no-op.** |
+
+**What is deliberately NOT filled:** the concrete `Upstream` implementation — the code that knows the real upstream CRD/HTTP/CLI. It cannot be written until **ISI-8429 re-pins a concrete non-kagent run contract**, because that contract does not exist upstream yet (the spike's finding). When it lands, exactly ONE `Upstream` impl drops into `agentsubstrate/` and the adapter goes live **with zero caller change** — which is the entire point of the frozen port.
+
+**Why this is not yet wired into the live media path:** `media_fulfiller.go` / `main.go` still call `SubstrateClient` directly. Routing them through `NewDispatcher` is a mechanical, separately-reviewable follow-up (WS-3) that should land only once there is a second backend worth selecting — i.e. after the re-pin. Keeping this heartbeat's change **additive** means it carries no risk to the live default while still delivering the swappable boundary in code.
+
+**Gate status unchanged:** the adapter *structure* existing does not make the gate GO — the benchmark still needs a filled `Upstream` + a live 1.37 target (§5). But the contestant now has a chassis; only its upstream engine is blocked on ISI-8429.

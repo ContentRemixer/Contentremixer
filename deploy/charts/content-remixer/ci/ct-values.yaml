@@ -19,3 +19,17 @@ operator:
     repository: content-operator
     tag: ct-test
     pullPolicy: Never
+
+# ISI-8509-c data plane (booth + Postgres/pgvector + LiteLLM) is disabled for
+# the self-contained `ct install` test: each needs out-of-band Secrets
+# (booth-auth, pgvector-credentials — Booth fails CLOSED without them) plus a
+# real pgvector DB and GHCR-pulled first-party images that a bare kind node has
+# none of. Their *rendering* is fully exercised here by `helm template` +
+# kubeconform (chart defaults enable all three); a real install is overlay /
+# -e (values.schema.json) / -f (full CI) territory, not this bare-node smoke.
+booth:
+  enabled: false
+postgres:
+  enabled: false
+litellm:
+  enabled: false

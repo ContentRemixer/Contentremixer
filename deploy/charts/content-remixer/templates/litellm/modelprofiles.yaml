@@ -1,0 +1,36 @@
+{{- if .Values.modelProfiles.install }}
+{{- /*
+Optional ModelProfile CRs (ISI-8509-c). OFF by default so the chart's git
+defaults stay cluster-neutral — the homelab's Ollama / on-prem model wiring
+lives in the overlay, NOT here (matches deploy/base, which ships no
+ModelProfiles). The ModelProfile controller renders the litellm-config
+ConfigMap from whatever ModelProfiles exist at runtime.
+
+Each entry in .Values.modelProfiles.profiles is a full ModelProfile spec object
+plus a `name` (and optional `annotations`). Example:
+  modelProfiles:
+    install: true
+    profiles:
+      - name: default
+        spec:
+          alias: default
+          provider: ollama
+          ...
+*/}}
+{{- range .Values.modelProfiles.profiles }}
+---
+apiVersion: contentremixer.io/v1alpha1
+kind: ModelProfile
+metadata:
+  name: {{ .name }}
+  namespace: {{ include "content-remixer.namespace" $ }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" $ "name" "litellm" "component" "model-profile") | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- toYaml .spec | nindent 2 }}
+{{- end }}
+{{- end }}

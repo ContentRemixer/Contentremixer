@@ -1,0 +1,20 @@
+{{- if .Values.booth.enabled }}
+# Booth Service (ISI-7340): ClusterIP :8080, frontend target of the
+# `contentremixer` Gateway's booth HTTPRoute (exposure, ISI-8509-d).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.componentLabels" (dict "ctx" . "name" .Values.booth.name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}

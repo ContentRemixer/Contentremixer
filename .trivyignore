@@ -68,3 +68,40 @@ KSV-0125
 # Added: 2026-12-16  Review: 2027-03-16
 # Owner: DevOps Engineer (ISI-8348)
 KSV-0023
+# Justification: KSV-0041 "manage secrets" fires on the operator ClusterRole in
+#   the new content-remixer Helm chart (deploy/charts/content-remixer/templates/
+#   operator/rbac.yaml). The operator's secrets rule is READ-ONLY
+#   (get/list/watch, NO create/update/patch/delete): the ReferenceRepo and
+#   ModelProfile controllers resolve the PAT / webhook-HMAC / per-model API-key
+#   Secrets they are pointed at (spec.tokenRef, apiKeyRef) through the cached
+#   client. The operator never writes Secrets (that is booth's Admin-gated W2
+#   path). This is the SAME ClusterRole already live from
+#   deploy/base/operator/rbac.yaml (ISI-7116) — the chart folds in that exact
+#   operator half (ISI-8524), it does not widen access. Trivy anchors KSV-0041
+#   to the whole ClusterRole, so an inline `trivy:ignore` comment cannot catch
+#   it (see KSV-0023 note above); this file-level entry is the working
+#   mechanism. Revisit when a namespaced Role replaces the ClusterRole (ISI-7077).
+# Added: 2026-12-23  Review: 2027-03-23
+# Owner: ProxOps (ISI-8524)
+KSV-0041
+# Justification: KSV-0048 "manage workloads" fires on the same operator
+#   ClusterRole (deploy/charts/content-remixer/.../operator/rbac.yaml): the
+#   ModelProfile controller owns the LiteLLM gateway Deployment it renders from
+#   resolved ModelProfiles (get/list/watch/create/update/patch, NO delete),
+#   scoped to `apps/deployments` only — no pods/jobs/daemonsets/statefulsets.
+#   Owning that Deployment is the controller's designed reconcile output and
+#   cannot be reduced. Identical to the live deploy/base/operator/rbac.yaml
+#   folded in by ISI-8524. Resource-anchored, so .trivyignore is the mechanism.
+# Added: 2026-12-23  Review: 2027-03-23
+# Owner: ProxOps (ISI-8524)
+KSV-0048
+# Justification: KSV-0049 "manage configmaps" fires on the same operator
+#   ClusterRole: the ModelProfile controller renders and owns the litellm-config
+#   ConfigMap (the LiteLLM gateway's model routing table) as its core reconcile
+#   output (get/list/watch/create/update/patch/delete). This is unavoidable for
+#   the controller to keep the gateway config in sync with ModelProfiles, and is
+#   identical to the live deploy/base/operator/rbac.yaml folded in by ISI-8524.
+#   Resource-anchored, so .trivyignore is the working mechanism.
+# Added: 2026-12-23  Review: 2027-03-23
+# Owner: ProxOps (ISI-8524)
+KSV-0049

@@ -1,0 +1,40 @@
+{{- /*
+Agent Substrate seam (ISI-8509-b) — ActorTemplate.
+
+Forward-compatible (plan §2): CR's operator will dispatch Actor runs against
+this template through the Substrate API (agentSubstrate.apiEndpoint), replacing
+the raw batch/v1 Jobs. Gated OFF by default — the app-side dispatcher re-wire is
+epic ISI-8430 (ISI-8429 confirmed no Substrate client exists today), so the
+chart ships this seam but does not exercise it yet. The exact ActorTemplate spec
+schema is confirmed against the pinned v1.1.0 upstream CRDs in ISI-8430; the
+apiVersion is a value so a pin bump needs no template edit.
+*/ -}}
+{{- if .Values.agentSubstrate.mediaFulfillment.enabled }}
+{{- $as := .Values.agentSubstrate }}
+{{- $mf := $as.mediaFulfillment }}
+{{- $ns := $mf.namespace | default .Values.namespace.name }}
+{{- if not $mf.actorTemplate.image }}
+{{- fail "agentSubstrate.mediaFulfillment.actorTemplate.image is required when agentSubstrate.mediaFulfillment.enabled=true (ISI-8509-b: the media actor image, formerly the operator's MEDIA_ACTOR_IMAGE env string)" }}
+{{- end }}
+apiVersion: {{ $as.apiVersion }}
+kind: ActorTemplate
+metadata:
+  name: {{ $mf.actorTemplate.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "content-remixer.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ $mf.actorTemplate.name }}
+    app.kubernetes.io/component: media-actor
+spec:
+  # Image the actor runs (was the operator's MEDIA_ACTOR_IMAGE env string, not
+  # an image: field) — Chromium + ffmpeg + the media/video designer tooling.
+  image: {{ $mf.actorTemplate.image | quote }}
+  # WorkerPool the actor multiplexes onto (rendered by workerpool.yaml).
+  workerPool: {{ $mf.workerPool.name }}
+  # Substrate control-plane endpoint the actor registers against; token-file
+  # auth via the agentSubstrate.tokenSecret Secret (created out-of-band).
+  apiEndpoint: {{ $as.apiEndpoint | quote }}
+  tokenSecret: {{ $as.tokenSecret }}
+  resources:
+    {{- toYaml $mf.actorTemplate.resources | nindent 4 }}
+{{- end }}

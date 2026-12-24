@@ -1,0 +1,396 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: devrelpersonas.contentremixer.io
+spec:
+  group: contentremixer.io
+  names:
+    kind: DevRelPersona
+    listKind: DevRelPersonaList
+    plural: devrelpersonas
+    shortNames:
+    - persona
+    - personas
+    singular: devrelpersona
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.owner.subject
+      name: Owner
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.exemplarCount
+      name: Exemplars
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Validated")].status
+      name: Validated
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: DevRelPersona is the Schema for the devrelpersonas API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              DevRelPersonaSpec defines the desired state of a DevRelPersona: an
+              owner-scoped style profile the writer conditions on. Unlike the Phase-1
+              Admin-owned CRDs, a DevRelPersona REQUIRES an owner (design §6 ownership:
+              `role==Admin OR resource.owner==subject`); the owner is enforced non-empty
+              by the validating webhook.
+            properties:
+              contentFormatTargets:
+                description: |-
+                  ContentFormatTargets are per-content-type OUTPUT length/format targets the
+                  DevRel aims for, captured during onboarding (plan §4/§9, decision 6; O3b,
+                  ISI-7361) and editable later (D7, ISI-7362), e.g. youtube-short→"≤3min",
+                  blog→"~1500 words", linkedin-post→"~1300 chars". These are SOFT writer
+                  guidance (aim-for length/format, NOT hard truncation — decision 6): the
+                  content test (D4, ISI-7359) and LinkedIn promote (D9, ISI-7369) read them to
+                  steer and score generated content, they never clip it. Distinct from the
+                  INPUT References kinds (style exemplar *sources*). ContentType is a closed
+                  set (KnownContentFormatTypes); at most one target per content type.
+                items:
+                  description: |-
+                    ContentFormatTarget is a single per-content-type output length/format target.
+                    It is SOFT writer guidance (decision 6): consumers aim for it, they do not
+                    hard-truncate. See DevRelPersonaSpec.ContentFormatTargets.
+                  properties:
+                    contentType:
+                      description: |-
+                        ContentType is the output deliverable this target applies to: blog |
+                        youtube-short | youtube-video | linkedin-post. The closed set mirrors
+                        KnownContentFormatTypes; the validating webhook rejects anything else with a
+                        message naming the allowed types. Keep this enum in lock-step with the
+                        ContentFormat* constants.
+                      enum:
+                      - blog
+                      - youtube-short
+                      - youtube-video
+                      - linkedin-post
+                      type: string
+                    lengthSpec:
+                      description: |-
+                        LengthSpec is the free-text aim-for length/format for this content type,
+                        e.g. "≤3min", "~25min", "~1500 words", "~1300 chars". It is intentionally
+                        unstructured — a human-readable hint the writer and content test interpret,
+                        not a parsed limit (decision 6: soft guidance, never hard truncation).
+                      minLength: 1
+                      type: string
+                  required:
+                  - contentType
+                  - lengthSpec
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - contentType
+                x-kubernetes-list-type: map
+              contentKinds:
+                description: |-
+                  ContentKinds is the full set of mediums this DevRel produces, captured as a
+                  multi-select during onboarding (plan O2, ISI-7424): any of blog | video |
+                  talk | tutorial. PrimaryContentKind is the derived dominant of this set.
+                  Optional and backward compatible: an empty ContentKinds behaves exactly as
+                  before (only PrimaryContentKind matters). When non-empty, the validating
+                  webhook requires PrimaryContentKind to be one of its members. Phase-2 work
+                  (ISI-7429) threads the full set through style/content-test/promote
+                  conditioning; v1 consumers still read only the scalar PrimaryContentKind.
+                  The per-item blog|video|talk|tutorial enum is carried on the item type.
+                items:
+                  description: |-
+                    PrimaryContentKind is the dominant medium a DevRel primarily produces,
+                    captured during onboarding (plan O2). It conditions style synthesis (D3,
+                    ISI-7358) and the content test (D4, ISI-7359): a DevRel whose primary medium
+                    is talks is synthesized and tested differently from one who primarily blogs.
+                    It is distinct from a reference Kind — references are style *exemplar sources*;
+                    PrimaryContentKind is the *output medium* the persona targets.
+
+                    The enum marker lives on the type (not the field) so it lands on BOTH the
+                    scalar spec.primaryContentKind and each item of the spec.contentKinds slice
+                    (ISI-7424) — a field-level Enum marker on a slice is emitted on the array
+                    itself, which is not a valid item constraint.
+                  enum:
+                  - blog
+                  - video
+                  - talk
+                  - tutorial
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              deliveryRoutes:
+                description: |-
+                  DeliveryRoutes is the per-DevRel publish route table (ISI-8059, plan
+                  ISI-8048 decision #4). Each entry maps a recycled draft's SOURCE repo to
+                  the DESTINATION repo/path/branch its publishing PR targets. Resolution runs
+                  at deposit — the recycle terminus stamps TargetRepo/TargetPath on the
+                  ContentDraft from the matched route instead of defaulting to the source
+                  repo — and flows through to the C3 publish unchanged (it already honours a
+                  cross-repo Content.TargetRepo). A source with no matching route falls back
+                  to same-repo (the pre-ISI-8059 behaviour); resolution NEVER fails closed.
+                  Optional and backward compatible: an empty table reproduces destination =
+                  source for every draft. See ResolveDeliveryRoute for the match semantics.
+                items:
+                  description: |-
+                    DeliveryRoute is one per-DevRel publish route (ISI-8059): it maps a recycled
+                    draft's SOURCE repo to the DESTINATION repo (and optional path/branch) its
+                    publishing PR targets. See DevRelPersonaSpec.DeliveryRoutes.
+
+                    Board-specified semantics (ISI-8048 decision #4 / constraints):
+                      - many sources → one destination: several routes with distinct SourceRepo
+                        may share one DestinationRepo (E→B and A→B both resolve to B). The
+                        listMapKey is sourceRepo, so each source has at most one route — a source
+                        can never fan out to two destinations.
+                      - same-repo is valid: DestinationRepo == SourceRepo (F→F) is allowed and
+                        reproduces the default behaviour explicitly.
+                      - unmatched falls back to same-repo: a source with no route keeps the
+                        current behaviour (destination = source). Resolution NEVER fails closed.
+                  properties:
+                    baseBranch:
+                      description: |-
+                        BaseBranch is the publishing PR's base branch on the destination repo
+                        (mirrors PRTargetSpec.BaseBranch). Empty keeps the publisher default
+                        ("main"). Consumed by the publish path (C3).
+                      type: string
+                    branchPrefix:
+                      description: |-
+                        BranchPrefix prefixes the publishing PR's head branch on the destination
+                        repo (mirrors PRTargetSpec.BranchPrefix). Empty keeps the publisher
+                        default. Consumed by the publish path (C3); see ResolveDeliveryRoute.
+                      type: string
+                    destinationRepo:
+                      description: |-
+                        DestinationRepo is the GitHub "owner/name" the publishing PR targets. It
+                        MAY equal SourceRepo (same-repo F→F) and MAY be shared by several routes
+                        (many sources → one destination).
+                      minLength: 1
+                      type: string
+                    pathTemplate:
+                      description: |-
+                        PathTemplate is the destination path for the published file, with the
+                        token {slug} expanded to the draft's slug. Empty keeps the pipeline
+                        default ("recycled/{slug}/index.md"). Example: "blog/{slug}/index.md".
+                      type: string
+                    sourceRepo:
+                      description: |-
+                        SourceRepo is the GitHub "owner/name" of the recycled draft's source
+                        repository — the match key. Each SourceRepo appears at most once
+                        (listMapKey), so a source resolves to exactly one destination.
+                      minLength: 1
+                      type: string
+                  required:
+                  - destinationRepo
+                  - sourceRepo
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - sourceRepo
+                x-kubernetes-list-type: map
+              owner:
+                description: |-
+                  Owner is the DevRel that owns this persona. REQUIRED for DevRelPersona
+                  (Owner.Subject must be non-empty) — the Booth API scopes list/get/mutate
+                  by it. Reuses the shared OwnerRef so the ownership filter is uniform
+                  across all CRDs (see OwnerRef).
+                properties:
+                  subject:
+                    description: |-
+                      Subject is the IdP subject (OIDC `sub`) of the owning DevRel, or empty
+                      for Admin/platform-owned resources.
+                    type: string
+                type: object
+              primaryContentKind:
+                description: |-
+                  PrimaryContentKind is the dominant medium this DevRel produces, captured
+                  during onboarding (plan O2): blog | video | talk | tutorial. It conditions
+                  style synthesis (D3) and the content test (D4). Optional; unset means
+                  "unspecified" and the synthesizer falls back to a medium-agnostic profile.
+
+                  When ContentKinds is set, PrimaryContentKind is its derived dominant (= the
+                  first selected kind, auto-derived in onboarding v1 but editable later in
+                  persona management, ISI-7424). The four single-value downstream consumers
+                  (style-synth, content-test, promote, store projection) keep reading this
+                  scalar unchanged; the validating webhook requires it to be a member of a
+                  non-empty ContentKinds so the derived dominant can never drift out of the set.
+                  The blog|video|talk|tutorial enum is carried on the PrimaryContentKind type.
+                enum:
+                - blog
+                - video
+                - talk
+                - tutorial
+                type: string
+              references:
+                description: |-
+                  References are the style exemplars to ingest (talks, posts). A change to
+                  this list is what the reconciler turns into scrape→embed work.
+                items:
+                  description: PersonaReference is a single style exemplar source.
+                  properties:
+                    kind:
+                      description: |-
+                        Kind selects how the scraper fetches the exemplar: youtube | article |
+                        github-repo | teleprompter-script | talk-recording. The closed set mirrors
+                        KnownReferenceKinds; the validating webhook rejects anything else with a
+                        message naming the allowed kinds. Keep this enum in lock-step with the
+                        ReferenceKind* constants.
+                      enum:
+                      - youtube
+                      - article
+                      - github-repo
+                      - teleprompter-script
+                      - talk-recording
+                      type: string
+                    url:
+                      description: URL of the exemplar (a YouTube video or an article
+                        page).
+                      minLength: 1
+                      type: string
+                  required:
+                  - kind
+                  - url
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              retrieval:
+                description: |-
+                  Retrieval tunes top-k owner-scoped exemplar retrieval at write time
+                  (design §5). Optional; defaults apply when unset. Read by the P2-D writer
+                  conditioner (ISI-7147), never by the ingestion reconciler.
+                properties:
+                  minScore:
+                    description: |-
+                      MinScore drops exemplars below this cosine similarity (0..1), as a decimal
+                      string so the CRD does not depend on float OpenAPI semantics. Empty or "0"
+                      keeps all top-k; a malformed value is treated as 0 by the conditioner
+                      (best-effort, never fails the run).
+                    type: string
+                  topK:
+                    default: 5
+                    description: |-
+                      TopK is the maximum number of voice exemplars injected into the writer
+                      prompt. Defaults to 5 when zero.
+                    maximum: 20
+                    minimum: 1
+                    type: integer
+                type: object
+              selfDescription:
+                description: |-
+                  SelfDescription is a free-text description of the persona's voice/style.
+                  The agent may author or refine it (P2-D writer feedback loop); it seeds
+                  the style prompt even before any references are embedded. The DevRel
+                  onboarding bio / extra-context box REUSES this field — no new field is
+                  added for it (ISI-7356).
+                type: string
+            required:
+            - owner
+            type: object
+          status:
+            description: DevRelPersonaStatus defines the observed state of a DevRelPersona.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              exemplarCount:
+                description: |-
+                  ExemplarCount is the number of exemplars successfully embedded. Owned by
+                  P2-C; P2-A never writes it.
+                type: integer
+              lastEmbeddedAt:
+                description: LastEmbeddedAt is when the style index was last (re)built.
+                  Owned by P2-C.
+                format: date-time
+                type: string
+              observedReferenceHash:
+                description: |-
+                  ObservedReferenceHash is the fingerprint of the spec.references list the
+                  reconciler last enqueued. It is the P2-A edge-trigger: a mismatch between
+                  this and the live spec is what moves the persona back to Pending. Owned
+                  by P2-A exclusively.
+                type: string
+              phase:
+                description: |-
+                  Phase is the ingestion phase (see the PersonaPhase* constants). P2-A
+                  drives Idle/Pending; P2-B/P2-C drive Scraping/Embedding/Ready/Error.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

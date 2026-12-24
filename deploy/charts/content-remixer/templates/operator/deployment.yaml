@@ -1,0 +1,182 @@
+# Operator Deployment (design §7): manager with both controllers + the
+# admission webhook server + the GitHub delivery receiver. Leader-elected.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.operator.name }}
+  namespace: {{ include "content-remixer.namespace" . }}
+  labels:
+    {{- include "content-remixer.operatorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.operator.replicas }}
+  selector:
+    matchLabels:
+      {{- include "content-remixer.operatorSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "content-remixer.operatorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "content-remixer.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.operator.podSecurityContext | nindent 8 }}
+      {{- if .Values.operator.skillSeed.enabled }}
+      # Best-effort skill-pack pre-seed (the k8squad overlay's
+      # `checkout-skill-seed`). Clones the operator's own repo into the writer's
+      # checkout base so skills/<pack>/SKILL.md is present (skills/ is NOT baked
+      # into the operator image). Non-fatal: any clone error logs a warning and
+      # exits 0 so the pod still starts (the writer degrades to no skill packs).
+      initContainers:
+        - name: checkout-skill-seed
+          image: {{ .Values.operator.skillSeed.image }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+              BASE={{ .Values.operator.skillSeed.mountPath }}
+              REF="${SEED_REF:-main}"
+              REMOTE="https://x-access-token:${GITHUB_TOKEN}@github.com/${SEED_REPO}.git"
+              seed() {
+                git config --global --add safe.directory "${BASE}" || return 1
+                if [ -d "${BASE}/.git" ]; then
+                  echo "checkout-skill-seed: refreshing ${SEED_REPO}@${REF}"
+                  git -C "${BASE}" remote set-url origin "${REMOTE}" || return 1
+                else
+                  echo "checkout-skill-seed: seeding ${SEED_REPO}@${REF}"
+                  git -C "${BASE}" init -q || return 1
+                  git -C "${BASE}" remote add origin "${REMOTE}" || return 1
+                fi
+                git -C "${BASE}" fetch --depth 1 origin "${REF}" || return 1
+                git -C "${BASE}" checkout -f FETCH_HEAD || return 1
+              }
+              if seed; then
+                echo "checkout-skill-seed: ready ${SEED_REPO}@$(git -C "${BASE}" rev-parse HEAD 2>/dev/null || echo unknown)"
+              else
+                echo "checkout-skill-seed: WARN seed failed; writer runs without skill packs (non-fatal)" >&2
+              fi
+              exit 0
+          env:
+            - name: SEED_REPO
+              value: {{ .Values.operator.skillSeed.repo | quote }}
+            - name: SEED_REF
+              value: {{ .Values.operator.skillSeed.ref | quote }}
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.operator.skillSeed.tokenSecret }}
+                  key: {{ .Values.operator.skillSeed.tokenKey }}
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: GIT_CONFIG_NOSYSTEM
+              value: "1"
+            - name: GIT_TERMINAL_PROMPT
+              value: "0"
+          volumeMounts:
+            - name: recycle-checkout
+              mountPath: {{ .Values.operator.skillSeed.mountPath }}
+            - name: recycle-checkout-tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            # alpine/git defaults to root (0); the pod enforces runAsNonRoot, so
+            # pin an unprivileged uid. emptyDir mounts are world-writable.
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.operator.skillSeed.resources | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: {{ include "content-remixer.operatorImage" . }}
+          imagePullPolicy: {{ .Values.operator.image.pullPolicy }}
+          args:
+            {{- toYaml .Values.operator.args | nindent 12 }}
+          env:
+            # Install namespace via the downward API — backs the default for
+            # --persona-namespace and --contentstyle-namespace (ISI-7965 W2).
+            # Without it the operator leaves CR style/persona resolution
+            # disabled and the writer stays repo-file sourced (ISI-7993).
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if .Values.operator.githubApp.enabled }}
+            # GitHub App auth (ISI-7836): optional so the operator still starts
+            # PAT-only when the github-app Secret is absent. When present, the
+            # operator mints installation tokens for ReferenceRepos with no
+            # spec.tokenRef.
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.operator.githubApp.secretName }}
+                  key: app-id
+                  optional: true
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.operator.githubApp.secretName }}
+                  key: private-key
+                  optional: true
+            {{- end }}
+            {{- with .Values.operator.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: admission
+              containerPort: {{ .Values.operator.ports.admission }}
+              protocol: TCP
+            - name: github
+              containerPort: {{ .Values.operator.ports.github }}
+              protocol: TCP
+          volumeMounts:
+            - name: webhook-cert
+              mountPath: /tmp/k8s-webhook-server/serving-certs
+              readOnly: true
+            {{- if .Values.operator.skillSeed.enabled }}
+            - name: recycle-checkout
+              mountPath: {{ .Values.operator.skillSeed.mountPath }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.operator.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.operator.resources | nindent 12 }}
+      volumes:
+        - name: webhook-cert
+          secret:
+            secretName: {{ .Values.webhook.certSecretName }}
+        {{- if .Values.operator.skillSeed.enabled }}
+        - name: recycle-checkout
+          emptyDir: {}
+        - name: recycle-checkout-tmp
+          emptyDir: {}
+        {{- end }}
+      {{- with .Values.operator.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.operator.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.operator.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

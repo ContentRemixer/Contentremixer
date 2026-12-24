@@ -1,0 +1,222 @@
+# Default values for the content-remixer umbrella chart.
+#
+# ISI-8509-a scope: the operator half + the 7 contentremixer.io CRDs. `helm
+# template` with these defaults renders the same operator resource set as
+# `kubectl kustomize deploy/base` (operator half), except the image repository
+# defaults to the ISI-7093 published name (content-operator); see README.md
+# "Equivalence with kustomize".
+#
+# Booth, Postgres/pgvector, LiteLLM, exposure, observability, memkeys and the
+# upstream Agent Substrate (agentSubstrate.*) values seams are added by the
+# sibling children ISI-8509-b..-g; they are intentionally absent here so the
+# scaffold stays reviewable in isolation.
+
+# -- Install namespace. `create: true` emits the Namespace object (matches
+# deploy/base/operator/namespace.yaml); set false when the namespace is managed
+# out-of-band or by `helm --namespace ... --create-namespace`.
+namespace:
+  name: contentremixer
+  create: true
+
+# -- Registry (and org) prefix for every first-party image. Component image
+# blocks below leave `repository` empty to inherit "<imageRegistry>/<component>";
+# set a component repository explicitly to override (e.g. a mirror).
+imageRegistry: ghcr.io/contentremixer
+
+# -- Extra labels merged onto every rendered object (on top of the chart's
+# app.kubernetes.io/* labels).
+commonLabels: {}
+
+operator:
+  # -- Resource basename for the operator (Deployment, SA, ClusterRole, ...).
+  name: contentremixer-operator
+  replicas: 1
+  image:
+    # Empty repository => "<imageRegistry>/content-operator" (the ISI-7093
+    # published name). Override to pin a mirror or the legacy `.../operator`.
+    repository: ""
+    # tag defaults to .Chart.AppVersion when empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # -- Manager flags (cmd/main.go). Keep in sync with the cert mount path below.
+  args:
+    - --leader-elect=true
+    - --metrics-bind-address=:8080
+    - --health-probe-bind-address=:8081
+    - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+  # -- Extra env vars appended to the manager container. POD_NAMESPACE (downward
+  # API) is always wired by the template; GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY
+  # are wired as optional secretKeyRefs by the template (github-app Secret).
+  # Add e.g. EMBED_DIM or PERSONA_NAMESPACE / CONTENTSTYLE_NAMESPACE overrides
+  # here. The media-dispatch env (SUBSTRATE_ENDPOINT / MEDIA_ACTOR_IMAGE) moves
+  # onto the agentSubstrate.* seam in ISI-8509-b.
+  extraEnv: []
+  # -- Container ports. `admission` serves the ValidatingWebhook; `github` is
+  # the (non-admission) delivery receiver.
+  ports:
+    admission: 9443
+    github: 8443
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+    # Manager writes nothing to root fs (certs are a mounted volume); matches
+    # the base deployment + kubebuilder default (Trivy KSV-0014).
+    readOnlyRootFilesystem: true
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # -- GitHub App auth, wired as optional secretKeyRefs so the operator still
+  # starts PAT-only when the github-app Secret is absent (matches
+  # deploy/base/operator/deployment.yaml).
+  githubApp:
+    enabled: true
+    secretName: github-app
+  # -- Best-effort skill-pack pre-seed init container (the k8squad overlay's
+  # `checkout-skill-seed`). OFF by default so the scaffold matches the
+  # deploy/base operator half; enable to clone the operator's own repo into the
+  # writer's checkout base so skills/<pack>/SKILL.md is present. Non-fatal: a
+  # clone failure logs a warning and the pod still starts.
+  skillSeed:
+    enabled: false
+    image: alpine/git:v2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c
+    repo: ContentRemixer/Contentremixer
+    ref: main
+    # Secret + key holding the PAT used for the clone (x-access-token).
+    tokenSecret: github-pat
+    tokenKey: token
+    mountPath: /workspace/checkouts
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+
+# RBAC — ClusterRole/ClusterRoleBinding (the manager builds a cluster-wide
+# controller-runtime cache; see deploy/base/operator/rbac.yaml). Disable only if
+# RBAC is managed externally.
+rbac:
+  create: true
+
+serviceAccount:
+  create: true
+  # defaults to operator.name when empty
+  name: ""
+
+# Admission webhook server + its cert-manager serving cert.
+webhook:
+  enabled: true
+  # ValidatingWebhookConfiguration name.
+  name: contentremixer-validating-webhooks
+  # Admission Service name (also the cert SAN host).
+  serviceName: operator-admission
+  # Secret holding the serving cert (mounted by the Deployment; produced by the
+  # Certificate below and injected into the webhook config CA bundle).
+  certSecretName: contentremixer-operator-webhook-tls
+  failurePolicy: Fail
+
+# cert-manager Issuer + Certificate for the admission serving cert (design §7).
+# Requires cert-manager in the cluster.
+certManager:
+  enabled: true
+  issuerName: contentremixer-selfsigned
+  duration: 8760h
+  renewBefore: 720h
+
+# GitHub delivery receiver Service (:8443, non-admission).
+githubWebhookService:
+  enabled: true
+  name: operator-webhook
+
+# ---------------------------------------------------------------------------
+# Layer A — upstream Agent Substrate dependency boundary (ISI-8509-b).
+# ---------------------------------------------------------------------------
+# Content Remixer runs its media/design fulfillment on the upstream Agent
+# Substrate (github.com/agent-substrate/substrate — CNCF, Google + Solo.io),
+# pinned to v1.1.0. The substrate is treated as a *documented, version-pinned
+# prerequisite with a values seam*, NOT a hard-bundled Helm subchart: it spans
+# four namespaces (ate-system, podcertificate-controller-system, kagent),
+# requires Kubernetes >= 1.37 (PodCertificateRequest + ClusterTrustBundle), and
+# has a strict install order with a crash-loop failure mode (kagent crash-loops
+# if the Substrate API is unreachable) that Helm subchart ordering cannot
+# guarantee. The authoritative OCI chart coordinates + install order live in
+# Chart.yaml annotations and README "Agent Substrate install order"; this block
+# is the app-facing seam. See docs/design/isi-8509-content-remixer-helm-chart-plan.md §1,§2.
+agentSubstrate:
+  # -- Convenience flag. false (default) = the substrate is assumed already
+  # present (install it once per cluster via the pinned 6-step OCI sequence in
+  # the README). true = emit a NOTES reminder of that sequence; the chart does
+  # NOT bundle the substrate as a subchart (see the block comment above), so
+  # this never pulls or orders the upstream charts for you.
+  install: false
+  # -- Pinned upstream version. -e's values.schema.json constrains this to the
+  # Chart.yaml-annotated pin so the seam cannot drift from the documented
+  # install order.
+  version: "1.1.0"
+  # -- gRPC endpoint of the substrate control plane (ate-api-server). The CR
+  # operator's media dispatcher targets this once the app-side wire lands
+  # (ISI-8430); forward-compatible / unused by Layer-B templates today.
+  apiEndpoint: "ate-api-server.ate-system.svc:8080"
+  # -- Token-file auth Secret for the Substrate API (name only; created
+  # out-of-band, never committed — see deploy/README.md).
+  tokenSecret: agent-substrate-token
+  # -- API group/version of the substrate run-contract CRDs
+  # (ActorTemplate / WorkerPool / EgressPolicy). A forward-compatible default;
+  # ISI-8430 confirms it against the pinned v1.1.0 CRDs + `kubectl ate`
+  # resources. Kept as a value so a pin bump does not require editing templates.
+  apiVersion: substrate.ate.dev/v1alpha1
+  # -- Media/design fulfillment seam. When enabled, renders the upstream
+  # ActorTemplate + WorkerPool (+ EgressPolicy) that CR's operator will dispatch
+  # Actor runs onto, replacing the raw batch/v1 Jobs. Gated OFF by default: the
+  # app-side dispatcher re-wire is epic ISI-8430 (ISI-8429 confirmed no
+  # Substrate client exists today), so the chart ships the seam forward-
+  # compatible but cannot exercise it until that integration lands.
+  mediaFulfillment:
+    enabled: false
+    # -- Namespace the ActorTemplate/WorkerPool/EgressPolicy are created in.
+    # Empty => the CR install namespace (namespace.name). ISI-8430 confirms
+    # whether these belong in the CR namespace or ate-system.
+    namespace: ""
+    actorTemplate:
+      # -- ActorTemplate name (the snapshotted agent definition).
+      name: cr-media-actor
+      # -- Image the actor runs. Was the operator's MEDIA_ACTOR_IMAGE env
+      # string (not an image: field). REQUIRED when mediaFulfillment.enabled —
+      # -e's values.schema.json enforces a non-empty tag.
+      image: ""
+      # -- Per-actor resources (mirror the ISI-8426 actorResources() release:
+      # 1 vCPU / 1536Mi).
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1536Mi
+        limits:
+          cpu: "1"
+          memory: 1536Mi
+    workerPool:
+      # -- WorkerPool name (the sized pod pool actors multiplex onto).
+      name: cr-media-pool
+      # -- Pool size. Mirrors the live FULFILL_CONCURRENCY=4 (ISI-8425).
+      replicas: 4
+    egressPolicy:
+      # -- Per-actor EgressPolicy. ON by default when mediaFulfillment is
+      # enabled (defense-in-depth for the media actor's network reach).
+      enabled: true
+      # -- Allowed egress rules (upstream EgressPolicy spec.egress shape).
+      # Empty => a forward-compatible allow-all stub, documented as tightened
+      # by ISI-8430 once the actor's real dependencies (LiteLLM, GitHub,
+      # MemKeys, the Substrate API) are wired.
+      rules: []

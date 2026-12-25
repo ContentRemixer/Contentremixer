@@ -7,62 +7,92 @@
 // and is translated to/from the backend-agnostic port DTOs here, so an upstream
 // breaking change is confined to this package and never reaches callers.
 //
-// Build status (ISI-8536 / ISI-8430 WS-2):
-//   - The adapter STRUCTURE is complete and compiles: every port verb maps its
-//     DTO onto an Upstream call and maps the response back. This is the thin,
-//     swappable adapter the board asked for.
-//   - The upstream wire is NOT filled, because the upstream non-kagent run
-//     contract is not yet pinned (ISI-8429 re-pin — the standing blocker on epic
-//     ISI-8430). With no Upstream wired, every verb returns
-//     port.ErrContractUnpinned — an honest, first-class signal, never a silent
-//     no-op. When ISI-8429 pins the contract, exactly ONE concrete Upstream impl
-//     drops in here and the adapter goes live with no caller change.
+// Build status (ISI-8538 / ISI-8430 WS-2..WS-4):
+//   - The adapter STRUCTURE + the full backend-agnostic translation layer are
+//     complete and compile: every port verb maps its DTO onto an Upstream call;
+//     Spawn assembles the entire frozen data contract (ISI-8537 §1.1) the upstream
+//     must apply to the launched workload — work-order env, model env, the
+//     publish-free Option-B result callback (SUBSTRATE_RESULT_ENDPOINT/TOKEN), the
+//     per-repo GITHUB_TOKEN SecretRef (F5), scratch (F6) and actorResources
+//     (F7, ISI-8426). None of that depends on the upstream's concrete types; it is
+//     OUR shape (invariant 2).
+//   - The upstream WIRE is NOT filled, because the upstream non-kagent run
+//     contract is not yet pinned (ISI-8429 re-pin + ISI-8428 cluster — the
+//     standing blockers on epic ISI-8430). With no Upstream wired, every verb
+//     returns port.ErrContractUnpinned — an honest, first-class signal, never a
+//     silent no-op. When the contract lands, exactly ONE concrete Upstream impl
+//     drops in here (translating this LaunchSpec onto the real upstream request
+//     and mapping its run handle to/from our actor id) and the adapter goes live
+//     with no caller change.
 package agentsubstrate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
 )
 
 // Upstream is the minimal surface the upstream Agent Substrate must expose for
 // this adapter to translate onto — the EXACT contract ISI-8429 must pin: launch
-// a containerized workload, poll its run state, reap it. It is deliberately our
-// shape (ISI-8429 §6.3 invariant 2); the concrete impl that knows the real
-// upstream types is the only thing that changes when the contract lands.
+// a containerized workload under an id WE choose, poll its run state, reap it. It
+// is deliberately our shape (ISI-8429 §6.3 invariant 2); the concrete impl that
+// knows the real upstream types is the only thing that changes when the contract
+// lands, and it is where any upstream-handle ↔ our-actor-id mapping is absorbed
+// (invariant 1) if the real upstream cannot accept a caller-supplied id.
 //
 // This is the adapter's one external dependency. Keeping it an interface is what
 // makes the upstream swappable and the adapter unit-testable without a cluster.
 type Upstream interface {
-	// Launch starts one containerized workload from spec and returns an opaque
-	// upstream run id.
-	Launch(ctx context.Context, spec LaunchSpec) (runID string, err error)
-	// Poll returns the current run state for an upstream run id.
-	Poll(ctx context.Context, runID string) (RunState, error)
+	// Launch starts one containerized workload from spec. The workload is
+	// identified by spec.ActorID (the adapter owns identity — see Adapter.newID);
+	// the upstream MUST honour that id for the subsequent Poll/Reap. Option-B
+	// result capture is out-of-band (the workload calls our control plane back,
+	// not the upstream — gate row F4), so Launch returns no id of its own.
+	Launch(ctx context.Context, spec LaunchSpec) error
+	// Poll returns the current run state for one of our actor ids.
+	Poll(ctx context.Context, actorID string) (RunState, error)
 	// Reap deletes an upstream run (idempotent).
-	Reap(ctx context.Context, runID string) error
+	Reap(ctx context.Context, actorID string) error
 }
 
 // LaunchSpec is the adapter's translation of a port.SpawnRequest into the
-// upstream's terms — image + work-order env + the per-run projections (token,
-// scratch, resources, Option-B result callback) the upstream must apply to the
-// launched workload. It carries OUR shape; the Upstream impl maps it to the real
-// upstream request. The callback endpoint/token stay ours (ISI-8125 Option B):
-// the adapter must ensure the upstream projects them into the workload, and must
-// NOT route the result through an upstream agent/A2A terminal (gate row F4).
+// upstream's terms — image + work-order/model env + the per-run projections
+// (secret env, scratch, resources) the upstream must apply to the launched
+// workload. It carries OUR shape; the Upstream impl maps it to the real upstream
+// request.
+//
+// The Option-B result callback (ISI-8125) stays ours regardless of backend: the
+// workload POSTs its terminal Result to SUBSTRATE_RESULT_ENDPOINT (a route on our
+// control plane, keyed by ActorID) authenticated by SUBSTRATE_RESULT_TOKEN. Those
+// travel in Env / SecretEnv below; the adapter MUST NOT route the result through
+// an upstream agent/A2A terminal (gate row F4).
 type LaunchSpec struct {
-	Image          string
-	ActorTemplate  string
-	Skill          string
-	ImageModel     string
-	Env            map[string]string // WORKORDER_* work-order env (gate rows F1)
-	TokenSecretRef *port.SecretRef   // per-repo GITHUB_TOKEN by reference (F5)
+	// ActorID is the adapter-owned run identity. It is baked into the workload env
+	// (ACTOR_ID) and into the result-callback URL before launch, so the upstream
+	// cannot assign it; the upstream honours it for Poll/Reap.
+	ActorID       string
+	Image         string
+	ActorTemplate string
+	Skill         string
+	ImageModel    string
+	// Env is the plain (non-secret) work-order + model + result-endpoint env the
+	// upstream projects onto the workload (gate rows F1).
+	Env map[string]string
+	// SecretEnv projects secret-backed env by reference, never as a literal on the
+	// wire (gate rows F4 result token / F5 per-repo GITHUB_TOKEN / model-gateway
+	// key). Env name → the Secret key to project. The Upstream impl renders each as
+	// the upstream's native secret projection.
+	SecretEnv      map[string]port.SecretRef
 	WorkerSelector map[string]string
 	// Scratch (F6) and actorResources (F7, ISI-8426) are backend-applied
-	// invariants: the Upstream impl MUST project a size-bounded scratch volume
-	// and 1 vCPU / 1536Mi onto the workload. They are not port DTO fields; the
-	// adapter asserts them here so the gate can verify them per backend.
+	// invariants: the Upstream impl MUST project a size-bounded scratch volume and
+	// 1 vCPU / 1536Mi onto the workload. They are not port DTO fields; the adapter
+	// asserts them here so the gate can verify them per backend.
 	ScratchRequired bool
 	CPURequest      string
 	MemoryRequest   string
@@ -83,10 +113,27 @@ type Adapter struct {
 	// Upstream is the pinned upstream client (the only upstream-aware code).
 	// Nil until ISI-8429 pins the run contract.
 	Upstream Upstream
-	// ResultCallbackEndpoint / ResultCallbackToken are the Option-B callback the
-	// adapter must have the upstream project into the workload (F4). They travel
-	// as a SecretRef into the pod, never as a literal to the upstream API.
-	ResultCallbackToken *port.SecretRef
+	// ResultEndpoint is the base control-plane URL the workload calls back to
+	// report its terminal Result (ISI-8125 Option B), e.g.
+	// "http://substrate-control-plane.contentremixer.svc:8080". Empty omits the
+	// callback env — the run then has no result capture (walking-skeleton parity
+	// with the inhouse backend's own empty-endpoint degrade).
+	ResultEndpoint string
+	// ResultTokenSecretRef projects the shared control-plane bearer into the
+	// workload as SUBSTRATE_RESULT_TOKEN so its /result POST is accepted (F4). Nil
+	// omits it (the endpoint then rejects the callback — fail-closed).
+	ResultTokenSecretRef *port.SecretRef
+	// LiteLLMEndpoint is the LiteLLM gateway origin the media actor's graphic skill
+	// generates illustrations through (ISI-8302), injected as the plain
+	// LITELLM_ENDPOINT env. Empty omits it so the skill falls back to the captioned
+	// card (fail safe) — exact parity with the inhouse runtime.
+	LiteLLMEndpoint string
+	// LiteLLMAPIKeySecretRef projects the gateway API key as LITELLM_API_KEY by
+	// reference. Nil omits it.
+	LiteLLMAPIKeySecretRef *port.SecretRef
+	// IDFunc generates the adapter-owned actor id. Nil => a crypto/rand hex id.
+	// A deterministic func is injected in tests.
+	IDFunc func() string
 }
 
 var _ port.Dispatcher = (*Adapter)(nil)
@@ -94,36 +141,91 @@ var _ port.Dispatcher = (*Adapter)(nil)
 // Backend implements port.Dispatcher.
 func (*Adapter) Backend() string { return port.BackendAgentSubstrate }
 
+// newID returns the adapter-owned actor id. Identity is ours (not the upstream's)
+// because Option B bakes the result-callback URL into the workload env BEFORE
+// launch, keyed by this id — the upstream cannot assign an id that already has to
+// be on the wire.
+func (a *Adapter) newID() string {
+	if a.IDFunc != nil {
+		return a.IDFunc()
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand failing is catastrophic and vanishingly rare; surface a
+		// recognizable prefix rather than a silent empty id.
+		return "act_randfail"
+	}
+	return "act_" + hex.EncodeToString(b[:])
+}
+
 // Spawn translates the port request into a LaunchSpec and launches it upstream.
 func (a *Adapter) Spawn(ctx context.Context, req port.SpawnRequest) (port.SpawnResponse, error) {
 	if a.Upstream == nil {
 		return port.SpawnResponse{}, port.ErrContractUnpinned
 	}
+	actorID := a.newID()
+
+	// Work-order travels as container env, never an agent spec (invariant 2 / F1).
+	// ACTOR_ID is ours and also keys the Option-B callback route below.
+	env := map[string]string{
+		"ACTOR_ID":                actorID,
+		"ACTOR_TEMPLATE":          req.ActorTemplate,
+		"WORKORDER_REPO":          req.WorkOrder.Repo,
+		"WORKORDER_ISSUE":         strconv.Itoa(req.WorkOrder.IssueNumber),
+		"WORKORDER_SOURCE_PATH":   req.WorkOrder.Inputs.SourcePath,
+		"WORKORDER_NOTES":         req.WorkOrder.Inputs.Notes,
+		"WORKORDER_INPUT_FORMAT":  req.WorkOrder.Inputs.InputFormat,
+		"WORKORDER_OUTPUT_FORMAT": req.WorkOrder.Inputs.OutputFormat,
+		// MemoryRef is a reference only (ADR-4) — the workload re-grounds itself.
+		"MEMORY_OWNER":   req.MemoryRef.Owner,
+		"MEMORY_PERSONA": req.MemoryRef.Persona,
+	}
+	// Model env (ISI-8302): the per-actor graphic model alias + the gateway origin
+	// the skill generates through. Each omitted when unset so the skill fails safe
+	// to the captioned card — exact parity with the inhouse runtime.
+	if req.ImageModel != "" {
+		env["MEDIA_IMAGE_MODEL"] = req.ImageModel
+	}
+	if a.LiteLLMEndpoint != "" {
+		env["LITELLM_ENDPOINT"] = a.LiteLLMEndpoint
+	}
+	// Option-B result callback (ISI-8125): tell the workload where to POST its
+	// terminal Result on OUR control plane, keyed by our actor id. The result
+	// never routes through an upstream agent/A2A terminal (F4).
+	if a.ResultEndpoint != "" {
+		env["SUBSTRATE_RESULT_ENDPOINT"] = strings.TrimRight(a.ResultEndpoint, "/") + "/v1/actors/" + actorID + "/result"
+	}
+
+	// Secret-backed env, projected by reference, never as a literal (F4/F5).
+	secretEnv := map[string]port.SecretRef{}
+	if req.TokenSecretRef != nil {
+		secretEnv["GITHUB_TOKEN"] = *req.TokenSecretRef
+	}
+	if a.ResultTokenSecretRef != nil {
+		secretEnv["SUBSTRATE_RESULT_TOKEN"] = *a.ResultTokenSecretRef
+	}
+	if a.LiteLLMAPIKeySecretRef != nil {
+		secretEnv["LITELLM_API_KEY"] = *a.LiteLLMAPIKeySecretRef
+	}
+
 	spec := LaunchSpec{
-		Image:         req.Image,
-		ActorTemplate: req.ActorTemplate,
-		Skill:         req.Skill,
-		ImageModel:    req.ImageModel,
-		Env: map[string]string{
-			"ACTOR_TEMPLATE":          req.ActorTemplate,
-			"WORKORDER_REPO":          req.WorkOrder.Repo,
-			"WORKORDER_ISSUE":         fmt.Sprintf("%d", req.WorkOrder.IssueNumber),
-			"WORKORDER_SOURCE_PATH":   req.WorkOrder.Inputs.SourcePath,
-			"WORKORDER_NOTES":         req.WorkOrder.Inputs.Notes,
-			"WORKORDER_INPUT_FORMAT":  req.WorkOrder.Inputs.InputFormat,
-			"WORKORDER_OUTPUT_FORMAT": req.WorkOrder.Inputs.OutputFormat,
-		},
-		TokenSecretRef:  req.TokenSecretRef,
-		WorkerSelector:  req.WorkerSelector,
+		ActorID:        actorID,
+		Image:          req.Image,
+		ActorTemplate:  req.ActorTemplate,
+		Skill:          req.Skill,
+		ImageModel:     req.ImageModel,
+		Env:            env,
+		SecretEnv:      secretEnv,
+		WorkerSelector: req.WorkerSelector,
+		// actorResources (ISI-8426): 1 vCPU / 1536Mi + a scratch volume (F6/F7).
 		ScratchRequired: true,
 		CPURequest:      "1",
 		MemoryRequest:   "1536Mi",
 	}
-	runID, err := a.Upstream.Launch(ctx, spec)
-	if err != nil {
+	if err := a.Upstream.Launch(ctx, spec); err != nil {
 		return port.SpawnResponse{}, fmt.Errorf("agentsubstrate: launch upstream workload: %w", err)
 	}
-	return port.SpawnResponse{ActorID: runID, State: port.StateRunning}, nil
+	return port.SpawnResponse{ActorID: actorID, State: port.StateRunning}, nil
 }
 
 // Status polls the upstream run and maps it back onto the port state machine.

@@ -22,6 +22,15 @@ type BackendConfig struct {
 	// Nil until ISI-8429 pins the run contract — selecting agentsubstrate without
 	// it yields an adapter that returns port.ErrContractUnpinned on every verb.
 	Upstream agentsubstrate.Upstream
+	// ResultEndpoint / ResultTokenSecretRef are the Option-B result callback the
+	// agentsubstrate adapter projects into the workload (ISI-8125, gate row F4) —
+	// ours regardless of backend. LiteLLM{Endpoint,APIKeySecretRef} are the
+	// model-backed graphic-skill env (ISI-8302). All backend-agnostic; mirrors the
+	// inhouse K8sRuntime config so both backends project identical workload env.
+	ResultEndpoint         string
+	ResultTokenSecretRef   *port.SecretRef
+	LiteLLMEndpoint        string
+	LiteLLMAPIKeySecretRef *port.SecretRef
 }
 
 // NewDispatcher builds the configured Dispatcher backend. The inhouse backend is
@@ -35,7 +44,13 @@ func NewDispatcher(cfg BackendConfig) (port.Dispatcher, error) {
 		}
 		return NewInhouseDispatcher(NewSubstrateClient(cfg.SubstrateEndpoint)), nil
 	case port.BackendAgentSubstrate:
-		return &agentsubstrate.Adapter{Upstream: cfg.Upstream}, nil
+		return &agentsubstrate.Adapter{
+			Upstream:               cfg.Upstream,
+			ResultEndpoint:         cfg.ResultEndpoint,
+			ResultTokenSecretRef:   cfg.ResultTokenSecretRef,
+			LiteLLMEndpoint:        cfg.LiteLLMEndpoint,
+			LiteLLMAPIKeySecretRef: cfg.LiteLLMAPIKeySecretRef,
+		}, nil
 	default:
 		return nil, fmt.Errorf("dispatch: unknown backend %q (want %q or %q)",
 			cfg.Backend, port.BackendInhouse, port.BackendAgentSubstrate)

@@ -14,6 +14,11 @@
 #   its Upstream BaseURL at this same co-located gateway once ISI-8429's run
 #   contract is pinned (ISI-8568; app-side, tracked separately).
 #
+# The SA-token mount + actor-spawn RBAC the real image needs now live in
+# deploy/base/substrate (ISI-8574) — so this overlay no longer carries its own
+# rbac.yaml / automount patch (doing so would duplicate the base Role id and
+# fail the kustomize build).
+#
 # DATA PLANE = kgateway's Envoy proxy (NOT agentgateway) — same as base, same
 # as the k8squad-test overlay. agentgateway mode stays disabled per ISI-8173
 # (kgateway v2.1.3 <-> agentgateway XDS defect); substrate only needs plain L7
@@ -35,9 +40,6 @@ namespace: contentremixer
 
 resources:
   - ../../base/substrate
-  # Actor-spawn RBAC (Role + RoleBinding) the real image needs to manage Jobs —
-  # the base ships a least-privilege no-API scaffold SA, see rbac.yaml.
-  - rbac.yaml
 
 images:
   # Pin the substrate control-plane image to the live, published sha the main
@@ -47,16 +49,6 @@ images:
     newTag: sha-f7a0fea30102
 
 patches:
-  # Mount the SA token so the control plane can build its in-cluster client at
-  # startup (the base SA sets automountServiceAccountToken: false for the no-API
-  # scaffold; the pod-spec setting overrides it). Paired with rbac.yaml above.
-  - target:
-      kind: Deployment
-      name: substrate-control-plane
-    patch: |-
-      - op: add
-        path: /spec/template/spec/automountServiceAccountToken
-        value: true
   # DROP the base substrate NetworkPolicy. It admits :8080 ingress only from
   # pods in the contentremixer namespace, which excludes kubelet host->pod
   # readiness/liveness probes — so with it in force the control-plane pod never

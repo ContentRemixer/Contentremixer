@@ -36,7 +36,23 @@ type BackendConfig struct {
 // NewDispatcher builds the configured Dispatcher backend. The inhouse backend is
 // the default and the permanent fallback; an unknown backend name is an error
 // rather than a silent fallback, so a misconfiguration is loud.
+//
+// Every backend is returned wrapped in an ObservingDispatcher (ISI-8430 WS-6):
+// the ISI-8323 run signals are emitted on OUR side of the port, labelled by
+// backend, so inhouse and agentsubstrate runs are one uniform observability
+// series and a backend swap never dims a dashboard or alert. Wrapping here means
+// observability is on by construction — a caller cannot select a backend and
+// accidentally bypass it.
 func NewDispatcher(cfg BackendConfig) (port.Dispatcher, error) {
+	backend, err := newBackend(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewObservingDispatcher(backend, DefaultRunMetrics()), nil
+}
+
+// newBackend builds the bare (uninstrumented) backend NewDispatcher wraps.
+func newBackend(cfg BackendConfig) (port.Dispatcher, error) {
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", port.BackendInhouse:
 		if strings.TrimSpace(cfg.SubstrateEndpoint) == "" {

@@ -28,6 +28,14 @@ spec:
         app.kubernetes.io/part-of: contentremixer
     spec:
       serviceAccountName: substrate-control-plane
+      # Mount the SA token: the real published image builds a controller-runtime
+      # client at startup (app/cmd/substrate/main.go -> ctrlconfig.GetConfig()) to
+      # create/get/delete actor Jobs (app/internal/substrate/runtime.go). Without
+      # a mounted token that call fails `kube config: invalid configuration: no
+      # configuration has been provided` and the pod CrashLoops (ISI-8574). Set at
+      # the pod level (not the SA) so the SA stays least-privilege for any other
+      # consumer; paired with the narrow actor-spawn Role/RoleBinding in rbac.yaml.
+      automountServiceAccountToken: true
       # Pod-level hardening (trivy AVD-KSV / kubescape): run unprivileged as a
       # non-root UID and pin the runtime default seccomp profile.
       securityContext:
@@ -117,11 +125,9 @@ spec:
       targetPort: http
       protocol: TCP
 ---
-# The control plane spawns/suspends/resumes actor Pods (and reads their
-# status). RBAC for that lives with the actor-workload wiring on ISI-7397;
-# this SA is the identity the Deployment runs as and the agentgateway routes
-# to. Narrow RBAC (pods + the actor CRD/Job it manages) is added when the
-# SubstrateStrategy + actor template land.
+# The control plane spawns/suspends/resumes actor Jobs (and reads the Pods they
+# produce). This SA is the identity the Deployment runs as and the gateway routes
+# to; the narrow actor-spawn Role/RoleBinding it is bound to lives in rbac.yaml.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -130,10 +136,11 @@ metadata:
   labels:
     app.kubernetes.io/name: substrate-control-plane
     app.kubernetes.io/part-of: contentremixer
-# No API-server token is mounted yet: the placeholder scaffold makes no
-# Kubernetes API calls, and the actor-spawn RBAC lands with the
-# SubstrateStrategy on ISI-7397. Flip to `true` (or a projected token) when
-# that RBAC is bound. Keeping it false satisfies the least-privilege scanner.
+# Keep the SA default at false (least-privilege for any other consumer): the one
+# workload that needs a token — the control-plane Deployment — opts in at the pod
+# level (automountServiceAccountToken: true above). ISI-8574 folded this + the
+# actor-spawn RBAC (rbac.yaml) into the base so EVERY overlay (k8squad-test, the
+# agent-substrate-1.37 cluster) gets it and the real image stops CrashLooping.
 automountServiceAccountToken: false
 ---
 # Actor→control-plane reachability (ISI-8151 task 5): an actor Job POSTs its

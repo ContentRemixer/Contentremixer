@@ -1,0 +1,50 @@
+# Actor-spawn RBAC for the substrate control plane (ISI-8574; originally landed
+# in the agent-substrate-1.37 overlay under ISI-8539 / WS-5, now folded into the
+# base so every overlay inherits it).
+#
+# WHY THE CONTROL PLANE NEEDS THIS
+# --------------------------------
+# The real published image (ghcr.io/contentremixer/substrate-control-plane)
+# builds a controller-runtime client at startup (app/cmd/substrate/main.go ->
+# ctrlconfig.GetConfig()) to create/get/delete actor Jobs
+# (app/internal/substrate/runtime.go). The paired pod-level
+# automountServiceAccountToken: true (substrate.yaml) mounts the token; this
+# Role/RoleBinding grants the narrow permissions that token needs. Without both,
+# the pod fails `kube config: invalid configuration: no configuration has been
+# provided` and CrashLoops.
+#
+# SCOPE: batch/v1 Jobs (the actor workload the control plane manages) + read
+# access to the Pods those Jobs produce (status/logs). Namespaced to
+# contentremixer only — no cluster-wide grant.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: substrate-control-plane
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-control-plane
+    app.kubernetes.io/part-of: contentremixer
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: substrate-control-plane
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-control-plane
+    app.kubernetes.io/part-of: contentremixer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: substrate-control-plane
+subjects:
+  - kind: ServiceAccount
+    name: substrate-control-plane
+    namespace: contentremixer

@@ -287,9 +287,13 @@ func (o *ObservingDispatcher) Status(ctx context.Context, actorID string) (port.
 	return resp, nil
 }
 
-// Terminate reaps the run inside a span and balances the live gauge if the run
-// was reaped before a terminal Status was observed (no duration in that case —
-// a reap is not a run outcome).
+// Terminate reaps the run inside a span and, only on a SUCCESSFUL reap, balances
+// the live gauge for a run that was terminated before a terminal Status was
+// observed (no duration in that case — a reap is not a run outcome). A FAILED
+// reap leaves the run counted as live: the actor is not confirmed gone, so a
+// retry or a later terminal Status still closes it (ISI-8569 review note). The
+// decrement is idempotent regardless, so a reap after a terminal Status is a
+// no-op.
 func (o *ObservingDispatcher) Terminate(ctx context.Context, actorID string) error {
 	backend := o.Inner.Backend()
 	ctx, span := o.metrics().tr().Start(ctx, "dispatch.run.terminate", trace.WithAttributes(
@@ -302,11 +306,11 @@ func (o *ObservingDispatcher) Terminate(ctx context.Context, actorID string) err
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "")
+		return err // run not confirmed reaped — keep it counted as live
 	}
-	// Balance the live gauge for a run reaped without a terminal Status. Pass an
-	// empty outcome so no duration is recorded — a reap is not a run result.
+	// Pass an empty outcome so no duration is recorded — a reap is not a run result.
 	o.metrics().recordTerminal(ctx, backend, actorID, "")
-	return err
+	return nil
 }
 
 // Suspend passes through (optional verb — no run-lifecycle signal).

@@ -230,6 +230,34 @@ func TestObserving_TerminateBalancesLive(t *testing.T) {
 	}
 }
 
+// TestObserving_FailedTerminateKeepsLive proves a reap that errors does NOT
+// decrement the live gauge — the actor is not confirmed gone, so the run stays
+// counted until a retry or terminal Status closes it (ISI-8569 review note).
+func TestObserving_FailedTerminateKeepsLive(t *testing.T) {
+	h := newRunHarness(t)
+	inner := &fakeDispatcher{backend: port.BackendInhouse, spawnID: "act_7", statusSt: port.StateRunning, reapErr: errors.New("reap boom")}
+	o := NewObservingDispatcher(inner, h.m)
+
+	sp, _ := o.Spawn(context.Background(), port.SpawnRequest{ActorTemplate: "media"})
+	if err := o.Terminate(context.Background(), sp.ActorID); err == nil {
+		t.Fatal("Terminate: want error")
+	}
+	all := h.collect(t)
+	// live stays at +1: the failed reap left the run in flight.
+	if got := sumByBackend(t, all[MetricRunLive], port.BackendInhouse, "", ""); got != 1 {
+		t.Errorf("run.live{inhouse} after failed terminate = %d, want 1 (still live)", got)
+	}
+	// A subsequent successful terminate then balances it.
+	inner.reapErr = nil
+	if err := o.Terminate(context.Background(), sp.ActorID); err != nil {
+		t.Fatalf("Terminate retry: %v", err)
+	}
+	all = h.collect(t)
+	if got := sumByBackend(t, all[MetricRunLive], port.BackendInhouse, "", ""); got != 0 {
+		t.Errorf("run.live{inhouse} after successful retry = %d, want 0", got)
+	}
+}
+
 // TestObserving_NilMetricsIsNoop proves a nil *RunMetrics never panics — a build
 // with no exporter runs uninstrumented.
 func TestObserving_NilMetricsIsNoop(t *testing.T) {

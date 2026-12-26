@@ -35,9 +35,10 @@ namespace: contentremixer
 
 resources:
   - ../../base/substrate
-  # Actor-spawn RBAC (Role + RoleBinding) the real image needs to manage Jobs —
-  # the base ships a least-privilege no-API scaffold SA, see rbac.yaml.
-  - rbac.yaml
+  # Actor-spawn RBAC (Role + RoleBinding) and the SA-token mount now live in
+  # deploy/base/substrate (folded in under ISI-8574, merged to main), so this
+  # overlay no longer carries rbac.yaml or an automount patch — it inherits both
+  # from the base. Keeping them here would collide on a duplicate Role id.
 
 images:
   # Pin the substrate control-plane image to the live, published sha the main
@@ -47,16 +48,6 @@ images:
     newTag: sha-f7a0fea30102
 
 patches:
-  # Mount the SA token so the control plane can build its in-cluster client at
-  # startup (the base SA sets automountServiceAccountToken: false for the no-API
-  # scaffold; the pod-spec setting overrides it). Paired with rbac.yaml above.
-  - target:
-      kind: Deployment
-      name: substrate-control-plane
-    patch: |-
-      - op: add
-        path: /spec/template/spec/automountServiceAccountToken
-        value: true
   # DROP the base substrate NetworkPolicy. It admits :8080 ingress only from
   # pods in the contentremixer namespace, which excludes kubelet host->pod
   # readiness/liveness probes — so with it in force the control-plane pod never

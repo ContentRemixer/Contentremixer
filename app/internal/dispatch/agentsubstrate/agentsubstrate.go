@@ -16,14 +16,19 @@
 //     per-repo GITHUB_TOKEN SecretRef (F5), scratch (F6) and actorResources
 //     (F7, ISI-8426). None of that depends on the upstream's concrete types; it is
 //     OUR shape (invariant 2).
-//   - The upstream WIRE is NOT filled, because the upstream non-kagent run
-//     contract is not yet pinned (ISI-8429 re-pin + ISI-8428 cluster — the
-//     standing blockers on epic ISI-8430). With no Upstream wired, every verb
-//     returns port.ErrContractUnpinned — an honest, first-class signal, never a
-//     silent no-op. When the contract lands, exactly ONE concrete Upstream impl
-//     drops in here (translating this LaunchSpec onto the real upstream request
-//     and mapping its run handle to/from our actor id) and the adapter goes live
-//     with no caller change.
+//   - The upstream WIRE is NOT filled, because there is no external runtime to
+//     launch against: ISI-8429 found upstream Agent Substrate exposes no non-kagent
+//     run contract, and ISI-8534 removed kagent (the only runtime it had). The
+//     ISI-8568 pin is therefore "deferred" — the concrete Upstream target is
+//     out-of-runtime until an external non-kagent runtime exists; pointing it at
+//     our own batch/v1 substrate would only be the inhouse backend with extra
+//     indirection (rationale: docs/design/isi-8568-agentsubstrate-upstream-pin.md).
+//     With no Upstream wired, every verb returns port.ErrContractUnpinned — an
+//     honest, first-class signal, never a silent no-op; inhouse is the sole live
+//     backend and permanent fallback. When an external runtime lands, exactly ONE
+//     concrete Upstream impl drops in here (translating this LaunchSpec onto the
+//     real upstream request and mapping its run handle to/from our actor id) and
+//     the adapter goes live with no caller change.
 package agentsubstrate
 
 import (

@@ -154,7 +154,7 @@ jobs:
       packages: write   # push the chart to its GHCR package
       id-token: write   # cosign keyless OIDC (Fulcio) — sign the pushed chart
     env:
-      COSIGN_VERSION: v2.4.1
+      COSIGN_VERSION: v2.5.2
     steps:
       - uses: actions/checkout@v4
 

@@ -1,0 +1,12 @@
+# Dedicated namespace for the benchmark observability scaffold on the dedicated
+# 1.37 cluster `k8squad-test-137` (ISI-8580, epic ISI-8430 / carrier ISI-8577).
+# Kept separate from `contentremixer` (substrate under test) and `agent-evals`
+# (phoenix) so the whole stack can be torn down after the ISI-8536 benchmark
+# re-eval (ISI-8581) with a single `kubectl delete ns`.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bench-observability
+  labels:
+    app.kubernetes.io/part-of: contentremixer
+    contentremixer.io/purpose: benchmark-observability

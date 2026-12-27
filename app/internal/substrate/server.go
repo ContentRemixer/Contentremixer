@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ContentRemixer/Contentremixer/app/internal/substrate/workspace"
 	"github.com/ContentRemixer/Contentremixer/app/internal/telemetry/metricconv"
 )
 
@@ -37,6 +38,11 @@ type Server struct {
 	// an exporter — unit tests (NewServer with the global no-op) are unaffected.
 	metrics *Metrics
 	tracer  trace.Tracer
+	// workspace snapshots an actor's writable checkout on Suspend and restores
+	// it on Resume (ISI-8597, inhouse WS-3). Nil → the walking-skeleton
+	// behaviour (teardown-and-respawn, no workspace capture): a backward-compat
+	// no-op, so deployments without a snapshot store keep working unchanged.
+	workspace *workspace.Manager
 }
 
 // NewServer wires a Server. log may be nil (a discard logger is used).
@@ -58,6 +64,11 @@ func NewServer(store Store, runtime Runtime, log *slog.Logger) *Server {
 // SetResultToken configures the shared bearer the actor→control-plane /result
 // callback must present (ISI-8151). See handleResult for the auth semantics.
 func (s *Server) SetResultToken(tok string) { s.resultToken = tok }
+
+// SetWorkspace enables workspace Suspend/Resume (ISI-8597): Suspend tars the
+// actor's checkout to m's store, Resume restores it. Nil keeps the
+// walking-skeleton behaviour.
+func (s *Server) SetWorkspace(m *workspace.Manager) { s.workspace = m }
 
 // Handler returns the mux for all contract routes plus health probes.
 func (s *Server) Handler() http.Handler {
@@ -254,6 +265,18 @@ func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Workspace capture (ISI-8597) BEFORE teardown: tar the actor's checkout to
+	// the snapshot store first, so a capture failure aborts the suspend with the
+	// Job still running — we never destroy a working tree we could not snapshot.
+	if s.workspace != nil {
+		sha, err := s.workspace.Suspend(r.Context(), a.ID)
+		if err != nil {
+			s.log.Error("suspend: workspace snapshot", slog.String("actor", a.ID), slog.Any("err", err))
+			writeErr(w, http.StatusBadGateway, "could not snapshot actor workspace")
+			return
+		}
+		a.WorkspaceSnapshotSha = sha
+	}
 	// ADR-4: execution-only teardown. The actor has already flushed memory
 	// (caller-enforced ordering); we tear down the Job and keep the record.
 	if err := s.runtime.Teardown(r.Context(), a); err != nil {
@@ -289,6 +312,22 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MemoryRef != (MemoryRef{}) {
 		a.MemoryRef = req.MemoryRef
+	}
+	// Workspace restore (ISI-8597) BEFORE respawn: extract the suspended
+	// checkout into a fresh volume so the resumed Job continues mid-run. A
+	// missing snapshot (never captured, or reaped) falls back to a cold
+	// rebuild — the pre-ISI-8597 behaviour; a corrupt/sha-mismatched snapshot
+	// is fatal (we refuse to resume onto a bad tree).
+	if s.workspace != nil {
+		switch err := s.workspace.Resume(r.Context(), a.ID, a.WorkspaceSnapshotSha); {
+		case err == nil:
+		case errors.Is(err, workspace.ErrNoSnapshot):
+			s.log.Warn("resume: no workspace snapshot, cold rebuild", slog.String("actor", a.ID))
+		default:
+			s.log.Error("resume: workspace restore", slog.String("actor", a.ID), slog.Any("err", err))
+			writeErr(w, http.StatusBadGateway, "could not restore actor workspace")
+			return
+		}
 	}
 	jobName, err := s.runtime.Spawn(r.Context(), a)
 	if err != nil {

@@ -23,6 +23,15 @@
 //	                          graphic skill falls back to the captioned card
 //	LITELLM_API_KEY_SECRET_NAME  Secret projected into actor Jobs as LITELLM_API_KEY
 //	LITELLM_API_KEY_SECRET_KEY   key within that Secret (default "api-key")
+//	SUBSTRATE_WORKSPACE_ROOT  base dir holding per-actor writable checkouts
+//	                          (<root>/<actorId>); enables workspace Suspend/Resume
+//	                          (ISI-8597) when set together with the rustfs config
+//	SUBSTRATE_SNAPSHOT_ENDPOINT  rustfs S3 origin for workspace snapshots
+//	                          (e.g. http://rustfs.ate-system.svc:9000)
+//	SUBSTRATE_SNAPSHOT_BUCKET    snapshot bucket (default "ate-snapshots")
+//	SUBSTRATE_SNAPSHOT_REGION    SigV4 region for the snapshot store (default "us-east-1")
+//	SUBSTRATE_SNAPSHOT_ACCESS_KEY / SUBSTRATE_SNAPSHOT_SECRET_KEY  rustfs S3 creds
+//	                          (kagent-rustfs-credentials); both required to enable snapshots
 package main
 
 import (
@@ -38,6 +47,7 @@ import (
 
 	"github.com/ContentRemixer/Contentremixer/app/internal/otelinit"
 	"github.com/ContentRemixer/Contentremixer/app/internal/substrate"
+	"github.com/ContentRemixer/Contentremixer/app/internal/substrate/workspace"
 )
 
 func main() {
@@ -132,6 +142,14 @@ func run(log *slog.Logger) error {
 	if resultToken == "" {
 		log.Warn("SUBSTRATE_RESULT_TOKEN unset: actor /result callback disabled (fail-closed)")
 	}
+
+	// Workspace Suspend/Resume (ISI-8597): enabled only when a checkout root AND
+	// rustfs snapshot creds are all set. Any unset => snapshotting stays off and
+	// the control plane keeps the walking-skeleton teardown-and-respawn.
+	if m := workspaceManager(log); m != nil {
+		srv.SetWorkspace(m)
+		log.Info("workspace Suspend/Resume enabled", slog.String("root", m.Root))
+	}
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
@@ -147,4 +165,31 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// workspaceManager builds the ISI-8597 workspace snapshot Manager from env, or
+// returns nil (snapshotting disabled) when any required piece is missing. It
+// fails open to the walking skeleton rather than erroring, so a cluster without
+// the rustfs snapshot store still serves the §3 contract.
+func workspaceManager(log *slog.Logger) *workspace.Manager {
+	root := os.Getenv("SUBSTRATE_WORKSPACE_ROOT")
+	endpoint := os.Getenv("SUBSTRATE_SNAPSHOT_ENDPOINT")
+	accessKey := os.Getenv("SUBSTRATE_SNAPSHOT_ACCESS_KEY")
+	secretKey := os.Getenv("SUBSTRATE_SNAPSHOT_SECRET_KEY")
+	if root == "" || endpoint == "" || accessKey == "" || secretKey == "" {
+		if root != "" || endpoint != "" {
+			log.Warn("workspace Suspend/Resume disabled: SUBSTRATE_WORKSPACE_ROOT, SUBSTRATE_SNAPSHOT_ENDPOINT and creds must all be set")
+		}
+		return nil
+	}
+	return &workspace.Manager{
+		Root: root,
+		Snap: &workspace.S3Snapshotter{
+			Endpoint:  endpoint,
+			Bucket:    envOr("SUBSTRATE_SNAPSHOT_BUCKET", "ate-snapshots"),
+			Region:    envOr("SUBSTRATE_SNAPSHOT_REGION", "us-east-1"),
+			AccessKey: accessKey,
+			SecretKey: secretKey,
+		},
+	}
 }

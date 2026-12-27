@@ -125,8 +125,13 @@ type Actor struct {
 	Phase      Phase      `json:"phase"`
 	JobName    string     `json:"jobName,omitempty"`
 	SnapshotID string     `json:"snapshotId,omitempty"`
-	Result     *Result    `json:"result,omitempty"`
-	Error      string     `json:"error,omitempty"`
+	// WorkspaceSnapshotSha is the sha256 of the workspace-tar written to the
+	// snapshot store on Suspend (ISI-8597). Resume verifies the downloaded
+	// archive against it before extracting. Internal to the control plane — it
+	// rides in the JSONB record but is not on the §3 wire responses.
+	WorkspaceSnapshotSha string  `json:"workspaceSnapshotSha,omitempty"`
+	Result               *Result `json:"result,omitempty"`
+	Error                string  `json:"error,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

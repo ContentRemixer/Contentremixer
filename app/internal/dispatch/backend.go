@@ -18,9 +18,12 @@ type BackendConfig struct {
 	// SubstrateEndpoint is the in-house substrate control-plane base URL
 	// (agentgateway front door). Required for the inhouse backend.
 	SubstrateEndpoint string
-	// Upstream is the pinned upstream client for the agentsubstrate backend.
-	// Nil until ISI-8429 pins the run contract — selecting agentsubstrate without
-	// it yields an adapter that returns port.ErrContractUnpinned on every verb.
+	// Upstream optionally injects a pre-built upstream client for the
+	// agentsubstrate backend (tests, or a future external 1.37 runtime). When nil
+	// and SubstrateEndpoint is set, newBackend pins the concrete Upstream onto our
+	// in-house /v1/actors control plane (ISI-8581). When both are empty the adapter
+	// returns port.ErrContractUnpinned on every verb — the honest "no run target
+	// configured" signal.
 	Upstream agentsubstrate.Upstream
 	// ResultEndpoint / ResultTokenSecretRef are the Option-B result callback the
 	// agentsubstrate adapter projects into the workload (ISI-8125, gate row F4) —
@@ -60,8 +63,18 @@ func newBackend(cfg BackendConfig) (port.Dispatcher, error) {
 		}
 		return NewInhouseDispatcher(NewSubstrateClient(cfg.SubstrateEndpoint)), nil
 	case port.BackendAgentSubstrate:
+		// Pin the concrete Upstream onto our /v1/actors control plane (ISI-8581)
+		// when one was not injected. This retires ErrContractUnpinned for any
+		// deployed config while leaving the honest unpinned signal for the
+		// unconfigured case (no injected Upstream AND no endpoint). The Option-B /
+		// LiteLLM config below is still applied to the Adapter, but SubstrateUpstream
+		// discards that env — our substrate performs Option-B + LiteLLM natively.
+		up := cfg.Upstream
+		if up == nil && strings.TrimSpace(cfg.SubstrateEndpoint) != "" {
+			up = agentsubstrate.NewSubstrateUpstream(cfg.SubstrateEndpoint)
+		}
 		return &agentsubstrate.Adapter{
-			Upstream:               cfg.Upstream,
+			Upstream:               up,
 			ResultEndpoint:         cfg.ResultEndpoint,
 			ResultTokenSecretRef:   cfg.ResultTokenSecretRef,
 			LiteLLMEndpoint:        cfg.LiteLLMEndpoint,

@@ -2,7 +2,10 @@ package agentsubstrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
@@ -158,6 +161,91 @@ func TestAdapter_StatusAndTerminate(t *testing.T) {
 	}
 	if up.reaped != 2 {
 		t.Fatalf("reaped = %d, want 2", up.reaped)
+	}
+}
+
+// The concrete SubstrateUpstream (ISI-8581 pin) must un-flatten the adapter's
+// WORKORDER_*/MEMORY_* env into the §3.1 structured body, absorb the adapter-owned
+// id ↔ substrate-assigned id mapping (our substrate assigns its own id), map §3.2
+// status onto the port State enum, and treat a 404 on reap as idempotent success.
+func TestSubstrateUpstream_LaunchPollReap(t *testing.T) {
+	t.Parallel()
+
+	var gotSpawn wireSpawnRequest
+	var polledID string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/actors", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotSpawn)
+		// Substrate assigns its OWN id — not the adapter's.
+		_ = json.NewEncoder(w).Encode(wireSpawnResponse{ActorID: "sub_act_1", State: "running"})
+	})
+	mux.HandleFunc("GET /v1/actors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		polledID = r.PathValue("id")
+		_ = json.NewEncoder(w).Encode(wireStatusResponse{
+			ActorID: "sub_act_1", State: "succeeded", Phase: "done",
+			Result: &wireResult{AssetURL: "https://cdn/y.png"},
+		})
+	})
+	mux.HandleFunc("DELETE /v1/actors/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound) // already reaped => must be idempotent
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	up := NewSubstrateUpstream(ts.URL)
+
+	err := up.Launch(context.Background(), LaunchSpec{
+		ActorID: "act_mine", ActorTemplate: "media", Image: "img@sha256:abc", Skill: "graphic-designer",
+		ImageModel: "graphic-svg",
+		Env: map[string]string{
+			"ACTOR_ID": "act_mine", "WORKORDER_REPO": "o/r", "WORKORDER_ISSUE": "7",
+			"WORKORDER_SOURCE_PATH": "content/a.md", "WORKORDER_OUTPUT_FORMAT": "svg",
+			"MEMORY_OWNER": "sub-1", "MEMORY_PERSONA": "henrik-devrel",
+			// Adapter's native-redundant env — must be DISCARDED for our substrate.
+			"SUBSTRATE_RESULT_ENDPOINT": "http://cp/v1/actors/act_mine/result",
+			"LITELLM_ENDPOINT":          "http://litellm:4000",
+		},
+		SecretEnv: map[string]port.SecretRef{
+			"GITHUB_TOKEN":           {Name: "gh", Key: "token"},
+			"SUBSTRATE_RESULT_TOKEN": {Name: "res", Key: "token"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	// Env un-flattened into the structured §3.1 body.
+	if gotSpawn.WorkOrder.Repo != "o/r" || gotSpawn.WorkOrder.IssueNumber != 7 {
+		t.Fatalf("work-order not un-flattened: %+v", gotSpawn.WorkOrder)
+	}
+	if gotSpawn.WorkOrder.Inputs.OutputFormat != "svg" || gotSpawn.Image != "img@sha256:abc" || gotSpawn.ImageModel != "graphic-svg" {
+		t.Fatalf("spawn body wrong: %+v", gotSpawn)
+	}
+	if gotSpawn.MemoryRef.Owner != "sub-1" || gotSpawn.MemoryRef.Persona != "henrik-devrel" {
+		t.Fatalf("memory ref not un-flattened: %+v", gotSpawn.MemoryRef)
+	}
+	// Only GITHUB_TOKEN crosses as tokenSecretRef; result/litellm handled natively.
+	if gotSpawn.TokenSecretRef == nil || gotSpawn.TokenSecretRef.Name != "gh" {
+		t.Fatalf("token not projected by reference: %+v", gotSpawn.TokenSecretRef)
+	}
+
+	rs, err := up.Poll(context.Background(), "act_mine")
+	if err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	// Our actor id mapped to the substrate-assigned id on the wire.
+	if polledID != "sub_act_1" {
+		t.Fatalf("polled substrate id = %q, want sub_act_1 (id map not absorbed)", polledID)
+	}
+	if rs.State != port.StateSucceeded || rs.Result == nil || rs.Result.AssetURL != "https://cdn/y.png" {
+		t.Fatalf("poll mapping wrong: %+v", rs)
+	}
+
+	if err := up.Reap(context.Background(), "act_mine"); err != nil {
+		t.Fatalf("Reap 404 must be idempotent success, got: %v", err)
+	}
+	// After reap the mapping is gone; a second reap is a clean no-op.
+	if err := up.Reap(context.Background(), "act_mine"); err != nil {
+		t.Fatalf("Reap (2nd, unmapped) must be no-op, got: %v", err)
 	}
 }
 

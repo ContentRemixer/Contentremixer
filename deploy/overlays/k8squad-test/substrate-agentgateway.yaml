@@ -1,0 +1,137 @@
+# ISI-8579 (board directive, Henrik 2026-12-27): deploy agent-gateway as the
+# agent-traffic proxy layer on k8squad-test, STANDALONE (atenet-style) — the
+# upstream agentgateway binary driven by a static config file.
+#
+# WHY STANDALONE (not kgateway's agentgateway data plane):
+#   kgateway v2.4.9 (now running) REMOVED the agentgateway integration that
+#   existed experimentally in v2.1.3. The v2.4.9 GatewayParameters CRD exposes
+#   only `spec.kube.envoyContainer` (Envoy) or `spec.selfManaged`; there is no
+#   `spec.kube.agentgateway` field and the helm chart ships no agentgateway
+#   value. So the ISI-8173 "re-enable spec.kube.agentgateway.enabled once
+#   kgateway is bumped" recipe is structurally impossible on 2.4.x.
+#   => Option 1 (re-evaluate the ISI-8173 XDS defect on v2.4.9) is DEAD.
+#   => Option 2 (standalone agentgateway) is the chosen path.
+#
+# The ISI-8173 defect B (kgateway control plane never pushing an XDS snapshot to
+# agentgateway) is STRUCTURALLY IMPOSSIBLE here: a standalone agentgateway reads
+# its full config from the file below and has NO XDS dependency at all.
+#
+# Constraint satisfied: upstream agentgateway only (cr.agentgateway.dev,
+# v1.7.0 — the SAME image/digest that already fronts the ATE substrate on
+# observable-substrate as atenet-router/atenet-egress). No kagent.
+#
+# Our in-house substrate addresses actors as batch/v1 Jobs via the
+# control-plane's /v1/actors HTTP API — no CONNECT/actor-sandbox tunnelling like
+# the ATE atenet-router needs — so this config is plain L7:
+#   /v1/actors  ->  substrate-control-plane.contentremixer.svc:8080
+#
+# NON-DISRUPTIVE: the operator->control-plane hop uses SUBSTRATE_ENDPOINT =
+# control-plane Service DNS directly (see overlay kustomization), NOT this front
+# door, so deploying this in parallel to the live kgateway Envoy gateway changes
+# no live request path. Cutover (point SUBSTRATE_ENDPOINT or a LoadBalancer at
+# this Service) is a tracked follow-up.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: substrate-agentgateway-config
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-agentgateway
+    app.kubernetes.io/part-of: contentremixer
+data:
+  config.yaml: |
+    # yaml-language-server: $schema=https://agentgateway.dev/schema/config
+    config:
+      # Bind stats on all interfaces so the collector / kubelet can reach it.
+      statsAddr: 0.0.0.0:15020
+    binds:
+    - port: 8080
+      listeners:
+      - protocol: HTTP
+        routes:
+        - name: substrate-actors
+          matches:
+          - path:
+              pathPrefix: /v1/actors
+          backends:
+          - host: substrate-control-plane.contentremixer.svc.cluster.local:8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: substrate-agentgateway
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-agentgateway
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: substrate-agentgateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: substrate-agentgateway
+        app.kubernetes.io/part-of: contentremixer
+    spec:
+      containers:
+        - name: agentgateway
+          # Pinned to the same digest already running on observable-substrate.
+          image: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+          args: ["-f", "/etc/agentgateway/config.yaml"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: stats
+              containerPort: 15020
+            - name: readiness
+              containerPort: 15021
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: agentgateway-config
+              mountPath: /etc/agentgateway
+              readOnly: true
+      volumes:
+        - name: agentgateway-config
+          configMap:
+            name: substrate-agentgateway-config
+---
+# Parallel ClusterIP front door for verification. Cutover to the external
+# MetalLB address (or repoint SUBSTRATE_ENDPOINT) is a tracked follow-up.
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-agentgateway
+  namespace: contentremixer
+  labels:
+    app.kubernetes.io/name: substrate-agentgateway
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: substrate-agentgateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080

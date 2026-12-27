@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
 )
 
 // SubstrateStrategy runs the "media" actor template on a snapshot/resume
@@ -30,9 +32,13 @@ import (
 // bytes. This Strategy's role is to pass MemoryRef through as a *reference* (never
 // the memory, never the PAT literal) and to await terminal status.
 type SubstrateStrategy struct {
-	// Client is the substrate control-plane client (agentgateway front door).
+	// Dispatcher is the backend the recycle media order runs on (ISI-8602 WS-7).
+	// The recycle path is NOT part of the agentsubstrate cutover, so main.go wires
+	// this to the inhouse dispatcher (NewInhouseDispatcher) explicitly — it is not
+	// flipped by DISPATCH_BACKEND. Holding the port (not a concrete *SubstrateClient)
+	// only unifies the spawn/await core (awaitActor) with the fulfillment path.
 	// Required.
-	Client *SubstrateClient
+	Dispatcher port.Dispatcher
 	// Image is the pinned media-actor workload image the actor runs
 	// (ghcr.io/contentremixer/media-actor@sha256:…). Required.
 	Image string
@@ -62,39 +68,39 @@ func (SubstrateStrategy) Runtime() Runtime { return RuntimeSubstrate }
 // cancellation abandons the wait (the substrate reaps the actor on its own TTL).
 func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 	ref := fmt.Sprintf("(skill %q, %s#%d)", wo.Skill, wo.Repo, wo.IssueNumber)
-	if s.Client == nil || strings.TrimSpace(s.Client.BaseURL) == "" {
-		return fmt.Errorf("substrate: no control-plane client configured %s", ref)
+	if s.Dispatcher == nil {
+		return fmt.Errorf("substrate: no dispatcher configured %s", ref)
 	}
 	if strings.TrimSpace(s.Image) == "" {
 		return fmt.Errorf("substrate: no media-actor image configured %s", ref)
 	}
 
-	req := spawnRequest{
+	req := port.SpawnRequest{
 		ActorTemplate: wo.ActorTemplate,
 		Image:         s.Image,
 		Skill:         wo.Skill,
-		WorkOrder: workOrder{
+		WorkOrder: port.WorkOrder{
 			Repo:        wo.Repo,
 			IssueNumber: wo.IssueNumber,
-			Inputs: inputs{
+			Inputs: port.Inputs{
 				SourcePath:   wo.Inputs.SourcePath,
 				Notes:        wo.Inputs.Notes,
 				InputFormat:  wo.Inputs.InputFormat,
 				OutputFormat: wo.Inputs.OutputFormat,
 			},
 		},
-		MemoryRef:      memoryRef{Owner: wo.MemoryRef.Owner.Subject, Persona: wo.MemoryRef.Persona},
+		MemoryRef:      port.MemoryRef{Owner: wo.MemoryRef.Owner.Subject, Persona: wo.MemoryRef.Persona},
 		WorkerSelector: s.WorkerSelector,
-		TokenSecretRef: s.TokenSecretRef,
+		TokenSecretRef: toPortSecretRef(s.TokenSecretRef),
 	}
 
 	// The recycle media path discards the terminal result (its deliverable is a
 	// PR the actor opened itself); only terminal status matters here.
-	_, err := awaitActor(ctx, s.Client, req, s.PollInterval, ref)
+	_, err := awaitActor(ctx, s.Dispatcher, req, s.PollInterval, ref)
 	return err
 }
 
-// awaitActor spawns req on client and polls its status at interval until the
+// awaitActor spawns req on the dispatcher d and polls its status at interval until the
 // actor reaches a terminal state, returning the terminal Result on success
 // (nil-safe for the caller). A failed actor's detail is surfaced verbatim; ctx
 // cancellation abandons the wait (the substrate reaps the actor on its own TTL).
@@ -103,8 +109,8 @@ func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 // recycle media path) and MediaFulfiller (the review-request illustration path,
 // ISI-8131), which differ only in how they build the spawn body and whether
 // they read the Result.
-func awaitActor(ctx context.Context, client *SubstrateClient, req spawnRequest, interval time.Duration, ref string) (*result, error) {
-	spawned, err := client.Spawn(ctx, req)
+func awaitActor(ctx context.Context, d port.Dispatcher, req port.SpawnRequest, interval time.Duration, ref string) (*port.Result, error) {
+	spawned, err := d.Spawn(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("substrate: spawn media actor %s: %w", ref, err)
 	}
@@ -116,14 +122,14 @@ func awaitActor(ctx context.Context, client *SubstrateClient, req spawnRequest, 
 	defer ticker.Stop()
 
 	for {
-		st, err := client.Status(ctx, spawned.ActorID)
+		st, err := d.Status(ctx, spawned.ActorID)
 		if err != nil {
 			return nil, fmt.Errorf("substrate: status actor %s %s: %w", spawned.ActorID, ref, err)
 		}
 		switch st.State {
-		case stateSucceeded:
+		case port.StateSucceeded:
 			return st.Result, nil
-		case stateFailed:
+		case port.StateFailed:
 			msg := st.Error
 			if msg == "" {
 				msg = "actor reported failed with no detail"
@@ -158,6 +164,16 @@ type SubstrateClient struct {
 // NewSubstrateClient builds a client for the given base URL.
 func NewSubstrateClient(baseURL string) *SubstrateClient {
 	return &SubstrateClient{BaseURL: strings.TrimRight(baseURL, "/")}
+}
+
+// toPortSecretRef lifts the dispatch-package SecretRef the callers carry onto the
+// port DTO. The reference (never the literal) crosses the port — the backend
+// resolves it (contract §3.1, gate row F5).
+func toPortSecretRef(r *SecretRef) *port.SecretRef {
+	if r == nil {
+		return nil
+	}
+	return &port.SecretRef{Name: r.Name, Key: r.Key}
 }
 
 func (c *SubstrateClient) httpClient() *http.Client {

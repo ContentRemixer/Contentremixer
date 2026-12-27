@@ -9,6 +9,7 @@ import (
 
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
 )
 
 // ErrNotDesignKind is returned (wrapped with the offending kind) when a
@@ -68,9 +69,13 @@ func skillForKind(kind appcontent.AgentRequestKind) string {
 // endpoint + media-actor image are unset, main.go leaves the consumer's media
 // fulfiller nil and design rows stay parked (S4 AC3, safe fail-closed).
 type MediaFulfiller struct {
-	// Client is the substrate control-plane client (agentgateway front door).
-	// Required.
-	Client *SubstrateClient
+	// Dispatcher is the backend the media order runs on, behind the frozen
+	// dispatch port (ISI-8429 §6.1). main.go builds it via dispatch.NewDispatcher
+	// from DISPATCH_BACKEND (ISI-8602 WS-7): empty/"inhouse" => our batch/v1-Job
+	// substrate (the default + permanent fallback); "agentsubstrate" => the adapter
+	// pinned onto the same /v1/actors control plane. The fulfiller never learns
+	// which backend satisfied it — the flip is config, not a change here. Required.
+	Dispatcher port.Dispatcher
 	// Image is the pinned media-actor workload image the actor runs
 	// (ghcr.io/contentremixer/media-actor@sha256:…). Required.
 	Image string
@@ -109,8 +114,8 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 	if order.Kind != appcontent.KindDesign && order.Kind != appcontent.KindVideo {
 		return Deliverable{}, fmt.Errorf("%w: %q", ErrNotDesignKind, order.Kind)
 	}
-	if f.Client == nil || strings.TrimSpace(f.Client.BaseURL) == "" {
-		return Deliverable{}, fmt.Errorf("media fulfiller: no substrate client configured (request %s)", order.RequestID)
+	if f.Dispatcher == nil {
+		return Deliverable{}, fmt.Errorf("media fulfiller: no dispatcher configured (request %s)", order.RequestID)
 	}
 	if strings.TrimSpace(f.Image) == "" {
 		return Deliverable{}, fmt.Errorf("media fulfiller: no media-actor image configured (request %s)", order.RequestID)
@@ -135,23 +140,23 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 		model = strings.TrimSpace(f.Model(ctx))
 	}
 
-	req := spawnRequest{
+	req := port.SpawnRequest{
 		ActorTemplate: contentremixerv1alpha1.ActorTemplateMedia,
 		Image:         f.Image,
 		Skill:         skill,
-		WorkOrder: workOrder{
-			Inputs: inputs{
+		WorkOrder: port.WorkOrder{
+			Inputs: port.Inputs{
 				SourcePath: order.ContentID,
 				Notes:      mediaBrief(order),
 			},
 		},
 		ImageModel:     model,
 		WorkerSelector: f.WorkerSelector,
-		TokenSecretRef: f.TokenSecretRef,
+		TokenSecretRef: toPortSecretRef(f.TokenSecretRef),
 	}
 
 	ref := fmt.Sprintf("(request %s, content %s)", order.RequestID, order.ContentID)
-	res, err := awaitActor(ctx, f.Client, req, f.PollInterval, ref)
+	res, err := awaitActor(ctx, f.Dispatcher, req, f.PollInterval, ref)
 	if err != nil {
 		// Verbatim (AC4): no wrapping, no swallowing — S3 inspects/requeues it.
 		return Deliverable{}, err

@@ -14,7 +14,7 @@ import (
 
 func newMediaFulfiller(baseURL string) MediaFulfiller {
 	return MediaFulfiller{
-		Client:         NewSubstrateClient(baseURL),
+		Dispatcher:     NewInhouseDispatcher(NewSubstrateClient(baseURL)),
 		Image:          "ghcr.io/contentremixer/media-actor@sha256:abc",
 		WorkerSelector: map[string]string{"node.kubernetes.io/instance-type": "media"},
 		TokenSecretRef: &SecretRef{Name: "repo-pat", Key: "token"},
@@ -220,13 +220,13 @@ func TestMediaFulfiller_SurfacesActorFailure(t *testing.T) {
 	}
 }
 
-// TestMediaFulfiller_FailsClosedWithoutClientOrImage proves the preconditions:
+// TestMediaFulfiller_FailsClosedWithoutDispatcherOrImage proves the preconditions:
 // an unconfigured fulfiller errors rather than spawning.
-func TestMediaFulfiller_FailsClosedWithoutClientOrImage(t *testing.T) {
+func TestMediaFulfiller_FailsClosedWithoutDispatcherOrImage(t *testing.T) {
 	if _, err := (MediaFulfiller{Image: "img"}).Fulfill(context.Background(), designOrder()); err == nil {
-		t.Error("Fulfill() with nil Client = nil, want error")
+		t.Error("Fulfill() with nil Dispatcher = nil, want error")
 	}
-	bad := MediaFulfiller{Client: NewSubstrateClient("http://x"), Image: ""}
+	bad := MediaFulfiller{Dispatcher: NewInhouseDispatcher(NewSubstrateClient("http://x")), Image: ""}
 	if _, err := bad.Fulfill(context.Background(), designOrder()); err == nil {
 		t.Error("Fulfill() with empty Image = nil, want error")
 	}

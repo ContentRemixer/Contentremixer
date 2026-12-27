@@ -496,15 +496,38 @@ func main() {
 					if nsForAgent == "" {
 						nsForAgent = os.Getenv("POD_NAMESPACE")
 					}
-					mediaFulfiller = dispatch.MediaFulfiller{
-						Client:         dispatch.NewSubstrateClient(substrateEndpoint),
-						Image:          mediaActorImage,
-						TokenSecretRef: mediaTokenSecretRef(),
-						Model:          graphicModelResolver(mgr.GetAPIReader(), nsForAgent, mediaImageModel),
+					// ISI-8602 (WS-7 flip): the fulfillment media path dispatches
+					// through the frozen port, backend selected by DISPATCH_BACKEND —
+					// empty/"inhouse" (the default + permanent fallback) runs our
+					// batch/v1-Job substrate; "agentsubstrate" runs the adapter pinned
+					// onto the SAME /v1/actors control plane (ISI-8581). NewDispatcher
+					// wraps either backend in the WS-6 ObservingDispatcher so the run
+					// signals are one backend-labelled series across the flip. A bad
+					// backend name is a startup error; we fail closed (leave the media
+					// path nil → design rows park, S4 AC3) rather than silently drop.
+					dispatchBackend := strings.TrimSpace(os.Getenv("DISPATCH_BACKEND"))
+					mediaDispatcher, derr := dispatch.NewDispatcher(dispatch.BackendConfig{
+						Backend:           dispatchBackend,
+						SubstrateEndpoint: substrateEndpoint,
+					})
+					if derr != nil {
+						setupLog.Error(derr, "media dispatcher config invalid — fulfillment media path disabled",
+							"backend", dispatchBackend)
+					} else {
+						mediaFulfiller = dispatch.MediaFulfiller{
+							Dispatcher:     mediaDispatcher,
+							Image:          mediaActorImage,
+							TokenSecretRef: mediaTokenSecretRef(),
+							Model:          graphicModelResolver(mgr.GetAPIReader(), nsForAgent, mediaImageModel),
+						}
+						backendLabel := dispatchBackend
+						if backendLabel == "" {
+							backendLabel = "inhouse"
+						}
+						setupLog.Info("fulfillment media path enabled (design-kind via substrate actor)",
+							"endpoint", substrateEndpoint, "image", mediaActorImage, "backend", backendLabel,
+							"defaultModel", mediaImageModel, "agentNamespace", nsForAgent)
 					}
-					setupLog.Info("fulfillment media path enabled (design-kind via substrate actor)",
-						"endpoint", substrateEndpoint, "image", mediaActorImage,
-						"defaultModel", mediaImageModel, "agentNamespace", nsForAgent)
 				}
 				// ISI-8335 (plan §4.1): wrap each fulfiller with the dispatch
 				// observability layer so the dispatched/unsatisfiable/error outcomes
@@ -589,8 +612,12 @@ func main() {
 		var mediaStrategy dispatch.Strategy = dispatch.MediaStrategy{}
 		if substrateEndpoint != "" && mediaActorImage != "" {
 			mediaStrategy = dispatch.SubstrateStrategy{
-				Client: dispatch.NewSubstrateClient(substrateEndpoint),
-				Image:  mediaActorImage,
+				// ISI-8602 (WS-7): the recycle media path is NOT part of the
+				// agentsubstrate cutover — it is pinned to the inhouse dispatcher
+				// explicitly (never DISPATCH_BACKEND). Holding the port here only
+				// shares awaitActor with the fulfillment path.
+				Dispatcher: dispatch.NewInhouseDispatcher(dispatch.NewSubstrateClient(substrateEndpoint)),
+				Image:      mediaActorImage,
 				// The per-repo PAT is projected into the actor pod as a Secret
 				// ref, never sent as a literal (contract §3.1). The ref names the
 				// same media PAT Secret the Job launcher mounts; unset leaves the

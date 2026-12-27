@@ -100,7 +100,7 @@ func mediaWorkOrder() WorkOrder {
 
 func newStrategy(baseURL string) SubstrateStrategy {
 	return SubstrateStrategy{
-		Client:         NewSubstrateClient(baseURL),
+		Dispatcher:     NewInhouseDispatcher(NewSubstrateClient(baseURL)),
 		Image:          "ghcr.io/contentremixer/media-actor@sha256:abc",
 		WorkerSelector: map[string]string{"node.kubernetes.io/instance-type": "media"},
 		TokenSecretRef: &SecretRef{Name: "repo-pat", Key: "token"},
@@ -147,14 +147,11 @@ func TestSubstrateStrategy_RunAbortsOnContextCancel(t *testing.T) {
 	}
 }
 
-func TestSubstrateStrategy_FailsClosedWithoutClientOrImage(t *testing.T) {
+func TestSubstrateStrategy_FailsClosedWithoutDispatcherOrImage(t *testing.T) {
 	if err := (SubstrateStrategy{Image: "img"}).Run(context.Background(), mediaWorkOrder()); err == nil {
-		t.Fatal("Run() with nil Client = nil, want error")
+		t.Fatal("Run() with nil Dispatcher = nil, want error")
 	}
-	if err := (SubstrateStrategy{Client: NewSubstrateClient("")}).Run(context.Background(), mediaWorkOrder()); err == nil {
-		t.Fatal("Run() with empty BaseURL = nil, want error")
-	}
-	bad := SubstrateStrategy{Client: NewSubstrateClient("http://x"), Image: ""}
+	bad := SubstrateStrategy{Dispatcher: NewInhouseDispatcher(NewSubstrateClient("http://x")), Image: ""}
 	if err := bad.Run(context.Background(), mediaWorkOrder()); err == nil {
 		t.Fatal("Run() with empty Image = nil, want error")
 	}

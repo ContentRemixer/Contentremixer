@@ -253,3 +253,82 @@ func TestRecallFiltersByActor(t *testing.T) {
 		t.Fatalf("Recall = %+v, want only planner settle", got)
 	}
 }
+
+// --- ISI-8627 regression: the LIVE flat/dotted wire -------------------------
+//
+// The cases above feed the nested {"fact":{…}} shape, which the deployed
+// memkeys-server does NOT emit — that fiction is exactly why ISI-8606 passed
+// while Resume silently recovered nothing against the real server. These cases
+// pin the wire the server actually returns: a FLAT keyed read (fact fields and
+// entity_* keys top-level, body a JSON-encoded string) and a DOTTED search hit.
+
+// TestResumeRecoversNewestFlatWire is the direct regression guard: the exact
+// flat GET /memory/facts shape must drive Resume to the checkpoint, with the
+// structured body unwrapped from its JSON-string encoding.
+func TestResumeRecoversNewestFlatWire(t *testing.T) {
+	f := newFakeServer(t)
+	f.fetchResp = `{"facts":[
+	  {"id":"p1","fact_type":"context","subject":"exec:planner:progress","body":"scan","confidence":null,"event_time":"2026-12-28T10:00:00Z","entity_service":"sess-42","keyed":true,"provenance_principal":"agent"},
+	  {"id":"c1","fact_type":"context","subject":"exec:planner:checkpoint","body":"{\"step\":3}","confidence":null,"event_time":"2026-12-28T09:00:00Z","entity_service":"sess-42","keyed":true,"provenance_principal":"agent"}
+	]}`
+	cp, err := f.mem().Resume(context.Background(), Scope{Session: "sess-42"}, "planner")
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if cp == nil {
+		t.Fatal("Resume returned nil on the live flat wire — the ISI-8627 regression")
+	}
+	if cp.Ref != "c1" {
+		t.Errorf("checkpoint ref = %q, want c1", cp.Ref)
+	}
+	if string(cp.Body) != `{"step":3}` {
+		t.Errorf("checkpoint body = %s, want {\"step\":3} (JSON-string body not unwrapped)", cp.Body)
+	}
+}
+
+// TestRecallFiltersByActorFlatWire re-runs the actor filter against the flat
+// wire so storedToEntry reads subject/body/event_time off the real shape.
+func TestRecallFiltersByActorFlatWire(t *testing.T) {
+	f := newFakeServer(t)
+	f.fetchResp = `{"facts":[
+	  {"id":"a","fact_type":"outcome","subject":"exec:planner:settle","body":"ok","event_time":"2026-12-28T10:00:00Z"},
+	  {"id":"b","fact_type":"outcome","subject":"exec:coder:settle","body":"ok","event_time":"2026-12-28T09:00:00Z"}
+	]}`
+	got, err := f.mem().Recall(context.Background(), Query{
+		Scope: Scope{WorkItem: WorkItem{Project: "contentremixer"}},
+		Kind:  KindSettle,
+		Actor: "planner",
+	})
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(got) != 1 || got[0].Actor != "planner" || got[0].Topic != "settle" {
+		t.Fatalf("Recall = %+v, want only planner settle", got)
+	}
+}
+
+// TestSearchParsesDottedWire pins the live op-4 hit shape: the record spread
+// across top-level dotted keys with a nested entity map and top-level score/via.
+func TestSearchParsesDottedWire(t *testing.T) {
+	f := newFakeServer(t)
+	f.searchResp = `{"hits":[
+	  {"fact.id":"s1","score":0.9,"fact.type":"learning","fact.subject":"exec:planner:learning","fact.body":"{\"lesson\":\"pin deps\"}","entity":{"service":"sess-42"},"event_time":"2026-12-28T09:00:00Z","provenance":"agent","via":"fact"}
+	]}`
+	got, err := f.mem().Search(context.Background(), Scope{WorkItem: WorkItem{Project: "contentremixer"}}, "past outages", 5)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Search returned %d hits, want 1 (dotted wire not parsed)", len(got))
+	}
+	if got[0].Score != 0.9 {
+		t.Errorf("hit score = %v, want 0.9", got[0].Score)
+	}
+	if got[0].Entry.Actor != "planner" || got[0].Entry.Topic != "learning" {
+		t.Errorf("hit entry = %+v, want planner/learning", got[0].Entry)
+	}
+	body, ok := got[0].Entry.Body.(json.RawMessage)
+	if !ok || string(body) != `{"lesson":"pin deps"}` {
+		t.Errorf("hit body = %v (%T), want unwrapped object json.RawMessage", got[0].Entry.Body, got[0].Entry.Body)
+	}
+}

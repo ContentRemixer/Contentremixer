@@ -379,7 +379,7 @@
              path: /healthz
 --- overlay:Deployment/contentremixer/contentremixer-operator
 +++ chart:Deployment/contentremixer/contentremixer-operator
-@@ -56,15 +56,8 @@
+@@ -56,17 +56,8 @@
                optional: true
          - name: EMBED_DIM
            value: '1024'
@@ -391,12 +391,14 @@
 -          value: default
 -        - name: FULFILL_CONCURRENCY
 -          value: '4'
+-        - name: DISPATCH_BACKEND
+-          value: agentsubstrate
          image: ghcr.io/contentremixer/content-operator:<pinned>
 +        imagePullPolicy: IfNotPresent
          livenessProbe:
            httpGet:
              path: /healthz
-@@ -110,21 +103,18 @@
+@@ -112,21 +103,18 @@
          - -c
          - "set -u\nBASE=/workspace/checkouts\nREF=\"${SEED_REF:-main}\"\nREMOTE=\"\
            https://x-access-token:${GITHUB_TOKEN}@github.com/${SEED_REPO}.git\"\nseed()\

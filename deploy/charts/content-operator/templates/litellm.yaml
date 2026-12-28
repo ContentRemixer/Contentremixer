@@ -1,8 +1,11 @@
 {{- if .Values.litellm.enabled }}
-# LiteLLM gateway (design §7). The litellm-config ConfigMap is RENDERED by the
-# ModelProfile controller from all ModelProfiles; this chart does NOT ship it
-# (matches kustomize), and the controller also appends MODEL_KEY_* env + the
-# litellm-config-checksum annotation that rolls this Deployment on config change.
+# LiteLLM gateway (design §7). Config comes from ONE of two paths (see values):
+#   * STATIC (litellm.models set): litellm-config.yaml renders the ConfigMap and
+#     the chart wires MODEL_KEY_* + LITELLM_MASTER_KEY env + the config checksum
+#     below, so the pod is Ready at install with no operator dependency.
+#   * DYNAMIC (litellm.models: []): the ModelProfile controller renders the
+#     ConfigMap and appends MODEL_KEY_* env + the checksum at runtime; the pod
+#     stays Pending until it does.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,14 +25,46 @@ spec:
         app.kubernetes.io/name: {{ .Values.litellm.name }}
         {{- include "content-operator.labels" . | nindent 8 }}
       annotations:
-        # Maintained by the ModelProfile controller (sha256 of rendered config).
+{{- if .Values.litellm.models }}
+        # STATIC path: sha256 of the chart-rendered config so `helm upgrade`
+        # rolls the pod whenever model routing changes.
+        contentremixer.io/litellm-config-checksum: {{ include "content-operator.litellmConfig" . | sha256sum }}
+{{- else }}
+        # DYNAMIC path: maintained by the ModelProfile controller (sha256 of
+        # the config it renders).
         contentremixer.io/litellm-config-checksum: ""
+{{- end }}
     spec:
       containers:
         - name: litellm
           image: {{ include "content-operator.litellmImage" . }}
           imagePullPolicy: {{ .Values.litellm.image.pullPolicy }}
           args: ["--config", "/etc/litellm/config.yaml", "--port", "{{ .Values.litellm.port }}"]
+{{- if .Values.litellm.models }}
+          # STATIC path env (never plaintext — secretKeyRef only). On the
+          # DYNAMIC path the ModelProfile controller appends these at runtime.
+{{- $hasKey := false }}
+{{- range .Values.litellm.models }}{{- if .apiKeyRef }}{{- $hasKey = true }}{{- end }}{{- end }}
+{{- if or $hasKey .Values.litellm.masterKeySecretRef.name }}
+          env:
+{{- range .Values.litellm.models }}
+{{- if .apiKeyRef }}
+            - name: MODEL_KEY_{{ .litellmName | upper | replace "-" "_" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .apiKeyRef.name }}
+                  key: {{ .apiKeyRef.key }}
+{{- end }}
+{{- end }}
+{{- if .Values.litellm.masterKeySecretRef.name }}
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.litellm.masterKeySecretRef.name }}
+                  key: {{ .Values.litellm.masterKeySecretRef.key }}
+{{- end }}
+{{- end }}
+{{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.litellm.port }}

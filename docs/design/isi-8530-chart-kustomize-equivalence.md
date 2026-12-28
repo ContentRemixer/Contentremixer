@@ -23,7 +23,7 @@ kubectl kustomize deploy/overlays/k8squad-test
 | Excluded from the overlay side | Why |
 | --- | --- |
 | `ksquad-run-gc` (Namespace, ServiceAccount, ClusterRole, ClusterRoleBinding, CronJob) | k8squad-specific terminal-run GC. `ksquad.io` is the k8squad product's CRD, not ours; it has no place in a portable chart (plan §6.2). |
-| in-house `substrate-control-plane` (Deployment, Service, ServiceAccount + `substrate` Gateway/HTTPRoute + `substrate-agentgateway` GatewayParameters) | rev2 targets the **upstream Agent Substrate**, so the chart never ships the in-house control plane. Media fulfillment moves to the gated `agentSubstrate.*` seam (ISI-8430). |
+| in-house `substrate-control-plane` (Deployment, Service, ServiceAccount + `substrate` Gateway/HTTPRoute + `substrate-agentgateway` GatewayParameters/Deployment/Service/`substrate-agentgateway-config` ConfigMap) | rev2 targets the **upstream Agent Substrate**, so the chart never ships the in-house control plane. Media fulfillment moves to the gated `agentSubstrate.*` seam (ISI-8430). The ISI-8584 standalone agentgateway proxy (Deployment + Service + static-config ConfigMap) is part of this in-house substrate layer and is excluded for the same reason (`SUBSTRATE_NAMES`). |
 
 ## How the guard works
 

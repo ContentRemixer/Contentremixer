@@ -47,6 +47,22 @@ resources:
   # Deployment + Service + SA + a NetworkPolicy + the kgateway Gateway/HTTPRoute;
   # the NetworkPolicy is deleted again in `patches:` below (see note there).
   - ../../base/substrate
+  # ISI-8584 (cutover of ISI-8579): the standalone upstream agentgateway v1.7.0
+  # proxy that now fronts the substrate dispatch path in-cluster
+  # (/v1/actors -> substrate-control-plane:8080). Previously applied directly
+  # (`kubectl apply -f substrate-agentgateway.yaml`) while it soaked in parallel
+  # to the kgateway Envoy `substrate` Gateway; wiring it into resources here
+  # makes `kubectl apply -k` reproduce the verified-live proxy instead of
+  # leaving it as unmanaged drift. The file ships a plain (non-generated)
+  # ConfigMap, so it does NOT interact with the configMapGenerator cm-hash
+  # below. External exposure decision (ISI-8584): the agentgateway stays a
+  # ClusterIP in-cluster proxy and the kgateway Envoy `substrate` Gateway is
+  # KEPT as the external edge (base/substrate/gateway.yaml) — the operator->CP
+  # dispatch hop is in-cluster, so repointing SUBSTRATE_ENDPOINT at this
+  # ClusterIP (below) is the full cutover for the dispatch path and is
+  # reversible by one env flip. Retiring the now-idle Envoy Gateway + moving the
+  # MetalLB address onto agentgateway is a separate, less-reversible follow-up.
+  - substrate-agentgateway.yaml
 
 # The Collector config is mounted from a generated ConfigMap built from the SAME
 # file CI validates (hack/validate-collector-config.sh), so config and validation
@@ -174,11 +190,19 @@ patches:
           # to avoid clobbering kustomize hashes; persisting them here makes
           # `kubectl apply -k` reproduce the verified-live state instead of
           # reverting it.
-          #   - SUBSTRATE_ENDPOINT: the control-plane ClusterIP front door
-          #     (base/substrate Service, wired into resources below). Using the
-          #     Service DNS directly, NOT the kgateway Gateway — the agentgateway
-          #     front-door path is still in flight (ISI-8173/ISI-8176); the
-          #     operator->CP hop is in-cluster and needs no L7 edge.
+          #   - SUBSTRATE_ENDPOINT: the in-cluster standalone agentgateway proxy
+          #     (substrate-agentgateway Service, wired into resources above —
+          #     ISI-8584 cutover of ISI-8579). The operator->CP dispatch hop now
+          #     flows operator -> substrate-agentgateway:80 -> agentgateway
+          #     v1.7.0 -> substrate-control-plane:8080 (plain L7 /v1/actors),
+          #     matching observable-substrate's atenet-router topology. This
+          #     supersedes the earlier direct control-plane Service DNS pin
+          #     (http://substrate-control-plane…:8080): the ISI-8173 kgateway
+          #     agentgateway-data-plane defect is sidestepped entirely by the
+          #     standalone agentgateway (no XDS dependency — ISI-8579). REVERSIBLE:
+          #     flip this value back to the control-plane Service DNS to restore
+          #     the direct hop with zero other changes. The Service listens on :80
+          #     and forwards to agentgateway :8080.
           #   - MEDIA_ACTOR_IMAGE: ISI-8301 (deploy ISI-8293/WS-B1) bumps the
           #     Graphic Designer image from the ISI-8177 captioned-card build
           #     (sha256:64267dd2…) to the ISI-8298 model-backed generator
@@ -191,7 +215,7 @@ patches:
           #     so this is what activates the real graphic generator. LITELLM_*
           #     are injected by the operator (ISI-8302) alongside it.
           - name: SUBSTRATE_ENDPOINT
-            value: "http://substrate-control-plane.contentremixer.svc.cluster.local:8080"
+            value: "http://substrate-agentgateway.contentremixer.svc.cluster.local"
           - name: MEDIA_ACTOR_IMAGE
             value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
           - name: MEDIA_IMAGE_MODEL

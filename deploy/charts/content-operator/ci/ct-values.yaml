@@ -12,6 +12,9 @@
 #   * litellm.enabled=false -> the LiteLLM gateway needs a master key +
 #     per-model API-key secrets (created out-of-band, design §8) to become
 #     Ready; it is out of scope for a chart-install smoke test.
+#   * booth.enabled=false -> booth fails closed without the booth-auth +
+#     pgvector-credentials Secrets (created out-of-band, design §8); it would
+#     sit in CreateContainerConfigError on the bare ct kind node.
 #
 # cert-manager stays enabled (chart default): the workflow installs
 # cert-manager before `ct install`, so the admission serving Certificate is
@@ -29,4 +32,7 @@ exposure:
   enabled: false
 
 litellm:
+  enabled: false
+
+booth:
   enabled: false

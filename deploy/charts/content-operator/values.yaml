@@ -121,6 +121,91 @@ litellm:
       cpu: "1"
       memory: 512Mi
 
+# Booth web UI / API server (ISI-7340, ISI-7334 Phase 2) — the single front
+# door to the CRs. ON by default for real installs; disabled in
+# ci/ct-values.yaml (chart-testing stays self-contained — no booth-auth Secret
+# on the bare kind node). The booth HTTPRoute renders only when exposure.enabled.
+#
+# COMPANIONS (out-of-band, NOT shipped by this chart — same as kustomize):
+#   - booth-auth Secret (bcrypt user store; fail-closed) — shape in
+#     deploy/secrets/booth-auth.example.yaml. NEVER plaintext.
+#   - pgvector-credentials Secret (DSN) — scraper-review + content surfaces.
+#   - litellm-credentials Secret (apikey, optional) — keyless Phase-1 gateway.
+booth:
+  enabled: true
+  # -- Resource basename for booth (Deployment, Service, Role, ...).
+  name: booth
+  # 1 replica only — user store + sessions are in-memory (reseeded from
+  # booth-auth each boot), so more replicas would not share state.
+  replicas: 1
+  image:
+    repository: ghcr.io/contentremixer/booth
+    # Pinned to the k8squad-test-verified image (deploy/overlays/k8squad-test,
+    # ISI-8354). Bump in lockstep with booth-image-publish.yml.
+    tag: sha-e554c6631b6e
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    create: true
+    # booth's API-server client identity; defaults to booth.name when empty.
+    name: booth
+    # SA the scrape-review Job pods authenticate as (no cluster API access).
+    scraperName: booth-scraper
+  rbac:
+    # Namespaced Role + RoleBinding for the booth SA (CR CRUD + Jobs:create +
+    # reference-repo Secret writes). Disable if RBAC is managed externally.
+    create: true
+  port: 8080
+  # -- Auth Secret (bcrypt user store — never plaintext). Fail-closed: the pod
+  # stays in CreateContainerConfigError until this Secret exists.
+  authSecretName: booth-auth
+  # -- pgvector DSN Secret (review + content surfaces + scrape Job DSN ref).
+  pgvectorSecretName: pgvector-credentials
+  pgvectorSecretKey: DSN
+  # -- LiteLLM gateway base URL (accept-time embeddings + style synth). Empty =
+  # computed from the in-cluster litellm Service (litellm.name/namespace/port).
+  litellmUrl: ""
+  litellmSecretName: litellm-credentials
+  # -- Embed/pgvector vector dimension (ISI-7503). Live gateway serves bge-m3.
+  embedDim: "1024"
+  # -- Served LiteLLM alias for the style-synth / content-test / promote calls
+  # (LiteLLM rejects an empty model).
+  defaultModel: default
+  # -- Skill-pack catalog dir (image COPYs repo-root skills/ to /skills).
+  skillsDir: /skills
+  # -- Drop the session cookie's Secure flag for plain-HTTP LAN exposure. The
+  # k8squad-test overlay sets this true; base/real installs assume TLS upstream.
+  insecureCookie: false
+  # -- scrape-job image for the launcher. Empty = the launcher refuses at Launch
+  # with a clear error (list/approve flows still work). Set to a ghcr.io sha tag.
+  scraperImage: ""
+  # -- Extra env vars appended to the booth container.
+  extraEnv: []
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+    # distroless-static binary writes nothing to root fs (slog to stdout).
+    readOnlyRootFilesystem: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # Booth HTTPRoute on the exposure Gateway (renders only when exposure.enabled).
+  route:
+    name: booth
+    pathPrefix: /
+    # 300s covers the synchronous style-synth LLM call (ISI-7503).
+    timeouts:
+      request: 300s
+      backendRequest: 300s
+
 # Public webhook exposure (Gateway API). OFF by default so the chart renders
 # the deploy/base set; enable + set values to reproduce the k8squad-test
 # overlay (kgateway + MetalLB), or adapt for another edge.

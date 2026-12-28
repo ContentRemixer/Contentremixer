@@ -15,6 +15,7 @@ OCI chart publish (C5).
 | Admission webhook | `operator-admission` Service, `ValidatingWebhookConfiguration`, cert-manager Issuer + Certificate |
 | GitHub delivery | `operator-webhook` Service (:8443) |
 | LiteLLM gateway | `litellm` Deployment + Service (`litellm.enabled`) |
+| Booth web UI / API | `booth` Deployment + Service + ServiceAccount (×2) + Role + RoleBinding (`booth.enabled`, on by default); booth `HTTPRoute` added when `exposure.enabled` |
 | Exposure (opt-in) | kgateway `Gateway` + `HTTPRoute` + serving cert (`exposure.enabled`) |
 
 ### Cluster prerequisites
@@ -52,7 +53,9 @@ helm install cr deploy/charts/content-operator \
 | `rbac.create` / `serviceAccount.create` | `true` | RBAC + SA |
 | `certManager.enabled` | `true` | Issuer + admission serving Certificate |
 | `litellm.enabled` / `litellm.image.tag` | `true` / `main-v1.82.3` | LiteLLM gateway |
-| `exposure.enabled` | `false` | kgateway Gateway + HTTPRoute + cert |
+| `booth.enabled` / `booth.image.tag` | `true` / `sha-e554c6631b6e` | Booth web UI / API (needs `booth-auth` + `pgvector-credentials` Secrets) |
+| `booth.insecureCookie` | `false` | Drop the session cookie Secure flag for plain-HTTP LAN exposure |
+| `exposure.enabled` | `false` | kgateway Gateway + HTTPRoute + cert (+ booth route when `booth.enabled`) |
 | `exposure.address` | `""` | Pinned MetalLB IP for the Gateway |
 
 Full list with comments: [`values.yaml`](./values.yaml).
@@ -75,6 +78,16 @@ Issuer + Certificate + ValidatingWebhookConfiguration). Intentional differences:
 
 The `exposure.*` block (off by default) reproduces the `k8squad-test` overlay's
 kgateway + MetalLB Gateway/HTTPRoute/cert when enabled.
+
+> **Booth** (`booth.enabled`, on by default) adds the booth Deployment + Service
+> + ServiceAccount (×2) + Role + RoleBinding, mirroring `deploy/base/booth/*`
+> and the overlay knobs (`booth.insecureCookie`, `booth.scraperImage`). Its
+> `HTTPRoute` renders only when `exposure.enabled`. Booth needs the out-of-band
+> `booth-auth` (bcrypt user store — fail-closed) and `pgvector-credentials`
+> Secrets; `litellm-credentials` is optional. Disable it (`booth.enabled=false`,
+> as `ci/ct-values.yaml` does) for a self-contained chart-test install. The
+> kustomize-vs-helm object count above is pre-existing drift (base also ships
+> postgres + booth + 7 CRDs) — WS-4 (ISI-8638) reconciles the full inventory.
 
 ## Verify locally
 

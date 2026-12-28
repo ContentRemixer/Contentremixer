@@ -1,0 +1,65 @@
+# OTel Collector BEHIND the semconv-proxy (ISI-8580). Managed by the
+# OpenTelemetry Operator already installed on k8squad-test-137
+# (opentelemetrycollectors.opentelemetry.io, v1beta1). The operator renders this
+# into a Deployment + a Service named `otel-collector-collector` (the name the
+# proxy's backend-endpoint points at).
+#
+# This is the real export tier. By default it ships to a `debug` sink so the
+# stack is green on any cluster with no backend secret — enough to prove the
+# end-to-end path and let the proxy features engage on real traffic. To send the
+# benchmark telemetry to Dynatrace, provision the `dynatrace-otlp` Secret
+# (endpoint + Api-Token, see secrets/dynatrace-otlp.example.yaml) and add the
+# otlphttp/dynatrace exporter to each pipeline (block kept below, commented).
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-collector
+  namespace: bench-observability
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  mode: deployment
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  config:
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      # memory_limiter FIRST, batch LAST — the inviolable ordering rule shared
+      # with the k8squad-test collector (strategy §8).
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      batch: {}
+    exporters:
+      # Guaranteed sink: structured summary of every batch to the collector log.
+      debug:
+        verbosity: normal
+      # --- Dynatrace upgrade path (provision `dynatrace-otlp` Secret first) ---
+      # otlphttp/dynatrace:
+      #   endpoint: ${env:DT_OTLP_ENDPOINT}
+      #   headers:
+      #     Authorization: "Api-Token ${env:DT_API_TOKEN}"
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [debug]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [debug]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [debug]

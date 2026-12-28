@@ -1,0 +1,23 @@
+# Benchmark observability scaffold for the agentsubstrate benchmark re-eval
+# (ISI-8580; epic ISI-8430, carrier ISI-8577). Deploy target: the dedicated
+# 1.37 cluster `k8squad-test-137` (same cluster as the stabilized substrate,
+# deploy/overlays/agent-substrate-1.37 — ISI-8579 done).
+#
+#   kubectl --kubeconfig ~/.config/capmox/k8squad-test-137.kubeconfig \
+#     apply -k deploy/overlays/bench-observability-137
+#
+# Requires (out-of-band, NOT committed — public repo, see secrets/ + README):
+#   - Secret bench-observability/semconv-proxy-assist  key api-key  (DeepSeek key
+#     for FEATURE 3). Without it the proxy still runs and features 1+2 engage;
+#     POST /api/v1/builder/assist returns an auth error at call time.
+#
+# Benchmark workloads (ISI-8581) set their OTLP exporter to:
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://semconv-proxy.bench-observability.svc.cluster.local:4318  (http)
+#   OTEL_EXPORTER_OTLP_ENDPOINT=semconv-proxy.bench-observability.svc.cluster.local:4317          (grpc)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - semconv-proxy.yaml
+  - collector.yaml

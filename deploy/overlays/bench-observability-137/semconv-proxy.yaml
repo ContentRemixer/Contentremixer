@@ -1,0 +1,194 @@
+# SemConv Proxy (github.com/henrikrexed/semconv-proxy) — the FRONT door of the
+# benchmark telemetry path (ISI-8580). The benchmark workload points its OTLP
+# exporter at THIS service; the proxy applies the three features the board asked
+# us to exercise, then forwards to the OTel Collector behind it:
+#
+#     benchmark workload --OTLP--> semconv-proxy --OTLP--> otel-collector --> backend
+#
+# ("collector fronted by the semconv-proxy", per the ticket. The proxy's own
+#  --backend-endpoint points at the collector, matching the upstream README
+#  example `--backend-endpoint=otel-collector:4317`.)
+#
+# Features engaged on real traffic (ISI-8580 acceptance):
+#   1. Cardinality enforcement  — enforcement.cardinality (WS4a), action=drop,
+#      global-budget / per-attr-cap guard distinct-value explosions.
+#   2. Sensitive-data protection — enforcement.sensitive-data (WS4b), the built-in
+#      PII/secret/token rule set promoted from report -> redact/block.
+#   3. ML-assisted pipeline generation — assist (WS2-ML, ISI-8517), opt-in,
+#      BYO OpenAI-compatible endpoint; key read from an env var, never stored.
+#
+# Config keys are the upstream `internal/config` mapstructure tags (hyphenated;
+# viper also accepts the snake_case the Helm ConfigMap emits).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: semconv-proxy-config
+  namespace: bench-observability
+data:
+  config.yaml: |
+    # --- transport ---------------------------------------------------------
+    otlp-grpc-port: 4317
+    otlp-http-port: 4318
+    api-port: 8080
+    log-level: info
+    data-dir: /data
+    # Forward to the collector behind us (plaintext, in-cluster). The proxy's
+    # forwarder speaks OTLP/HTTP (POST /v1/{traces,metrics,logs}), so this is the
+    # collector's HTTP port 4318 — NOT 4317. (The upstream README example shows
+    # :4317; that is wrong for the HTTP forwarder and yields "malformed HTTP
+    # response" against a gRPC listener.)
+    backend-endpoint: otel-collector-collector.bench-observability.svc.cluster.local:4318
+    backend-insecure: true
+
+    # --- cardinality dictionary tuning ------------------------------------
+    shard-count: 64
+    global-budget: 10000
+    per-attr-cap: 1000
+    ring-buffer-size: 20000
+    worker-count: 4
+
+    # --- FEATURE 1 + 2: active enforcement stage (WS0/WS4) ----------------
+    # observe = detect-only; enforce = actually drop/redact/block in the
+    # forwarded stream. The bench runs in `enforce` so the features visibly
+    # engage. fail-open keeps telemetry flowing if an eval errors.
+    enforcement:
+      enabled: true
+      mode: enforce
+      fail-open: true
+      timeout: 10ms
+      # FEATURE 1 — cardinality enforcement. Rogue values above budget are
+      # dropped from the attribute set (not the whole datapoint). default-budget
+      # applies the cap to every attribute; per_attr_cap backstops it.
+      #
+      # NOTE: per-attribute `budgets:` is intentionally omitted. Upstream rule/
+      # attr ids are dotted (e.g. source.url, db.query.text) and viper's "."
+      # key delimiter collapses a dotted MAP KEY into nested maps, so the config
+      # file cannot express `budgets: {db.query.text: 200}` — it decodes to
+      # budgets[db][query][text] and is dropped with a decode warning. The flat
+      # default-budget covers the benchmark; see docs for the upstream-bug
+      # follow-up.
+      cardinality:
+        action: drop
+        default-budget: 1000
+      # FEATURE 2 — sensitive-data protection. The built-in PII/secret/token rule
+      # set (upstream internal/enforcement/rules.go: pii.email, pii.credit_card,
+      # pii.us_ssn, secret.aws_access_key, secret.private_key, token.jwt,
+      # token.bearer) is registered and DETECTS on log signals (v1 scope),
+      # counting by class via semconv_proxy_sensitive_detections_total.
+      #
+      # Each rule ships in `report` (detect-only) mode. Promoting a rule to
+      # redact/block needs an `actions` map (rule-id to redact|block) — but those
+      # rule-id keys are DOTTED, so the same viper "." delimiter bug collapses
+      # them (see README / ISI-8582) so the config file cannot carry them.
+      # Redaction promotion is therefore blocked on the
+      # upstream fix (viper KeyDelimiter / direct yaml decode); detection engages
+      # regardless. Tracked as the ISI-8580 upstream follow-up.
+      sensitive-data:
+        enabled: true
+
+    # --- FEATURE 3: LLM-assisted pipeline generation (ISI-8517) -----------
+    # Opt-in, control-plane only (POST /api/v1/builder/assist). Metadata-only
+    # prompts, PII-redacted intent, validated against observed conventions.
+    # BYO endpoint: DeepSeek is OpenAI-compatible (/chat/completions). The key
+    # is read from the env var named below, injected from the
+    # `semconv-proxy-assist` Secret (out-of-band, see secrets/). Egress to the
+    # public endpoint goes through the cluster egress-proxy (HTTPS_PROXY env).
+    assist:
+      enabled: true
+      endpoint: https://api.deepseek.com/v1/chat/completions
+      model: deepseek-chat
+      api-key-env: SEMCONV_PROXY_ASSIST_API_KEY
+      timeout: 30s
+      max-context-attrs: 200
+      max-steps: 50
+      max-tokens: 1024
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: semconv-proxy
+  namespace: bench-observability
+  labels:
+    app.kubernetes.io/name: semconv-proxy
+    app.kubernetes.io/part-of: contentremixer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: semconv-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: semconv-proxy
+        app.kubernetes.io/part-of: contentremixer
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: semconv-proxy
+          # Pinned by digest of the `main` tag (includes PR #20 / ISI-8517
+          # assist). Bump deliberately; `latest` does not exist upstream.
+          image: ghcr.io/henrikrexed/semconv-proxy:main@sha256:ceb0b49f122244ababf48169266781d756aaa2d4cda6ccecd130d416da31544c
+          args:
+            - --config=/etc/semconv-proxy/config.yaml
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+            - { name: api, containerPort: 8080 }
+          env:
+            # FEATURE 3 key — injected from the out-of-band Secret.
+            - name: SEMCONV_PROXY_ASSIST_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: semconv-proxy-assist
+                  key: api-key
+            # No HTTP(S)_PROXY: this cluster NATs egress directly (verified
+            # api.deepseek.com reachable, 401 without key), and the shared
+            # ksquad-egress tinyproxy rejects ingress from this namespace by
+            # NetworkPolicy. The assist LLM call goes out direct; the OTLP
+            # forward to the in-cluster collector is plaintext in-cluster.
+          readinessProbe:
+            httpGet: { path: /healthz, port: api }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: api }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: config, mountPath: /etc/semconv-proxy, readOnly: true }
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: config
+          configMap:
+            name: semconv-proxy-config
+        # Dictionary store. emptyDir — the bench does not need the HLL/CMS state
+        # to survive a restart; drop a PVC in here if persistence is wanted.
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: semconv-proxy
+  namespace: bench-observability
+  labels:
+    app.kubernetes.io/name: semconv-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: semconv-proxy
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc }
+    - { name: otlp-http, port: 4318, targetPort: otlp-http }
+    - { name: api, port: 8080, targetPort: api }

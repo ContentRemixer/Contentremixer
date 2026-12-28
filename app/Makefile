@@ -52,7 +52,7 @@ ENVTEST_K8S_VERSION ?= 1.31.0
 
 .PHONY: setup-envtest
 setup-envtest: envtest ## Download envtest binaries for the configured k8s version.
-	$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path || true
+	$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter

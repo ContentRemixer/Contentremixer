@@ -32,6 +32,7 @@ import (
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/controller"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
+	"github.com/ContentRemixer/Contentremixer/app/internal/execmem"
 	"github.com/ContentRemixer/Contentremixer/app/internal/fulfill"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp/appauth"
@@ -519,6 +520,10 @@ func main() {
 							Image:          mediaActorImage,
 							TokenSecretRef: mediaTokenSecretRef(),
 							Model:          graphicModelResolver(mgr.GetAPIReader(), nsForAgent, mediaImageModel),
+							// ISI-8605 / ADR-0006: the illustration actor's lifecycle flows
+							// through the execution-memory seam. NoOp when MEMKEYS_* is unset
+							// (same condition as the recorder/recaller) → unchanged behavior.
+							ExecMem: execmem.FromEnv(os.Getenv, "operator"),
 						}
 						backendLabel := dispatchBackend
 						if backendLabel == "" {
@@ -623,6 +628,9 @@ func main() {
 				// same media PAT Secret the Job launcher mounts; unset leaves the
 				// actor record-only (smoke paths).
 				TokenSecretRef: mediaTokenSecretRef(),
+				// ISI-8605 / ADR-0006: persist the recycle media actor's lifecycle
+				// through the execution-memory seam. NoOp when MEMKEYS_* is unset.
+				ExecMem: execmem.FromEnv(os.Getenv, "operator"),
 			}
 			setupLog.Info("media template flipped to substrate actor", "endpoint", substrateEndpoint, "image", mediaActorImage)
 		}

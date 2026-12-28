@@ -1,0 +1,17 @@
+# The seven contentremixer.io CRDs, bundled as a kustomization component so
+# overlays can pull JUST the CRDs via a directory reference (kustomize's
+# security restrictor forbids referencing these files individually from an
+# overlay above this directory). The top-level base
+# (../kustomization.yaml) still lists the CRD files directly and is unaffected;
+# the kind-e2e overlay (ISI-8638) references this directory.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - contentremixer.io_modelprofiles.yaml
+  - contentremixer.io_referencerepos.yaml
+  - contentremixer.io_devrelpersonas.yaml
+  - contentremixer.io_agents.yaml
+  - contentremixer.io_agentteams.yaml
+  - contentremixer.io_contentstyles.yaml
+  - contentremixer.io_contentpolicies.yaml

@@ -1,0 +1,24 @@
+# Operator slice of the deployable base — namespace + SA + RBAC + the
+# cert-manager Issuer/Certificate + the admission Service + the validating-
+# webhook configuration + the manager Deployment. Bundled as a kustomization
+# directory so an overlay can install JUST the operator (no app/data layer)
+# via a directory reference; kustomize's security restrictor forbids an overlay
+# above this directory from referencing these files individually.
+#
+# Deliberately EXCLUDES the github-webhook receiver Service
+# (../webhook/github-webhook-service.yaml) — network exposure is cluster-
+# specific and is not exercised by the kind E2E (ISI-8638).
+#
+# The top-level base (../kustomization.yaml) still lists these files directly
+# and is unaffected; the kind-e2e overlay (ISI-8638) references this directory.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+  - certificates.yaml
+  - admission-service.yaml
+  - webhook-configuration.yaml
+  - deployment.yaml

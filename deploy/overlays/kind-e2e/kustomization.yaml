@@ -1,9 +1,25 @@
 # kind-e2e overlay (ISI-7117, C6 of ISI-7093). Installs the operator onto an
 # ephemeral `kind` cluster in CI: CRDs + RBAC + cert-manager-issued webhook TLS
-# + the manager Deployment from the base, with NO cluster-specific exposure
-# (the k8squad-test overlay's kgateway + MetalLB do not exist in kind; the
-# E2E job never delivers a webhook over the network — see the workflow and
+# + the manager Deployment, with NO cluster-specific exposure (the k8squad-test
+# overlay's kgateway + MetalLB do not exist in kind; the E2E job never delivers
+# a webhook over the network — see the workflow and
 # docs/tests/isi-7117-e2e-kind-summary.md for the mock boundary).
+#
+# HERMETIC APP LAYER (ISI-8638, WS-4 of ISI-8634). This overlay pulls the
+# OPERATOR SLICE of ../../base explicitly rather than `- ../../base` wholesale.
+# The base grew the data/app layer over time (litellm/litellm.yaml,
+# postgres/*, booth/*, webhook/github-webhook-service.yaml — ISI-7148/7340);
+# those components fail closed on a bare kind node without their out-of-band
+# Secrets (pgvector-credentials, booth-auth, LiteLLM model keys) and the booth
+# image. The operator-e2e-kind workflow only ever waits on the operator
+# Deployment + admission webhook (never on booth/litellm/pgvector), so applying
+# them just left a cluster full of CreateContainerConfigError/CrashLoop pods —
+# noise, not signal. Listing the operator slice keeps the E2E install
+# self-contained and honest about what it actually exercises.
+#
+# This mirrors the operator-only resources of ../../base/kustomization.yaml; if
+# a NEW operator-layer manifest is added to the base, add it here too (the app
+# layer — booth/litellm/postgres/github-webhook — is intentionally omitted).
 #
 # The image tag is `e2e`: the workflow builds app/ and `kind load`s it under
 # that tag, so IfNotPresent (the default for a non-:latest tag) resolves to the
@@ -16,7 +32,13 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
-  - ../../base
+  # The seven contentremixer.io CRDs.
+  - ../../base/crds
+  # Operator slice: namespace + SA + RBAC + cert-manager Issuer/Certificate +
+  # admission Service + validating-webhook config + the manager Deployment. No
+  # github-webhook receiver Service, no booth/litellm/postgres — exposure and
+  # the app/data layer are not exercised in kind (see above).
+  - ../../base/operator
 
 images:
   - name: ghcr.io/contentremixer/operator

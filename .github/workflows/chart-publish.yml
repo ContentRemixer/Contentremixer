@@ -78,10 +78,16 @@ jobs:
       # cert-manager/gateway kinds DO have schemas in the yannh schema repo, so
       # kubeconform tries to download them from raw.githubusercontent.com and a
       # transient fetch failure there counts as a hard Error ("giving up after 3
-      # attempts"), reddening the job (ISI-8611). Skipping these custom kinds
-      # removes the network dependency entirely. -skip CustomResourceDefinition
+      # attempts"), reddening the job (ISI-8611). -skip CustomResourceDefinition
       # also avoids re-validating the bundled CRD manifests against the
       # apiextensions schema (helm already renders them).
+      #
+      # NOTE the skip-list does NOT remove the network dependency: standard kinds
+      # (Service, Role, Namespace, ClusterRoleBinding, Deployment, ...) are still
+      # validated and their schemas are fetched from the same remote repo, which
+      # also flakes (ISI-8639). So -cache fetched schemas across both renders and
+      # retry the whole render|validate pipeline so a transient fetch doesn't red
+      # the check; a genuine schema violation still fails every attempt.
       - name: Install kubeconform
         run: |
           set -euo pipefail
@@ -93,14 +99,25 @@ jobs:
       - name: helm template | kubeconform
         run: |
           set -euo pipefail
+          mkdir -p /tmp/kubeconform-cache
           for extra in "" "--set exposure.enabled=true --set litellm.enabled=true"; do
             echo "::group::kubeconform (${extra:-defaults})"
+            n=0
             # shellcheck disable=SC2086
-            helm template cr "${CHART_DIR}" --include-crds ${extra} \
-              | kubeconform -strict -summary \
-                  -kubernetes-version 1.29.0 \
-                  -skip CustomResourceDefinition,Certificate,Issuer,Gateway,HTTPRoute \
-                  -ignore-missing-schemas
+            until helm template cr "${CHART_DIR}" --include-crds ${extra} \
+                | kubeconform -strict -summary \
+                    -kubernetes-version 1.29.0 \
+                    -cache /tmp/kubeconform-cache \
+                    -skip CustomResourceDefinition,Certificate,Issuer,Gateway,HTTPRoute \
+                    -ignore-missing-schemas
+            do
+              n=$((n + 1))
+              if [ "$n" -ge 4 ]; then
+                echo "kubeconform failed after $n attempts"; exit 1
+              fi
+              echo "kubeconform attempt $n failed (transient schema fetch?); retrying in $((n * 5))s"
+              sleep $((n * 5))
+            done
             echo "::endgroup::"
           done
 

@@ -342,6 +342,43 @@ GitHub receiver stays **ack-only** (the state the ISI-7185 dry-run observed).
 > `content-operator newTag`) to the first `main` build after #183 merges, then
 > apply.
 
+### ContentStyle seed — fresh-cluster bootstrap (ISI-8643, parent ISI-8628)
+
+The writer resolves its per-format style guide **only** from `ContentStyle` CRs
+since the ISI-7965 W5 cutover (the transitional repo `styles/<format>.md`
+fallback was removed), so it **fails closed** on a cluster that has none:
+
+```
+writer: no ContentStyle guide resolved: no ContentStyle for outputFormat "blog" in contentremixer
+```
+
+A fresh cluster (e.g. `k8squad-test-137`) therefore never completes the recycle
+`writer → checker → PR` path until the global ContentStyles are seeded. Seed one
+CR per `KnownOutputFormat` (blog/short/tutorial/teleprompter) into the **operator
+namespace** (`contentremixer`), **out-of-band** — same handling as the Secrets
+above:
+
+```sh
+kubectl apply -n contentremixer -f deploy/samples/contentstyles-seed.yaml
+kubectl get contentstyles -n contentremixer   # expect 4: blog short tutorial teleprompter
+```
+
+This is **[agent]** (needs only a kubeconfig). It is intentionally **not** wired
+into any `kustomization.yaml` `resources:` — ContentStyles are **Admin-owned**
+and editable from the Booth Admin UI (ISI-7965); folding them into
+`kubectl apply -k` would revert Admin edits on every reconcile. The seeded
+guides are sane starting points; refine them from the Admin UI.
+
+> **Writable recycle checkout (ISI-8160):** the operator mounts the checkout base
+> writable via the `recycle-checkout` `emptyDir` already defined in
+> `overlays/k8squad-test/kustomization.yaml` (`patches:` on the operator
+> Deployment — `recycle-checkout` + `recycle-checkout-tmp` volumes and the
+> `/workspace/checkouts` mount). So `kubectl apply -k` reproduces the writable
+> volume from GitOps; it does **not** need a manual `kubectl patch`. A cluster
+> brought up TARGETED (not via `apply -k`, e.g. k8squad-test-137 under ISI-8629)
+> needs the single volume+mount patched in by hand until it is reconciled with
+> `apply -k`, after which the overlay is the source of truth.
+
 > **Edge choice (ISI-7112, board + CEO):** **Option C — Tailscale Funnel** is
 > the chosen turnkey path. **Option A (Cloudflare Tunnel)** and **Option B
 > (router port-forward)** are kept as documented fallbacks.

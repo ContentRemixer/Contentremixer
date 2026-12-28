@@ -122,6 +122,67 @@ func TestFetchNeedsAKey(t *testing.T) {
 	}
 }
 
+// TestFetchDecodesFlatWire pins the shape the DEPLOYED server actually returns
+// on GET /memory/facts (ISI-8627): fact fields and entity_* keys are top-level,
+// not nested under "fact"/"entity", and body is a JSON-encoded string. Decoding
+// this into the plain struct tags left StoredFact.Fact zero — the defect that
+// made Resume/Recall silently recover nothing. The decoder must recover the id,
+// subject, resolved entity keys, and unwrap the structured body.
+func TestFetchDecodesFlatWire(t *testing.T) {
+	c := mock(t, http.StatusOK, `{"facts":[
+	  {"id":"c1","fact_type":"context","subject":"exec:planner:checkpoint","body":"{\"step\":3}","confidence":null,"event_time":"2026-12-28T09:00:00Z","entity_service":"sess-42","entity_project":"contentremixer","keyed":true,"provenance_principal":"agent"}
+	]}`, nil)
+
+	res, err := c.Fetch(context.Background(), Keys{Service: "sess-42", Type: FactContext})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(res.Facts) != 1 {
+		t.Fatalf("flat wire not decoded: %+v", res.Facts)
+	}
+	sf := res.Facts[0]
+	if sf.Fact.ID != "c1" || sf.Fact.Type != FactContext || sf.Fact.Subject != "exec:planner:checkpoint" {
+		t.Fatalf("flat fields lost: %+v", sf.Fact)
+	}
+	if sf.Entity["service"] != "sess-42" || sf.Entity["project"] != "contentremixer" {
+		t.Errorf("resolved entity keys lost: %+v", sf.Entity)
+	}
+	var b struct {
+		Step int `json:"step"`
+	}
+	if err := json.Unmarshal(sf.Fact.Body, &b); err != nil || b.Step != 3 {
+		t.Fatalf("structured body not unwrapped from its JSON string: %v (%s)", err, sf.Fact.Body)
+	}
+}
+
+// TestSearchDecodesDottedWire pins the live op-4 hit shape: the record spread
+// across top-level dotted keys with a nested "entity" map and top-level
+// score/via, body a JSON-encoded string.
+func TestSearchDecodesDottedWire(t *testing.T) {
+	c := mock(t, http.StatusOK, `{"hits":[
+	  {"fact.id":"s1","score":0.75,"fact.type":"learning","fact.subject":"exec:planner:learning","fact.body":"\"pin deps\"","entity":{"service":"sess-42"},"event_time":"2026-12-28T09:00:00Z","provenance":"agent","via":"fact"}
+	]}`, nil)
+
+	res, err := c.Search(context.Background(), Query{Query: "past outages", Project: "contentremixer"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("dotted wire not decoded: %+v", res.Hits)
+	}
+	h := res.Hits[0]
+	if h.Score != 0.75 || h.Via != "fact" {
+		t.Errorf("hit scalars lost: score=%v via=%q", h.Score, h.Via)
+	}
+	if h.Fact.Fact.ID != "s1" || h.Fact.Fact.Subject != "exec:planner:learning" {
+		t.Fatalf("dotted fact fields lost: %+v", h.Fact.Fact)
+	}
+	var body string
+	if err := json.Unmarshal(h.Fact.Fact.Body, &body); err != nil || body != "pin deps" {
+		t.Fatalf("hit body decode: %v (%q)", err, body)
+	}
+}
+
 func TestSearchScope(t *testing.T) {
 	var cap capture
 	c := mock(t, http.StatusOK, `{"hits":[{"fact":{"fact":{"id":"f9"}},"score":0.5,"via":"fact"}],"applicable_linters":[]}`, &cap)

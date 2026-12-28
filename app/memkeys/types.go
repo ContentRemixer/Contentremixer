@@ -113,6 +113,89 @@ type StoredFact struct {
 	Provenance map[string]any    `json:"provenance"`
 }
 
+// UnmarshalJSON decodes the two wire shapes a keyed read can return into the one
+// nested Go shape the package exposes, so every caller (sf.Fact.Subject,
+// sf.Fact.Body, …) keeps working unchanged:
+//
+//   - FLAT — the live HTTP GET /memory/facts (op-1), verified against the
+//     k8squad-test deployment (ISI-8627). The fact fields and the entity_* keys
+//     are all TOP-LEVEL (id/fact_type/subject/body/confidence/event_time and
+//     entity_project…entity_service), never nested under "fact"/"entity", and
+//     body arrives as a JSON-ENCODED STRING (the stored body re-serialized).
+//   - NESTED — {"fact":{…},"entity":{…}}, the older spelling still emitted by
+//     test doubles and the historical read model.
+//
+// A top-level "fact" OBJECT means nested; a top-level "fact_type" means flat;
+// anything else (e.g. a traverse node envelope carrying "kind"/"record") leaves
+// the record zero-valued, preserving the fail-open "skip what we can't read as a
+// fact" behaviour callers already rely on. Decoding flat into the plain struct
+// tags was the ISI-8627 defect: sf.Fact stayed zero, so Resume/Recall never
+// matched a subject and silently returned nothing.
+func (sf *StoredFact) UnmarshalJSON(data []byte) error {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	if raw, ok := probe["fact"]; ok && isJSONObject(raw) {
+		var nested struct {
+			Fact       FactRecord        `json:"fact"`
+			Entity     map[string]string `json:"entity"`
+			Provenance map[string]any    `json:"provenance"`
+		}
+		if err := json.Unmarshal(data, &nested); err != nil {
+			return err
+		}
+		nested.Fact.Body = normalizeBody(nested.Fact.Body)
+		sf.Fact = nested.Fact
+		sf.Entity = nested.Entity
+		sf.Provenance = nested.Provenance
+		return nil
+	}
+	if _, ok := probe["fact_type"]; !ok {
+		// Not a fact we recognise (e.g. a hydrated traverse node). Leave the
+		// record zero so sf.Fact.ID == "" and the caller skips it.
+		return nil
+	}
+	var flat struct {
+		ID         string          `json:"id"`
+		FactType   string          `json:"fact_type"`
+		Subject    string          `json:"subject"`
+		Body       json.RawMessage `json:"body"`
+		Confidence float64         `json:"confidence"`
+		EventTime  time.Time       `json:"event_time"`
+
+		EntityProject string `json:"entity_project"`
+		EntityIssue   string `json:"entity_issue"`
+		EntityPR      string `json:"entity_pr"`
+		EntityAgent   string `json:"entity_agent"`
+		EntityRun     string `json:"entity_run"`
+		EntityThread  string `json:"entity_thread"`
+		EntityService string `json:"entity_service"`
+	}
+	if err := json.Unmarshal(data, &flat); err != nil {
+		return err
+	}
+	sf.Fact = FactRecord{
+		ID:         flat.ID,
+		Type:       flat.FactType,
+		Subject:    flat.Subject,
+		Body:       normalizeBody(flat.Body),
+		Confidence: flat.Confidence,
+		EventTime:  flat.EventTime,
+	}
+	sf.Entity = nonEmptyKeys(map[string]string{
+		"project": flat.EntityProject,
+		"issue":   flat.EntityIssue,
+		"pr":      flat.EntityPR,
+		"agent":   flat.EntityAgent,
+		"run":     flat.EntityRun,
+		"thread":  flat.EntityThread,
+		"service": flat.EntityService,
+	})
+	sf.Provenance = nil
+	return nil
+}
+
 // Linter is one advisory golden-path rule returned additively by reads (never
 // as a search hit). Fields mirror the wire's dotted keys.
 type Linter struct {
@@ -145,6 +228,57 @@ type Hit struct {
 	Score       float64        `json:"score"`
 	Via         string         `json:"via"`
 	DigestScope map[string]any `json:"digest_scope,omitempty"`
+}
+
+// UnmarshalJSON decodes the two search-hit wire shapes into Hit. The live op-4
+// response (§7.4, verified against the deployment) spreads the record across
+// TOP-LEVEL DOTTED keys — "fact.id"/"fact.type"/"fact.subject"/"fact.body" with
+// a nested "entity" map and a top-level "event_time" — alongside "score"/"via";
+// body is a JSON-encoded string like the flat read. The legacy shape nests the
+// whole fact under "fact". score/via are read the same way in both. (The plain
+// struct tags matched only the legacy shape, so h.Fact was zero on the live
+// wire — the ISI-8627 defect, mirrored for search.)
+func (h *Hit) UnmarshalJSON(data []byte) error {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	if raw, ok := probe["score"]; ok {
+		_ = json.Unmarshal(raw, &h.Score)
+	}
+	if raw, ok := probe["via"]; ok {
+		_ = json.Unmarshal(raw, &h.Via)
+	}
+	if raw, ok := probe["digest_scope"]; ok {
+		_ = json.Unmarshal(raw, &h.DigestScope)
+	}
+	if raw, ok := probe["fact"]; ok && isJSONObject(raw) {
+		// Legacy nested: the hit's fact is a full StoredFact object (which itself
+		// decodes either wire shape via StoredFact.UnmarshalJSON).
+		return json.Unmarshal(raw, &h.Fact)
+	}
+	var dotted struct {
+		FactID    string            `json:"fact.id"`
+		FactType  string            `json:"fact.type"`
+		Subject   string            `json:"fact.subject"`
+		Body      json.RawMessage   `json:"fact.body"`
+		EventTime time.Time         `json:"event_time"`
+		Entity    map[string]string `json:"entity"`
+	}
+	if err := json.Unmarshal(data, &dotted); err != nil {
+		return err
+	}
+	h.Fact = StoredFact{
+		Fact: FactRecord{
+			ID:        dotted.FactID,
+			Type:      dotted.FactType,
+			Subject:   dotted.Subject,
+			Body:      normalizeBody(dotted.Body),
+			EventTime: dotted.EventTime,
+		},
+		Entity: dotted.Entity,
+	}
+	return nil
 }
 
 // SearchResult is the response to Search.
@@ -301,4 +435,66 @@ type TraverseResult struct {
 	Edges     []GraphEdge       `json:"edges"`
 	Cursor    string            `json:"cursor,omitempty"`
 	Truncated bool              `json:"truncated"`
+}
+
+// normalizeBody recovers a fact body's inner value. On a read the MemKeys HTTP
+// server returns the body as a JSON-ENCODED STRING — the stored body
+// re-serialized — so a structured body comes back as `"{\"step\":3}"` and a
+// plain-text body as `"scan"`. This unwraps exactly one layer of string
+// encoding WHEN the unwrapped text is itself valid JSON (so a caller decodes a
+// structured body losslessly), and otherwise returns the value untouched: a
+// natural-language body stays a JSON string, and a body already delivered as a
+// JSON value (the legacy test-double shape) passes straight through.
+func normalizeBody(raw json.RawMessage) json.RawMessage {
+	raw = cloneRaw(raw)
+	if len(raw) == 0 || raw[0] != '"' {
+		return raw
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return raw
+	}
+	if json.Valid([]byte(s)) {
+		return json.RawMessage(s)
+	}
+	return raw
+}
+
+// cloneRaw copies a json.RawMessage so the decoded body does not alias the
+// decoder's input buffer (RawMessage is a sub-slice of the bytes passed in).
+func cloneRaw(raw json.RawMessage) json.RawMessage {
+	if raw == nil {
+		return nil
+	}
+	out := make(json.RawMessage, len(raw))
+	copy(out, raw)
+	return out
+}
+
+// isJSONObject reports whether raw is a (non-null) JSON object — the test that
+// distinguishes a nested "fact":{…} envelope from a flat "fact_type" field.
+func isJSONObject(raw json.RawMessage) bool {
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// nonEmptyKeys drops empty values so resolved-entity maps carry only keys the
+// server actually set (matching the nested shape's omit-empty convention).
+func nonEmptyKeys(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	return out
 }

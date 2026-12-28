@@ -1,0 +1,282 @@
+{{- if .Values.booth.enabled }}
+# Booth web UI / API server (ISI-7340, ISI-7334 Phase 2) — the single front
+# door to the CRs (design §6). Authored from deploy/base/booth/* + the
+# k8squad-test overlay patch (BOOTH_INSECURE_COOKIE, BOOTH_SCRAPER_IMAGE).
+#
+# COMPANIONS (out-of-band, NOT shipped by this chart — matches kustomize):
+#   - booth-auth Secret (bcrypt user store; FAIL-CLOSED — the pod stays in
+#     CreateContainerConfigError until it exists). Shape:
+#     deploy/secrets/booth-auth.example.yaml. NEVER plaintext.
+#   - pgvector-credentials Secret (DSN) — backs the scraper-review + content
+#     surfaces; absent => booth boots CR-only.
+#   - litellm-credentials Secret (apikey, optional) — keyless Phase-1 gateway.
+# 1 replica: the user store + sessions are IN-MEMORY (reseeded from booth-auth
+# each boot), so more replicas would not share state.
+{{- if .Values.booth.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "content-operator.boothServiceAccountName" . }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+---
+# booth-scraper runs the scrape-review Job pods the launcher creates; it needs
+# NO cluster API access, only Postgres (REVIEW_DSN injected as a SecretKeyRef)
+# + the public internet. Exists so the Job pods have an SA to authenticate as.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.booth.serviceAccount.scraperName }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    app.kubernetes.io/component: scraper
+    {{- include "content-operator.labels" . | nindent 4 }}
+---
+{{- end }}
+{{- if .Values.booth.rbac.create }}
+# Namespaced Role (NOT ClusterRole): booth's single SA client reads/writes the
+# CR kinds the /v1 surface serves, launches scrape Jobs (create only), and
+# writes per-repo reference-repo Secrets (ISI-7776). Per-user tenancy is the
+# app-side predicate, not k8s RBAC (design §6.2).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["contentremixer.io"]
+    resources: ["modelprofiles", "referencerepos", "devrelpersonas", "agents", "agentteams", "contentstyles", "contentpolicies"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["contentremixer.io"]
+    resources: ["devrelpersonas/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.booth.name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "content-operator.boothServiceAccountName" . }}
+    namespace: {{ include "content-operator.namespace" . }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.booth.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.booth.name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Values.booth.name }}
+        {{- include "content-operator.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "content-operator.boothServiceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.booth.podSecurityContext | nindent 8 }}
+      containers:
+        - name: booth
+          image: {{ include "content-operator.boothImage" . }}
+          imagePullPolicy: {{ .Values.booth.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.booth.port }}
+              protocol: TCP
+          env:
+            # Resolve the install namespace live (binary default is a dev value).
+            - name: BOOTH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Auth — fails closed when the auth Secret is missing.
+            - name: BOOTH_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_SESSION_KEY
+            - name: BOOTH_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_ADMIN_USERNAME
+            - name: BOOTH_ADMIN_BCRYPT_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_ADMIN_BCRYPT_HASH
+            # Optional DevRel demo-user seed (all optional:true — booth boots
+            # unchanged when absent). Activate by adding the keys to booth-auth.
+            - name: BOOTH_SEED_DEVREL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_SEED_DEVREL_USERNAME
+                  optional: true
+            - name: BOOTH_SEED_DEVREL_BCRYPT_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_SEED_DEVREL_BCRYPT_HASH
+                  optional: true
+            - name: BOOTH_SEED_DEVREL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.authSecretName }}
+                  key: BOOTH_SEED_DEVREL_PASSWORD
+                  optional: true
+            # Scraper-review + content collaboration: same live pgvector DSN the
+            # operator uses. Absent => booth boots as the CR-only API.
+            - name: BOOTH_REVIEW_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.pgvectorSecretName }}
+                  key: {{ .Values.booth.pgvectorSecretKey }}
+            - name: BOOTH_CONTENT_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.pgvectorSecretName }}
+                  key: {{ .Values.booth.pgvectorSecretKey }}
+            # Scrape Job pods resolve their own REVIEW_DSN from this Secret (the
+            # launcher injects it as a SecretKeyRef — DSN never rides the manifest).
+            - name: BOOTH_REVIEW_DSN_SECRET_NAME
+              value: {{ .Values.booth.pgvectorSecretName | quote }}
+            - name: BOOTH_REVIEW_DSN_SECRET_KEY
+              value: {{ .Values.booth.pgvectorSecretKey | quote }}
+            # Accept-time persona corpus embeddings run through the LiteLLM gateway.
+            - name: BOOTH_LITELLM_URL
+              value: {{ include "content-operator.boothLitellmUrl" . | quote }}
+            # Pins the accept-time embed/pgvector vector dimension to the `embed`
+            # ModelProfile's output (ISI-7503). Live gateway serves bge-m3 (1024).
+            - name: EMBED_DIM
+              value: {{ .Values.booth.embedDim | quote }}
+            # LiteLLM rejects an empty model — pin the served alias for the
+            # style-synth / content-test / promote chat calls.
+            - name: BOOTH_STYLE_SYNTH_MODEL
+              value: {{ .Values.booth.defaultModel | quote }}
+            - name: BOOTH_CONTENT_TEST_MODEL
+              value: {{ .Values.booth.defaultModel | quote }}
+            - name: BOOTH_PROMOTE_MODEL
+              value: {{ .Values.booth.defaultModel | quote }}
+            # Skill-pack discovery (ISI-7856): the image COPYs repo-root skills/
+            # to /skills. Degrade-never (empty catalog) on older images.
+            - name: BOOTH_SKILLS_DIR
+              value: {{ .Values.booth.skillsDir | quote }}
+            - name: LITELLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.litellmSecretName }}
+                  key: apikey
+                  optional: true
+            {{- if .Values.booth.insecureCookie }}
+            # Plain-HTTP LAN exposure: drop the session cookie's Secure flag so
+            # the browser stores it over http:// (overlay-equivalent knob).
+            - name: BOOTH_INSECURE_COOKIE
+              value: "true"
+            {{- end }}
+            {{- with .Values.booth.scraperImage }}
+            # scrape-job image for the launcher. Empty => the launcher refuses at
+            # Launch time with a clear error (list/approve flows still work).
+            - name: BOOTH_SCRAPER_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.booth.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.booth.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.booth.port }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.booth.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.booth.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.booth.name }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+  ports:
+    - name: http
+      port: {{ .Values.booth.port }}
+      targetPort: http
+      protocol: TCP
+{{- if .Values.exposure.enabled }}
+---
+# Booth HTTPRoute on the exposure Gateway (the live `booth` route is the
+# reference). Attached to BOTH listeners; `/` serves the SPA + /v1 API. The
+# more-specific /github/webhook route (exposure.yaml) wins on both listeners by
+# Gateway API path precedence, so the webhook receiver is unaffected. The 300s
+# timeouts cover the synchronous style-synth LLM call (ISI-7503). Gated behind
+# exposure.enabled.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Values.booth.route.name }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.booth.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.exposure.gatewayName }}
+      sectionName: http
+    - name: {{ .Values.exposure.gatewayName }}
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .Values.booth.route.pathPrefix }}
+      backendRefs:
+        - name: {{ .Values.booth.name }}
+          port: {{ .Values.booth.port }}
+      timeouts:
+        request: {{ .Values.booth.route.timeouts.request }}
+        backendRequest: {{ .Values.booth.route.timeouts.backendRequest }}
+{{- end }}
+{{- end }}

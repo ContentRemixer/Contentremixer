@@ -61,3 +61,25 @@ LiteLLM image.
 {{- define "content-operator.litellmImage" -}}
 {{- printf "%s:%s" .Values.litellm.image.repository .Values.litellm.image.tag -}}
 {{- end -}}
+
+{{/*
+Booth image.
+*/}}
+{{- define "content-operator.boothImage" -}}
+{{- printf "%s:%s" .Values.booth.image.repository .Values.booth.image.tag -}}
+{{- end -}}
+
+{{/*
+Booth ServiceAccount name.
+*/}}
+{{- define "content-operator.boothServiceAccountName" -}}
+{{- .Values.booth.serviceAccount.name | default .Values.booth.name -}}
+{{- end -}}
+
+{{/*
+Booth LiteLLM gateway URL. Defaults to the in-cluster litellm Service when
+booth.litellmUrl is empty (same endpoint the operator writer uses).
+*/}}
+{{- define "content-operator.boothLitellmUrl" -}}
+{{- .Values.booth.litellmUrl | default (printf "http://%s.%s.svc:%v" .Values.litellm.name (include "content-operator.namespace" .) .Values.litellm.port) -}}
+{{- end -}}

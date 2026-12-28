@@ -1,0 +1,153 @@
+# ContentStyle seed (ISI-8643, child of ISI-8628) — bootstrap the GLOBAL,
+# Admin-owned writer style guides on a FRESH cluster.
+#
+# Background: ISI-7965 cut the writer's style source over to ContentStyle CRs
+# (W5 removed the transitional repo `styles/<format>.md` fallback), so the CRD
+# is now the SOLE style source and the writer fails CLOSED when a format has no
+# ContentStyle:
+#
+#   writer: no ContentStyle guide resolved: no ContentStyle for outputFormat
+#   "blog" in contentremixer
+#
+# A fresh cluster (e.g. k8squad-test-137 under ISI-8628) has none, so the
+# recycle writer->checker->PR path never completes. This file seeds one CR per
+# KnownOutputFormat (app/api/v1alpha1/common_types.go: blog/short/tutorial/
+# teleprompter; the validating webhook enforces exactly one CR per format per
+# namespace). Names == outputFormat, matching the styleimport importer
+# convention (booth/internal/styleimport).
+#
+# Apply ONCE, out-of-band, into the operator namespace:
+#
+#   kubectl apply -n contentremixer -f deploy/samples/contentstyles-seed.yaml
+#
+# NOT wired into any kustomization `resources:` ON PURPOSE. ContentStyles are
+# Admin-owned and editable from the Booth Admin UI (ISI-7965); folding them into
+# `kubectl apply -k` would revert Admin edits on every reconcile. Treat this as
+# a one-time bootstrap seed (same handling as deploy/secrets/*.example.yaml).
+# The guides below are sane starting points — refine them from the Admin UI.
+---
+apiVersion: contentremixer.io/v1alpha1
+kind: ContentStyle
+metadata:
+  name: blog
+  namespace: contentremixer
+spec:
+  outputFormat: blog
+  description: Long-form blog post — answer-first, scannable, sourced.
+  guide: |
+    # Blog style guide
+
+    Write a complete, standalone blog post in Markdown.
+
+    ## Structure
+    - Open with a one- to two-sentence answer-first summary that states the
+      takeaway before any preamble.
+    - Use `##`/`###` headings to make the post scannable; keep one idea per
+      section.
+    - Prefer short paragraphs (2–4 sentences). Use bullet and numbered lists
+      for steps, comparisons, and enumerations.
+    - Close with a short "Key takeaways" list or a clear next step.
+
+    ## Voice
+    - Clear, direct, practitioner-to-practitioner. Active voice, present tense.
+    - Explain jargon on first use. Define acronyms once, then reuse.
+    - No marketing fluff, no hype adjectives, no filler transitions.
+
+    ## Evidence
+    - Back non-obvious claims with a concrete example, number, or citation.
+    - Attribute statistics to a named source; never invent figures.
+
+    ## Length
+    - Target 800–1500 words. Depth over padding — cut anything that does not
+      help the reader act.
+---
+apiVersion: contentremixer.io/v1alpha1
+kind: ContentStyle
+metadata:
+  name: short
+  namespace: contentremixer
+spec:
+  outputFormat: short
+  description: Short social post — one hook, one idea, tight.
+  guide: |
+    # Short style guide
+
+    Write a single short-form social post (think LinkedIn/X), plain text.
+
+    ## Structure
+    - Lead with a hook in the first line — the payoff, a surprising fact, or
+      the question the post answers. No warm-up.
+    - One core idea only. If there are two, write two posts.
+    - Optionally end with a single clear call to action or question.
+
+    ## Voice
+    - Punchy and conversational. Short sentences. Line breaks for rhythm.
+    - At most a few tasteful emoji, only where they add meaning — never
+      decoration.
+
+    ## Length
+    - 40–120 words. Ruthlessly tight: every line earns its place.
+    - Hashtags (if any): 1–3 relevant ones, at the end.
+---
+apiVersion: contentremixer.io/v1alpha1
+kind: ContentStyle
+metadata:
+  name: tutorial
+  namespace: contentremixer
+spec:
+  outputFormat: tutorial
+  description: Step-by-step tutorial — reproducible, prerequisites first.
+  guide: |
+    # Tutorial style guide
+
+    Write a hands-on, reproducible tutorial in Markdown.
+
+    ## Structure
+    - Start with what the reader will build/achieve and who it's for.
+    - List prerequisites (tools, versions, access) before any step.
+    - Number the steps. One action per step; show the exact command or code in
+      fenced code blocks, then say what the reader should observe.
+    - Call out common pitfalls inline where they occur.
+    - End with a verification step ("you should now see…") and optional
+      next steps / cleanup.
+
+    ## Voice
+    - Second person ("you"), imperative for instructions ("Run…", "Create…").
+    - Precise and literal: exact flags, paths, and expected output. No
+      ambiguity about where a command runs.
+
+    ## Evidence
+    - Every command must be runnable as written. Prefer copy-pasteable blocks.
+    - Note version assumptions so the steps stay reproducible.
+---
+apiVersion: contentremixer.io/v1alpha1
+kind: ContentStyle
+metadata:
+  name: teleprompter
+  namespace: contentremixer
+spec:
+  outputFormat: teleprompter
+  description: Spoken-word video script — read-aloud, timed, conversational.
+  guide: |
+    # Teleprompter style guide
+
+    Write a script meant to be READ ALOUD to camera. Output the spoken words
+    only, in delivery order — not an article.
+
+    ## Structure
+    - Open with a spoken hook in the first 1–2 sentences.
+    - Write in short, speakable sentences; one idea per breath.
+    - Use `[B-ROLL: …]` / `[ON SCREEN: …]` bracketed cues on their own lines
+      for visuals; keep them out of the spoken flow.
+    - Signpost verbally ("First…", "Here's the key part…", "To wrap up…").
+    - End with a spoken call to action.
+
+    ## Voice
+    - Conversational and natural — contractions, direct address ("you").
+    - Avoid constructions that are hard to say or that rely on the viewer
+      seeing punctuation (no parentheticals, no long subordinate clauses).
+    - Spell out how numbers/symbols should be spoken if ambiguous.
+
+    ## Length
+    - Target roughly 130–160 spoken words per minute; keep to a tight runtime
+      and cut anything that doesn't move the story forward.

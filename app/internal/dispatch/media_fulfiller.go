@@ -10,7 +10,15 @@ import (
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
+	"github.com/ContentRemixer/Contentremixer/app/internal/execmem"
 )
+
+// reviewSessionID is the stable session anchor for one review-request media task:
+// its request id identifies the logical work across any relaunch of the
+// illustration actor (ADR-0006 §2).
+func reviewSessionID(requestID string) string {
+	return "review:" + strings.TrimSpace(requestID)
+}
 
 // ErrNotDesignKind is returned (wrapped with the offending kind) when a
 // non-media order is routed to the media fulfiller. It is the symmetric peer
@@ -100,6 +108,11 @@ type MediaFulfiller struct {
 	Model func(ctx context.Context) string
 	// PollInterval is the status-probe cadence; zero => 5s (awaitActor default).
 	PollInterval time.Duration
+	// ExecMem is the execution-memory seam (ADR-0006 / ISI-8605). Optional: nil =>
+	// the fulfillment lifecycle runs unchanged. When wired, the illustration
+	// actor's lifecycle is persisted through the seam, best-effort — the
+	// review-request task is keyed by its request id (ADR-0006 §2).
+	ExecMem execmem.Memory
 }
 
 // Fulfill runs the media actor for a media order (KindDesign or KindVideo) and
@@ -156,7 +169,16 @@ func (f MediaFulfiller) Fulfill(ctx context.Context, order FulfillmentOrder) (De
 	}
 
 	ref := fmt.Sprintf("(request %s, content %s)", order.RequestID, order.ContentID)
-	res, err := awaitActor(ctx, f.Dispatcher, req, f.PollInterval, ref)
+	hook := execMemHook{
+		Mem:   f.ExecMem,
+		Actor: actorForTemplate(contentremixerv1alpha1.ActorTemplateMedia),
+		Scope: execmem.Scope{
+			// A review request is the logical task; its request id is the stable
+			// session anchor (ADR-0006 §2). It is not git-shaped, so no work item.
+			Session: reviewSessionID(order.RequestID),
+		},
+	}
+	res, err := awaitActor(ctx, f.Dispatcher, req, f.PollInterval, ref, hook)
 	if err != nil {
 		// Verbatim (AC4): no wrapping, no swallowing — S3 inspects/requeues it.
 		return Deliverable{}, err

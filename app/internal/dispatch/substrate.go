@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch/port"
+	"github.com/ContentRemixer/Contentremixer/app/internal/execmem"
 )
 
 // SubstrateStrategy runs the "media" actor template on a snapshot/resume
@@ -52,6 +55,11 @@ type SubstrateStrategy struct {
 	TokenSecretRef *SecretRef
 	// PollInterval is the wakeup-probe cadence. Defaults to 5s.
 	PollInterval time.Duration
+	// ExecMem is the execution-memory seam (ADR-0006 / ISI-8605). Optional: nil =>
+	// the lifecycle runs unchanged (no records). When wired (main.go, from the
+	// shared MEMKEYS_* env via execmem.FromEnv), the recycle media actor's
+	// lifecycle is persisted through the seam, best-effort.
+	ExecMem execmem.Memory
 }
 
 // SecretRef names a Kubernetes Secret key projected into the actor pod (§3.1).
@@ -96,8 +104,35 @@ func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 
 	// The recycle media path discards the terminal result (its deliverable is a
 	// PR the actor opened itself); only terminal status matters here.
-	_, err := awaitActor(ctx, s.Dispatcher, req, s.PollInterval, ref)
+	hook := execMemHook{
+		Mem:   s.ExecMem,
+		Actor: actorForTemplate(wo.ActorTemplate),
+		Scope: execmem.Scope{
+			// The recycle issue is the logical task — a session stable across any
+			// relaunch of its actor (ADR-0006 §2 resume anchor).
+			Session:  recycleSessionID(wo.Repo, wo.IssueNumber),
+			WorkItem: execmem.WorkItem{Project: wo.Repo, Issue: strconv.Itoa(wo.IssueNumber)},
+		},
+	}
+	_, err := awaitActor(ctx, s.Dispatcher, req, s.PollInterval, ref, hook)
 	return err
+}
+
+// actorForTemplate maps a dispatch actor template onto the execution-memory
+// logical actor (the fact.subject discriminator, ADR-0006 §4). The template is
+// already a role slug ("content" | "media"); an empty template falls back to a
+// generic "actor" so the subject is always well-formed.
+func actorForTemplate(template string) string {
+	if t := strings.TrimSpace(template); t != "" {
+		return t
+	}
+	return "actor"
+}
+
+// recycleSessionID is the stable session anchor for one recycle task: the
+// repo+issue that identifies the logical work across any relaunch of its actor.
+func recycleSessionID(repo string, issue int) string {
+	return fmt.Sprintf("recycle:%s#%d", strings.TrimSpace(repo), issue)
 }
 
 // awaitActor spawns req on the dispatcher d and polls its status at interval until the
@@ -109,11 +144,24 @@ func (s SubstrateStrategy) Run(ctx context.Context, wo WorkOrder) error {
 // recycle media path) and MediaFulfiller (the review-request illustration path,
 // ISI-8131), which differ only in how they build the spawn body and whether
 // they read the Result.
-func awaitActor(ctx context.Context, d port.Dispatcher, req port.SpawnRequest, interval time.Duration, ref string) (*port.Result, error) {
+//
+// mem is the execution-memory seam (ADR-0006 / ISI-8605): a zero-value hook is a
+// no-op, so the lifecycle is unchanged when memory is unconfigured. When wired,
+// the actor's lifecycle is persisted through the seam — a resume-first read on
+// entry, a progress entry on spawn, and a settle outcome on terminal — all
+// best-effort: a memory outage never fails the run (the seam inherits the client's
+// log-and-continue posture).
+func awaitActor(ctx context.Context, d port.Dispatcher, req port.SpawnRequest, interval time.Duration, ref string, mem execMemHook) (*port.Result, error) {
+	// Resume-first: the first call a relaunched/downstream harness makes (ADR-0006
+	// §5). Informational on this control-plane path (the actor, not the harness,
+	// is suspend/resumed by the substrate), it threads continuity through the seam.
+	mem.resume(ctx)
+
 	spawned, err := d.Spawn(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("substrate: spawn media actor %s: %w", ref, err)
 	}
+	mem.recordSpawn(ctx, spawned.ActorID, req)
 
 	if interval <= 0 {
 		interval = 5 * time.Second
@@ -128,12 +176,14 @@ func awaitActor(ctx context.Context, d port.Dispatcher, req port.SpawnRequest, i
 		}
 		switch st.State {
 		case port.StateSucceeded:
+			mem.recordSettle(ctx, spawned.ActorID, string(st.State), st.Result, "")
 			return st.Result, nil
 		case port.StateFailed:
 			msg := st.Error
 			if msg == "" {
 				msg = "actor reported failed with no detail"
 			}
+			mem.recordSettle(ctx, spawned.ActorID, string(st.State), nil, msg)
 			return nil, fmt.Errorf("substrate: media actor %s failed %s: %s", spawned.ActorID, ref, msg)
 		}
 		// running | suspended | unknown => keep probing. The substrate drives
@@ -144,6 +194,108 @@ func awaitActor(ctx context.Context, d port.Dispatcher, req port.SpawnRequest, i
 		case <-ticker.C:
 		}
 	}
+}
+
+// execMemHook records an actor's lifecycle (spawn → terminal) into the execution-
+// memory seam (ADR-0006). A zero value (nil Mem) is inert, so the recycle and
+// fulfillment paths stay byte-for-byte unchanged when memory is unconfigured. All
+// methods are best-effort: errors are logged at debug and swallowed — memory is
+// augmentation, never the critical path, so a MemKeys outage must not fail a run.
+type execMemHook struct {
+	// Mem is the execution-memory port; nil disables the hook.
+	Mem execmem.Memory
+	// Scope is the Substrate keyset for this task (session / work item). Run is
+	// filled with the spawned actor id (the fresh-per-dispatch anchor) on spawn.
+	Scope execmem.Scope
+	// Actor is the logical role → fact.subject discriminator (exec:<actor>:…).
+	Actor string
+	// Log is the structured logger for best-effort misses; nil => slog.Default().
+	Log *slog.Logger
+}
+
+func (h execMemHook) enabled() bool { return h.Mem != nil && execmem.ValidActor(h.Actor) }
+
+func (h execMemHook) log() *slog.Logger {
+	if h.Log != nil {
+		return h.Log
+	}
+	return slog.Default()
+}
+
+// miss logs a best-effort memory failure and returns — never propagated.
+func (h execMemHook) miss(op string, err error) {
+	if err == nil {
+		return
+	}
+	h.log().Debug("execmem lifecycle record missed (best-effort)",
+		slog.String("op", op), slog.String("actor", h.Actor), slog.Any("error", err))
+}
+
+// resume reads the newest checkpoint for this actor on the session anchor and
+// logs continuity when one exists (ADR-0006 §5). Best-effort.
+func (h execMemHook) resume(ctx context.Context) {
+	if !h.enabled() {
+		return
+	}
+	cp, err := h.Mem.Resume(ctx, h.Scope, h.Actor)
+	if err != nil {
+		h.miss("resume", err)
+		return
+	}
+	if cp != nil {
+		h.log().Info("execmem resumed prior checkpoint",
+			slog.String("actor", h.Actor), slog.String("ref", string(cp.Ref)),
+			slog.Time("eventTime", cp.EventTime))
+	}
+}
+
+// recordSpawn persists a progress entry anchored on the fresh dispatch (the
+// spawned actor id → Scope.Run), read back by work item (ADR-0006 §3 progress).
+func (h execMemHook) recordSpawn(ctx context.Context, actorID string, req port.SpawnRequest) {
+	if !h.enabled() {
+		return
+	}
+	scope := h.Scope
+	scope.Run = actorID
+	_, err := h.Mem.Record(ctx, scope, execmem.Entry{
+		Kind:  execmem.KindProgress,
+		Actor: h.Actor,
+		Body: map[string]any{
+			"phase":   "spawned",
+			"actorId": actorID,
+			"skill":   req.Skill,
+			"image":   req.Image,
+		},
+	})
+	h.miss("spawn", err)
+}
+
+// recordSettle persists a terminal outcome anchored on the dispatch (ADR-0006 §3
+// settle), carrying the actor's terminal state and (on failure) its detail.
+func (h execMemHook) recordSettle(ctx context.Context, actorID, state string, res *port.Result, detail string) {
+	if !h.enabled() {
+		return
+	}
+	body := map[string]any{"state": state, "actorId": actorID}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	if res != nil {
+		if res.PRURL != "" {
+			body["prUrl"] = res.PRURL
+		}
+		if res.AssetURL != "" {
+			body["assetUrl"] = res.AssetURL
+		}
+	}
+	scope := h.Scope
+	scope.Run = actorID
+	_, err := h.Mem.Record(ctx, scope, execmem.Entry{
+		Kind:  execmem.KindSettle,
+		Actor: h.Actor,
+		Body:  body,
+	})
+	h.miss("settle", err)
 }
 
 // --- substrate control-plane client (contract §3, verbatim) ---

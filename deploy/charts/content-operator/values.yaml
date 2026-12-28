@@ -114,16 +114,19 @@ githubWebhookService:
 # without a GitHub App, so the operator renders without the private-key Secret.
 #
 # OUT-OF-BAND Secrets (NEVER shipped by this chart, NEVER plaintext — WS-5 README):
-#   * github.privateKey.secretName  — App private key PEM (key: privateKey).
+#   * github.privateKey.secretName  — App private key PEM (key: private-key).
 #   * per-ReferenceRepo webhookSecretRef — webhook HMAC shared secret.
 github:
   enabled: true
   # -- GitHub App numeric ID (not a secret) → GITHUB_APP_ID.
   appId: ""
   # -- App private key PEM → GITHUB_APP_PRIVATE_KEY via secretKeyRef only.
+  # Key name `private-key` is the canonical shape shared with the kustomize path
+  # (deploy/secrets/github-app.example.yaml) + the live install (ISI-8628/8630),
+  # so ONE `github-app` Secret works for both Helm and kustomize (WS-5 converge).
   privateKey:
     secretName: github-app
-    secretKey: privateKey
+    secretKey: private-key
 
 # LiteLLM gateway (design §7). TWO config paths, mutually exclusive:
 #

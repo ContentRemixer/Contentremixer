@@ -77,9 +77,10 @@ data:
       # counting by class via semconv_proxy_sensitive_detections_total.
       #
       # Each rule ships in `report` (detect-only) mode. Promoting a rule to
-      # redact/block needs `actions: {pii.email: redact, ...}` — but those keys
-      # are DOTTED, so the same viper "." delimiter bug collapses them and the
-      # file cannot carry them. Redaction promotion is therefore blocked on the
+      # redact/block needs an `actions` map (rule-id to redact|block) — but those
+      # rule-id keys are DOTTED, so the same viper "." delimiter bug collapses
+      # them (see README / ISI-8582) so the config file cannot carry them.
+      # Redaction promotion is therefore blocked on the
       # upstream fix (viper KeyDelimiter / direct yaml decode); detection engages
       # regardless. Tracked as the ISI-8580 upstream follow-up.
       sensitive-data:

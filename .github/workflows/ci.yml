@@ -83,6 +83,11 @@ jobs:
         with:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
+      - name: Cache envtest binaries
+        uses: actions/cache@v4
+        with:
+          path: app/bin/k8s
+          key: envtest-${{ runner.os }}-1.31.0
       - name: Run tests (unit + envtest + pgvector integration)
         env:
           PGVECTOR_TEST_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable

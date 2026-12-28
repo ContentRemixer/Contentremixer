@@ -37,9 +37,11 @@ import yaml
 # any resource whose name is in SUBSTRATE_NAMES, or that lives in / is named
 # ksquad-run-gc, is dropped before comparison.
 SUBSTRATE_NAMES = {
-    "substrate-control-plane",   # Deployment / Service / ServiceAccount
-    "substrate",                 # Gateway / HTTPRoute
-    "substrate-agentgateway",    # GatewayParameters
+    "substrate-control-plane",        # Deployment / Service / ServiceAccount
+    "substrate",                      # Gateway / HTTPRoute
+    "substrate-agentgateway",         # GatewayParameters + the ISI-8584
+                                      # standalone agentgateway Deployment/Service
+    "substrate-agentgateway-config",  # ISI-8584 agentgateway static-config ConfigMap
 }
 GC_MARKER = "ksquad-run-gc"
 

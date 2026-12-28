@@ -384,7 +384,7 @@
          - name: EMBED_DIM
            value: '1024'
 -        - name: SUBSTRATE_ENDPOINT
--          value: http://substrate-control-plane.contentremixer.svc.cluster.local:8080
+-          value: http://substrate-agentgateway.contentremixer.svc.cluster.local
 -        - name: MEDIA_ACTOR_IMAGE
 -          value: ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a
 -        - name: MEDIA_IMAGE_MODEL

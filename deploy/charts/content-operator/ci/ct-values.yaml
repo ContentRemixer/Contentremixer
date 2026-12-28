@@ -15,6 +15,10 @@
 #   * booth.enabled=false -> booth fails closed without the booth-auth +
 #     pgvector-credentials Secrets (created out-of-band, design §8); it would
 #     sit in CreateContainerConfigError on the bare ct kind node.
+#   * github.enabled=false -> no GitHub App on the ct cluster; the operator
+#     would sit in CreateContainerConfigError waiting on the github-app
+#     private-key Secret (created out-of-band, ISI-8637). The webhook receiver
+#     Service still renders (githubWebhookService.enabled, default on).
 #
 # cert-manager stays enabled (chart default): the workflow installs
 # cert-manager before `ct install`, so the admission serving Certificate is
@@ -35,4 +39,7 @@ litellm:
   enabled: false
 
 booth:
+  enabled: false
+
+github:
   enabled: false

@@ -35,6 +35,19 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- if .Values.github.enabled }}
+            # GitHub App credentials (ISI-8637). App ID is non-secret; the
+            # private key PEM is a secretKeyRef (never plaintext). The per-repo
+            # webhook HMAC is resolved at delivery from each ReferenceRepo's
+            # webhookSecretRef, not from operator env (ISI-8630).
+            - name: GITHUB_APP_ID
+              value: {{ .Values.github.appId | quote }}
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.github.privateKey.secretName }}
+                  key: {{ .Values.github.privateKey.secretKey }}
+            {{- end }}
             {{- with .Values.operator.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -234,6 +234,24 @@ patches:
           # requests), verify, THEN raise this to 4.
           - name: FULFILL_CONCURRENCY
             value: "4"
+          # ISI-8612 (GitOps-persist the ISI-8602 WS-7 flip): select the
+          # fulfillment media dispatch backend. app/cmd/main.go builds the
+          # dispatcher via dispatch.NewDispatcher(BackendConfig{Backend:
+          # $DISPATCH_BACKEND, ...}) — see docs/substrate/inhouse-fallback-runbook.md
+          # §1/§4. The board-approved WS-7 cutover (ISI-8577 confirmation
+          # d5860a33) flipped the default inhouse -> agentsubstrate, validated
+          # live on k8squad-test under ISI-8609 (E2E parallel-run GO, no
+          # regression vs inhouse; contentremixer.dispatch.run.*{backend=
+          # "agentsubstrate",result=success} captured). The flip was applied
+          # imperatively (`kubectl set env`) during the cutover; persisting it
+          # here makes `kubectl apply -k` reproduce the verified-live backend
+          # instead of reverting to the `inhouse` default. agentsubstrate pins
+          # onto our own /v1/actors via SubstrateUpstream (ISI-8581), so
+          # SUBSTRATE_ENDPOINT above is the required companion. ROLLBACK (§2):
+          # set this to `inhouse` (or remove the entry) and roll — in-house
+          # remains the permanent fallback.
+          - name: DISPATCH_BACKEND
+            value: "agentsubstrate"
       # ISI-8160 (ISI-8123 T2 / S3): retire the single-repo init clone. The
       # recycle pipeline now clones each webhook repo's content ON DEMAND into a
       # per-repo subtree <RECYCLE_CHECKOUT_PATH>/<owner>/<name> via pure-Go

@@ -34,8 +34,9 @@ operator:
     - --health-probe-bind-address=:8081
     - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
   # -- Extra env vars appended to the manager container. POD_NAMESPACE (downward
-  # API) is always wired by the template; add e.g. GITHUB_APP_ID/_PRIVATE_KEY
-  # secretKeyRefs or PERSONA_NAMESPACE/CONTENTSTYLE_NAMESPACE overrides here.
+  # API) is always wired by the template, and the GitHub App credentials come
+  # from the first-class `github:` block below (ISI-8637) — add only remaining
+  # overrides here, e.g. PERSONA_NAMESPACE/CONTENTSTYLE_NAMESPACE.
   extraEnv: []
   # -- Container ports. `admission` serves the ValidatingWebhook; `github` is
   # the (non-admission) delivery receiver.
@@ -99,6 +100,30 @@ certManager:
 githubWebhookService:
   enabled: true
   name: operator-webhook
+
+# GitHub App wiring (ISI-8637). First-class replacement for the former
+# hand-rolled operator.extraEnv GITHUB_APP_ID/_PRIVATE_KEY pattern. The operator
+# mints per-installation tokens from these to post run-ack comments and open PRs
+# (app/cmd/main.go: GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY).
+#
+# The per-delivery webhook HMAC is NOT here: it lives per-repo in each
+# ReferenceRepo's spec.webhookSecretRef (ISI-8630), verified by the receiver
+# against that repo's own Secret — never an operator env var.
+#
+# ON for real installs; set false for CI (ci/ct-values.yaml) and any install
+# without a GitHub App, so the operator renders without the private-key Secret.
+#
+# OUT-OF-BAND Secrets (NEVER shipped by this chart, NEVER plaintext — WS-5 README):
+#   * github.privateKey.secretName  — App private key PEM (key: privateKey).
+#   * per-ReferenceRepo webhookSecretRef — webhook HMAC shared secret.
+github:
+  enabled: true
+  # -- GitHub App numeric ID (not a secret) → GITHUB_APP_ID.
+  appId: ""
+  # -- App private key PEM → GITHUB_APP_PRIVATE_KEY via secretKeyRef only.
+  privateKey:
+    secretName: github-app
+    secretKey: privateKey
 
 # LiteLLM gateway (design §7). The litellm-config ConfigMap is rendered by the
 # ModelProfile controller at runtime — the chart does NOT ship it (matches

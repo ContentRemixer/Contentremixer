@@ -125,9 +125,20 @@ github:
     secretName: github-app
     secretKey: privateKey
 
-# LiteLLM gateway (design §7). The litellm-config ConfigMap is rendered by the
-# ModelProfile controller at runtime — the chart does NOT ship it (matches
-# kustomize), so the pod stays Pending until the controller creates it.
+# LiteLLM gateway (design §7). TWO config paths, mutually exclusive:
+#
+#   * STATIC (chart-rendered, DEFAULT): when `litellm.models` is non-empty the
+#     chart renders the `litellm-config` ConfigMap + per-model MODEL_KEY_* env
+#     from those values, so the pod is Ready at install with NO operator
+#     dependency. The ModelProfile controller stays dormant (it only reconciles
+#     when ModelProfile CRs exist), so it never fights this ConfigMap/env.
+#   * DYNAMIC (controller-rendered): set `litellm.models: []` to defer routing
+#     to the ModelProfile controller — apply ModelProfile CRs out-of-band and
+#     the controller renders litellm-config + env at runtime (matches the live
+#     k8squad reference / kustomize). The pod stays Pending until it does.
+#
+# Do NOT use both at once: adding a ModelProfile while `litellm.models` is set
+# makes the controller overwrite the chart-rendered ConfigMap and env.
 litellm:
   enabled: true
   name: litellm
@@ -138,13 +149,56 @@ litellm:
     pullPolicy: IfNotPresent
   configMapName: litellm-config
   port: 4000
+  # -- Optional master-key Secret for LiteLLM client auth. NEVER plaintext —
+  # only a secretKeyRef. When `name` is set the chart renders
+  # `general_settings.master_key: os.environ/LITELLM_MASTER_KEY` and wires the
+  # env from this ref. Unset (default) = keyless gateway, matching the live
+  # Phase-1 reference. (Only honored on the STATIC path; the DYNAMIC/controller
+  # path renders a keyless config.)
+  masterKeySecretRef:
+    name: ""
+    key: masterkey
+  # -- Model routing (STATIC path). Each entry renders one litellm-config
+  # model_list entry; `apiKeyRef` (never plaintext) renders a MODEL_KEY_<ALIAS>
+  # env from a Secret. Exactly one entry SHOULD set `default: true`
+  # (general_settings.default_model). Omit `apiKeyRef` for keyless backends.
+  # Set to [] to use the DYNAMIC (ModelProfile controller) path instead.
+  #
+  # The defaults below are PLACEHOLDERS — real installs MUST override `apiBase`
+  # (and add `apiKeyRef`s for keyed providers). The pod is Ready once LiteLLM
+  # loads this config; backends are only contacted at request time.
+  models:
+    - litellmName: default
+      provider: openai
+      model: gpt-4o-mini
+      # Replace with your inference endpoint (OpenAI-compatible /v1 base).
+      apiBase: https://api.openai.com/v1
+      default: true
+      # Keyed provider — create the Secret out-of-band (never commit the key):
+      #   kubectl -n <ns> create secret generic openai-apikey --from-literal=key=sk-...
+      apiKeyRef:
+        name: openai-apikey
+        key: key
+    # Embedding route (ISI-7503). litellmName MUST equal embed.Alias ("embed").
+    # pgvector/booth must run at the matching EMBED_DIM.
+    # - litellmName: embed
+    #   provider: openai
+    #   model: text-embedding-3-small
+    #   apiBase: https://api.openai.com/v1
+    #   apiKeyRef:
+    #     name: openai-apikey
+    #     key: key
   resources:
     requests:
       cpu: 100m
       memory: 128Mi
     limits:
       cpu: "1"
-      memory: 512Mi
+      # 1Gi, not 512Mi: litellm:main OOMKills at startup under 512Mi (exit 137
+      # within ~5s), stalling the rollout so the pod never becomes Ready
+      # (ISI-7503/7504, deploy/base/litellm/litellm.yaml). Single source of
+      # truth for the gateway's memory ceiling.
+      memory: 1Gi
 
 # Booth web UI / API server (ISI-7340, ISI-7334 Phase 2) — the single front
 # door to the CRs. ON by default for real installs; disabled in

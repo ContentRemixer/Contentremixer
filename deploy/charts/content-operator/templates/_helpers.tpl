@@ -63,6 +63,43 @@ LiteLLM image.
 {{- end -}}
 
 {{/*
+LiteLLM config.yaml body rendered from .Values.litellm.models (STATIC path).
+Mirrors the design §7 shape produced by app/internal/litellm RenderYAML:
+api_key is env-indirected (os.environ/MODEL_KEY_<ALIAS>) — never a plaintext
+key — and general_settings carries default_model (the one entry with
+default: true) and, when a master-key secretRef is set, master_key as an env
+indirection too. Renders nothing when models is empty (DYNAMIC path: the
+ModelProfile controller owns litellm-config at runtime).
+*/}}
+{{- define "content-operator.litellmConfig" -}}
+{{- $default := "" -}}
+model_list:
+{{- range .Values.litellm.models }}
+  - model_name: {{ .litellmName }}
+    litellm_params:
+      model: {{ .provider }}/{{ .model }}
+{{- if .apiBase }}
+      api_base: {{ .apiBase }}
+{{- end }}
+{{- if .apiKeyRef }}
+      api_key: os.environ/MODEL_KEY_{{ .litellmName | upper | replace "-" "_" }}
+{{- end }}
+{{- if .default }}
+{{- $default = .litellmName }}
+{{- end }}
+{{- end }}
+{{- if or $default .Values.litellm.masterKeySecretRef.name }}
+general_settings:
+{{- if $default }}
+  default_model: {{ $default }}
+{{- end }}
+{{- if .Values.litellm.masterKeySecretRef.name }}
+  master_key: os.environ/LITELLM_MASTER_KEY
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Booth image.
 */}}
 {{- define "content-operator.boothImage" -}}

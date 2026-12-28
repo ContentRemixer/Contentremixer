@@ -1,0 +1,17 @@
+{{- if and .Values.litellm.enabled .Values.litellm.models }}
+# STATIC config path (ISI-8636): the litellm-config ConfigMap rendered from
+# .Values.litellm.models so the gateway pod is Ready at install with no
+# operator dependency. When litellm.models is empty this file renders nothing
+# and the ModelProfile controller owns litellm-config at runtime (DYNAMIC path).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.litellm.configMapName }}
+  namespace: {{ include "content-operator.namespace" . }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.litellm.name }}
+    {{- include "content-operator.labels" . | nindent 4 }}
+data:
+  config.yaml: |-
+    {{- include "content-operator.litellmConfig" . | nindent 4 }}
+{{- end }}

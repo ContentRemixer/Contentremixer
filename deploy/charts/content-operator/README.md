@@ -22,7 +22,7 @@ OCI chart publish (C5).
 
 - **cert-manager** — for the admission serving cert (`certManager.enabled`, on by default).
 - **kgateway + MetalLB** — only if `exposure.enabled=true`.
-- **Secrets created out-of-band** — `github-pat`, `github-webhook`, per-model API keys. Never in the repo/chart (design §8). See `../../README.md`.
+- **Secrets created out-of-band** — `github-pat`, `github-webhook`, booth's `booth-auth` + `pgvector-credentials`, and the LiteLLM per-model API keys (+ optional master key). Never in the repo/chart (design §8). See [LiteLLM gateway](#litellm-gateway) and `../../README.md`.
 
 ## Install
 
@@ -53,6 +53,8 @@ helm install cr deploy/charts/content-operator \
 | `rbac.create` / `serviceAccount.create` | `true` | RBAC + SA |
 | `certManager.enabled` | `true` | Issuer + admission serving Certificate |
 | `litellm.enabled` / `litellm.image.tag` | `true` / `main-v1.82.3` | LiteLLM gateway |
+| `litellm.models` | one `default` placeholder (override `apiBase`) | Model routing; renders `litellm-config` + `MODEL_KEY_*` env. `[]` → ModelProfile-controller (dynamic) path |
+| `litellm.masterKeySecretRef.name` | `""` (keyless) | Optional master-key Secret (secretKeyRef only — never plaintext) |
 | `booth.enabled` / `booth.image.tag` | `true` / `sha-e554c6631b6e` | Booth web UI / API (needs `booth-auth` + `pgvector-credentials` Secrets) |
 | `booth.insecureCookie` | `false` | Drop the session cookie Secure flag for plain-HTTP LAN exposure |
 | `exposure.enabled` | `false` | kgateway Gateway + HTTPRoute + cert (+ booth route when `booth.enabled`) |
@@ -88,6 +90,39 @@ kgateway + MetalLB Gateway/HTTPRoute/cert when enabled.
 > as `ci/ct-values.yaml` does) for a self-contained chart-test install. The
 > kustomize-vs-helm object count above is pre-existing drift (base also ships
 > postgres + booth + 7 CRDs) — WS-4 (ISI-8638) reconciles the full inventory.
+
+## LiteLLM gateway
+
+On by default (`litellm.enabled`). The gateway needs a `litellm-config`
+ConfigMap mounted at `/etc/litellm`, rendered by ONE of two mutually-exclusive
+paths — otherwise the pod stays **Pending**:
+
+- **Static (chart-rendered, default)** — `litellm.models` is non-empty, so the
+  chart renders `litellm-config` + the per-model `MODEL_KEY_*` env from the
+  values. The pod is **Ready at install** with no operator dependency (the
+  ModelProfile controller only reconciles once ModelProfile CRs exist, so it
+  stays dormant and never fights this config). The shipped default is a single
+  `default` placeholder — **real installs must override `litellm.models[].apiBase`**
+  and add `apiKeyRef`s for keyed providers.
+- **Dynamic (controller-rendered)** — set `litellm.models: []` to defer routing
+  to the ModelProfile controller; apply `ModelProfile` CRs out-of-band and it
+  renders `litellm-config` + env at runtime (matches the live k8squad reference).
+
+Do **not** use both: adding a ModelProfile while `litellm.models` is set makes
+the controller overwrite the chart-rendered ConfigMap and env.
+
+**Required out-of-band Secrets** (never in the repo — `secretKeyRef` only):
+
+```sh
+# One Secret per keyed provider referenced by litellm.models[].apiKeyRef:
+kubectl -n contentremixer create secret generic openai-apikey --from-literal=key=sk-...
+# Optional — only if litellm.masterKeySecretRef.name is set:
+kubectl -n contentremixer create secret generic litellm-master --from-literal=masterkey=...
+```
+
+A referenced-but-missing API-key Secret holds the pod in
+`CreateContainerConfigError` (fail-closed) — create the Secrets before install.
+Keyless backends (e.g. a local Ollama) omit `apiKeyRef` and need no Secret.
 
 ## Verify locally
 

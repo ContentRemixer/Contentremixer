@@ -7,6 +7,16 @@ Next steps:
   1. Create the out-of-band Secrets (never in the repo) — see deploy/README.md:
        kubectl -n {{ include "content-operator.namespace" . }} create secret generic github-pat     --from-literal=token=...
        kubectl -n {{ include "content-operator.namespace" . }} create secret generic github-webhook --from-literal=hmac=...
+{{- if .Values.litellm.enabled }}
+{{- range .Values.litellm.models }}
+{{- if .apiKeyRef }}
+       kubectl -n {{ include "content-operator.namespace" $ }} create secret generic {{ .apiKeyRef.name }} --from-literal={{ .apiKeyRef.key }}=...   # LiteLLM model "{{ .litellmName }}"
+{{- end }}
+{{- end }}
+{{- if .Values.litellm.masterKeySecretRef.name }}
+       kubectl -n {{ include "content-operator.namespace" . }} create secret generic {{ .Values.litellm.masterKeySecretRef.name }} --from-literal={{ .Values.litellm.masterKeySecretRef.key }}=...   # LiteLLM master key
+{{- end }}
+{{- end }}
   2. Check rollout:
        kubectl -n {{ include "content-operator.namespace" . }} rollout status deploy/{{ .Values.operator.name }}
 {{- if .Values.certManager.enabled }}

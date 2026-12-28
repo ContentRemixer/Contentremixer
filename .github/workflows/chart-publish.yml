@@ -73,10 +73,15 @@ jobs:
       # -- helm template | kubeconform schema validation ------------------------
       # Validate BOTH the default render and the fully-enabled render (exposure +
       # litellm) so optional templates are schema-checked too. Custom resources
-      # (CRDs, cert-manager Issuer/Certificate, kgateway Gateway/HTTPRoute) have
-      # no built-in schema -> -ignore-missing-schemas skips them rather than
-      # failing; -skip CustomResourceDefinition avoids re-validating the bundled
-      # CRD manifests against the apiextensions schema (helm already renders them).
+      # (CRDs, cert-manager Issuer/Certificate, kgateway Gateway/HTTPRoute) are
+      # -skip'ped explicitly: -ignore-missing-schemas only tolerates a 404, but
+      # cert-manager/gateway kinds DO have schemas in the yannh schema repo, so
+      # kubeconform tries to download them from raw.githubusercontent.com and a
+      # transient fetch failure there counts as a hard Error ("giving up after 3
+      # attempts"), reddening the job (ISI-8611). Skipping these custom kinds
+      # removes the network dependency entirely. -skip CustomResourceDefinition
+      # also avoids re-validating the bundled CRD manifests against the
+      # apiextensions schema (helm already renders them).
       - name: Install kubeconform
         run: |
           set -euo pipefail
@@ -94,7 +99,7 @@ jobs:
             helm template cr "${CHART_DIR}" --include-crds ${extra} \
               | kubeconform -strict -summary \
                   -kubernetes-version 1.29.0 \
-                  -skip CustomResourceDefinition \
+                  -skip CustomResourceDefinition,Certificate,Issuer,Gateway,HTTPRoute \
                   -ignore-missing-schemas
             echo "::endgroup::"
           done

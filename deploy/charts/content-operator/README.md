@@ -22,7 +22,7 @@ OCI chart publish (C5).
 
 - **cert-manager** — for the admission serving cert (`certManager.enabled`, on by default).
 - **kgateway + MetalLB** — only if `exposure.enabled=true`.
-- **Secrets created out-of-band** — `github-pat`, `github-webhook`, booth's `booth-auth` + `pgvector-credentials`, and the LiteLLM per-model API keys (+ optional master key). Never in the repo/chart (design §8). See [LiteLLM gateway](#litellm-gateway) and `../../README.md`.
+- **Secrets created out-of-band** — the GitHub App private key (`github-app`), booth's `booth-auth` + `pgvector-credentials`, and the LiteLLM per-model API keys (+ optional master key). Never in the repo/chart (design §8). The per-repo webhook HMAC is **not** a chart Secret — it lives in each `ReferenceRepo.spec.webhookSecretRef` (ISI-8630). See [Fresh install (app layer on)](#fresh-install-app-layer-on), [LiteLLM gateway](#litellm-gateway), and `../../README.md`.
 
 ## Install
 
@@ -41,6 +41,99 @@ helm install cr deploy/charts/content-operator \
 > and are not deleted on `helm uninstall` — manage CRD version bumps explicitly.
 > `helm template` omits them unless you pass `--include-crds`.
 
+## Fresh install (app layer on)
+
+The full path from an empty namespace to a working ContentRemixer — operator
+(with GitHub App integration) + a Ready LiteLLM + booth. Validated on a clean
+namespace against k8squad-test-137 (ISI-8639; evidence below). The app layer is
+**on by default** (`github.enabled`, `litellm.enabled`, `booth.enabled` all
+`true`), so a plain `helm install` brings everything up once its Secrets exist.
+
+### 1. Cluster prerequisites
+
+- **cert-manager** — the admission webhook's serving cert (`certManager.enabled`).
+- **A default StorageClass** — the booth corpus store (pgvector) claims a PVC.
+  Booth/pgvector is a companion the chart does not ship yet (base ships it; see
+  WS-4 / ISI-8638). Until then, apply `deploy/base/postgres/` (StatefulSet +
+  headless Service) into the install namespace so `pgvector.<ns>.svc` resolves.
+- **kgateway + MetalLB** — only for public GitHub delivery (`exposure.enabled=true`,
+  plus a pinned `exposure.address`). Off by default; see
+  [Equivalence with kustomize](#equivalence-with-kustomize) and `../../README.md`
+  ("Real github.com delivery").
+
+### 2. Out-of-band Secrets (names/keys only — NEVER commit values)
+
+Create these in the install namespace **before** `helm install`; the operator and
+booth fail closed (`CreateContainerConfigError` / crash-loop) until they exist.
+Generate every value from your secret manager — the repo ships shape-only
+examples in `deploy/secrets/*.example.yaml`.
+
+| Secret | Keys | Consumed by | Notes |
+|--------|------|-------------|-------|
+| `github-app` | `private-key` (PEM) | operator (`GITHUB_APP_PRIVATE_KEY`) | App **ID** is non-secret → `github.appId` value, not this Secret. Register the App, download the key once (`deploy/secrets/github-app.example.yaml`). Omit + set `github.enabled=false` for a no-GitHub install. |
+| `booth-auth` | `BOOTH_SESSION_KEY`, `BOOTH_ADMIN_USERNAME`, `BOOTH_ADMIN_BCRYPT_HASH` | booth | bcrypt user store (fail-closed). `BOOTH_SEED_DEVREL_*` optional. |
+| `pgvector-credentials` | `DSN` (+ `POSTGRES_USER`/`_PASSWORD`/`_DB` for the pgvector pod) | booth, pgvector | `DSN` → `postgres://…@pgvector.<ns>.svc:5432/<db>?sslmode=disable`. |
+| `<model>-apikey` | per `litellm.models[].apiKeyRef.key` | LiteLLM | One Secret per keyed provider. Keyless backends (local Ollama) need none. |
+
+```sh
+NS=contentremixer
+# GitHub App private key (PEM downloaded from the App's Credentials tab):
+kubectl -n $NS create secret generic github-app \
+  --from-file=private-key=/path/to/app-private-key.pem
+# Booth auth (session key >=32B; bcrypt hash cost 12):
+SESSION_KEY=$(openssl rand -base64 48)
+ADMIN_HASH=$(htpasswd -bnBC 12 "" '<password>' | tr -d ':\n' | sed 's/^\$2y/\$2a/')
+kubectl -n $NS create secret generic booth-auth \
+  --from-literal=BOOTH_SESSION_KEY="$SESSION_KEY" \
+  --from-literal=BOOTH_ADMIN_USERNAME=admin \
+  --from-literal=BOOTH_ADMIN_BCRYPT_HASH="$ADMIN_HASH"
+# pgvector DSN (password MUST equal the pgvector pod's POSTGRES_PASSWORD):
+kubectl -n $NS create secret generic pgvector-credentials \
+  --from-literal=POSTGRES_USER=contentremixer --from-literal=POSTGRES_DB=contentremixer \
+  --from-literal=POSTGRES_PASSWORD="$PGPASS" \
+  --from-literal=DSN="postgres://contentremixer:$PGPASS@pgvector.$NS.svc:5432/contentremixer?sslmode=disable"
+# Per-model key referenced by litellm.models[].apiKeyRef:
+kubectl -n $NS create secret generic openai-apikey --from-literal=key=sk-...
+```
+
+### 3. Install with the app layer on
+
+```sh
+# pgvector companion (until WS-4 folds it in):
+kubectl apply -n $NS -f deploy/base/postgres/
+
+helm install cr deploy/charts/content-operator --namespace $NS --create-namespace \
+  --set github.appId=<APP_ID> \
+  --set litellm.models[0].apiBase=<your OpenAI-compatible /v1 base>
+# (booth.insecureCookie=true for plain-HTTP LAN; exposure.enabled=true +
+#  exposure.address=<MetalLB IP> for public github.com delivery.)
+```
+
+Then watch the three Deployments reach Ready:
+
+```sh
+kubectl -n $NS rollout status deploy/contentremixer-operator
+kubectl -n $NS rollout status deploy/litellm
+kubectl -n $NS rollout status deploy/booth
+```
+
+### Validated (ISI-8639, k8squad-test-137, clean namespace)
+
+- `helm lint` clean; `helm template --include-crds` → 32 objects; `kubeconform
+  -strict` 16/0 invalid; `helm install --dry-run=server` accepted by the live API.
+- Live clean-namespace install: **litellm** `1/1` (`/health/liveliness` → *"I'm
+  alive!"*), **booth** `1/1` (`/readyz` → `200 ok`, SPA `/` → `200`; logs confirm
+  scraper-review + style-synth + promote wired through pgvector + LiteLLM),
+  **operator** Deployment carrying `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY`
+  (← `github-app`/`private-key`).
+- The GitHub App **runtime** E2E (App-JWT `GET /app` 200, install-token 201,
+  `issues.labeled` webhook → 200 + `contentremixer-recycler[bot]` ack) is proven
+  by the live install on this same cluster/image set (ISI-8628 / ISI-8630) — the
+  out-of-chart wiring this chart converges onto. On the shared demo-critical
+  cluster the validation ran the operator with `replicas=0` and `webhook.enabled=false`
+  (a second cluster-wide operator + `failurePolicy:Fail` webhook would gate the
+  live namespace's CR writes); a greenfield cluster runs the unscoped defaults.
+
 ## Key values
 
 | Key | Default | Purpose |
@@ -52,6 +145,7 @@ helm install cr deploy/charts/content-operator \
 | `namespace.create` | `true` | Emit the Namespace object |
 | `rbac.create` / `serviceAccount.create` | `true` | RBAC + SA |
 | `certManager.enabled` | `true` | Issuer + admission serving Certificate |
+| `github.enabled` / `github.appId` | `true` / `""` | GitHub App integration; wires `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` (from the `github-app` Secret, key `private-key`) into the operator |
 | `litellm.enabled` / `litellm.image.tag` | `true` / `main-v1.82.3` | LiteLLM gateway |
 | `litellm.models` | one `default` placeholder (override `apiBase`) | Model routing; renders `litellm-config` + `MODEL_KEY_*` env. `[]` → ModelProfile-controller (dynamic) path |
 | `litellm.masterKeySecretRef.name` | `""` (keyless) | Optional master-key Secret (secretKeyRef only — never plaintext) |

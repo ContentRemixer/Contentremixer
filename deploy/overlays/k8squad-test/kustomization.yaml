@@ -1160,4 +1160,23 @@ images:
     # plane boots and serves /spawn before raising FULFILL_CONCURRENCY to 4.
     # substrate-control-plane anon manifest HTTP 200 (multi-arch) MUST be
     # verified before this pin is applied live.
-    newTag: sha-0f12bfa7d7fe
+    #
+    # ISI-8694 (deploy ISI-8676, board-approved GO 2026-12-30 pre-freeze): bump
+    # 0f12bfa7d7fe -> e554c6631b6e and APPLY IT LIVE. This is the one gated
+    # core-component change that lights up the media-actor LLM span for the
+    # Dynatrace demo. The LIVE control plane was still sha-f7a0fea30102 — the
+    # main commit IMMEDIATELY BEFORE the ISI-8302 fix (5d0001a) — so Spawn()
+    # dropped the imageModel field and never injected MEDIA_IMAGE_MODEL/
+    # LITELLM_ENDPOINT into the actor Job, and the graphic skill always fell back
+    # to the captioned card (no LLM span). e554c6631b6e is the operator-aligned
+    # main-HEAD sha (zero operator<->CP skew: booth + content-operator are pinned
+    # to the same sha above), is strictly newer than 0f12bfa (carries the ISI-8301
+    # model seam + ISI-8337/8339/8340 substrate OTLP self-instrumentation that the
+    # OTEL_* env in the patch above activates). substrate-image-publish.yml anon
+    # manifest HTTP 200 (multi-arch) verified present before this pin. Rolled out
+    # live via `kubectl set image` + `kubectl set env LITELLM_ENDPOINT=...` (the
+    # ISI-8301 patch above already carries that env; only LITELLM_ENDPOINT was set
+    # imperatively, OTEL_* substrate env is deferred to the next full apply -k),
+    # rollout clean (1/1, 0 restarts). This pin makes `apply -k` reproduce the
+    # verified-live build instead of reverting to 0f12bfa.
+    newTag: sha-e554c6631b6e

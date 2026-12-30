@@ -18,6 +18,11 @@ COPY content/ content/
 # fulfill consumer and cmd/main.go now import it to record work-done facts at
 # pipeline transitions, so the package must be in the build context.
 COPY memkeys/ memkeys/
+# githubapp/ holds the public appauth App-token minter (app/githubapp/appauth,
+# ISI-8691 — promoted out of internal/ so booth can reuse it cross-module).
+# cmd/main.go + internal/githubapp import it, so the package must be in the
+# build context.
+COPY githubapp/ githubapp/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64     go build -a -ldflags "-X main.version=" -o manager cmd/main.go
 
 # Runtime: alpine instead of distroless/static (ISI-7191). The recycle

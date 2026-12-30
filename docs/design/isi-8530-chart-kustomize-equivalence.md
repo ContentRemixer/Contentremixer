@@ -107,3 +107,15 @@ initContainer, `BOOTH_SCRAPER_IMAGE` — **is present and matches** the overlay
 (the preset supplies the deployment-specific values through `operator.extraEnv` /
 `booth.extraEnv` / `operator.skillSeed`). The chart therefore installs a working
 content-remixer with no loss of Layer-B capability.
+
+**`BOOTH_GITHUB_TOKEN` — overlay-only residual (ISI-8679).** The k8squad-test
+overlay wires `BOOTH_GITHUB_TOKEN` (optional secretKeyRef on the out-of-band
+`booth-github-token` Secret) onto the booth Deployment so booth's DraftGate /
+dual-approval reflector mount the review→validate→PR terminal actions
+(`POST /v1/content/{id}/publish`, `POST /v1/approve`). The generic
+content-remixer chart leaves the publisher credential to a per-deploy value and
+does not render the env in the k8squad preset, so it reads as an overlay-only
+residual in the golden baseline — the same class as `BOOTH_SCRAPER_IMAGE` /
+`MEDIA_ACTOR_IMAGE`. `optional: true` keeps both sides degrade-never when the
+Secret is absent. The equivalent first-class knob lives on the `content-operator`
+chart (`booth.githubToken.*`); durable token refresh is tracked in ISI-8682.

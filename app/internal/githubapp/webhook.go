@@ -63,6 +63,11 @@ type Server struct {
 	// ReferenceRepos that omit spec.tokenRef (ISI-7836). When a repo has a
 	// tokenRef the PAT still wins; AppTokens is the no-PAT fallback.
 	AppTokens InstallationTokenSource
+	// Personas, when non-nil, resolves a route's bound DevRelPersona to its
+	// owner subject (ISI-8689 Gap A), making that route's run DevRel-scoped.
+	// nil (or an unresolved persona) leaves the run platform-owned, so routes
+	// with no persona binding are byte-for-byte unchanged.
+	Personas PersonaOwnerResolver
 
 	// runs is the enqueue built from Runner in Start; tests may pre-set it.
 	runs *runQueue
@@ -293,14 +298,31 @@ func (s *Server) handleIssues(ctx context.Context, w http.ResponseWriter, r *htt
 	if s.runs != nil {
 		sourcePath, notes := issueFormBody(ev.Issue.Body)
 		for _, route := range matched {
+			// DevRel-scoped run (ISI-8689 Gap A): a route bound to a persona
+			// resolves that persona's owner subject so the terminus can honour
+			// its cross-repo delivery route (ISI-8059). The owner always comes
+			// from the live persona CR — the admin-controlled label only names
+			// it — so this cannot act as an arbitrary owner. Any degrade (no
+			// resolver, missing/unreadable persona) leaves the run platform-owned.
+			var ownerSubject, personaName string
+			if route.Persona != "" && s.Personas != nil {
+				if sub, ok := s.Personas.OwnerSubject(ctx, route.Persona); ok {
+					ownerSubject, personaName = sub, route.Persona
+				} else {
+					log.Info("devrel recycle: persona unresolved, running platform-owned",
+						"repo", repoCR.Spec.Repo, "issue", ev.Issue.Number, "persona", route.Persona)
+				}
+			}
 			req := RouteRequest{
-				Repo:        repoCR.Spec.Repo,
-				IssueNumber: ev.Issue.Number,
-				Token:       token,
-				Route:       route,
-				SourcePath:  sourcePath,
-				Notes:       notes,
-				PRTarget:    repoCR.Spec.PRTarget,
+				Repo:         repoCR.Spec.Repo,
+				IssueNumber:  ev.Issue.Number,
+				Token:        token,
+				Route:        route,
+				SourcePath:   sourcePath,
+				Notes:        notes,
+				PRTarget:     repoCR.Spec.PRTarget,
+				OwnerSubject: ownerSubject,
+				PersonaName:  personaName,
 			}
 			if !s.runs.enqueue(req) {
 				// Queue full: answer 503 so GitHub redelivers instead of

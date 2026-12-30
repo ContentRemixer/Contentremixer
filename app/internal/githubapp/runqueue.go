@@ -39,6 +39,12 @@ type RouteRequest struct {
 	Notes string
 	// PRTarget mirrors the ReferenceRepo spec.prTarget.
 	PRTarget contentremixerv1alpha1.PRTargetSpec
+	// OwnerSubject and PersonaName make this run DevRel-scoped (ISI-8689 Gap A):
+	// resolved at enqueue from the route's bound DevRelPersona (the webhook
+	// reads the persona's spec.owner.subject). Both empty => platform-owned, so
+	// the WorkOrder MemoryRef stays zero and recycle:blog is byte-for-byte.
+	OwnerSubject string
+	PersonaName  string
 }
 
 // RouteRunner executes one enqueued route end-to-end (the analyzer → writer

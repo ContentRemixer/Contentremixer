@@ -356,7 +356,7 @@
              path: /
 --- overlay:Deployment/contentremixer/booth
 +++ chart:Deployment/contentremixer/booth
-@@ -88,16 +88,10 @@
+@@ -88,30 +88,10 @@
                key: apikey
                name: litellm-credentials
                optional: true
@@ -366,16 +366,30 @@
 -              key: BOOTH_GITHUB_TOKEN
 -              name: booth-github-token
 -              optional: true
+-        - name: GITHUB_APP_ID
+-          valueFrom:
+-            secretKeyRef:
+-              key: app-id
+-              name: github-app
+-              optional: true
+-        - name: GITHUB_APP_PRIVATE_KEY
+-          valueFrom:
+-            secretKeyRef:
+-              key: private-key
+-              name: github-app
+-              optional: true
 +        - name: BOOTH_SCRAPER_IMAGE
 +          value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
          - name: BOOTH_INSECURE_COOKIE
            value: 'true'
 -        - name: BOOTH_SCRAPER_IMAGE
 -          value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+-        - name: BOOTH_GITHUB_INSTALL_MAP
+-          value: ContentRemixer=188677949,isItObservable=198953779
          - name: OTEL_EXPORTER_OTLP_ENDPOINT
            value: http://otel-collector.contentremixer.svc.cluster.local:4317
          - name: OTEL_EXPORTER_OTLP_PROTOCOL
-@@ -107,6 +101,7 @@
+@@ -121,6 +101,7 @@
          - name: OTEL_RESOURCE_ATTRIBUTES
            value: service.namespace=contentremixer,deployment.environment=k8squad-test
          image: ghcr.io/contentremixer/booth:<pinned>
@@ -392,7 +406,7 @@
 -        - name: SUBSTRATE_ENDPOINT
 -          value: http://substrate-agentgateway.contentremixer.svc.cluster.local
 -        - name: MEDIA_ACTOR_IMAGE
--          value: ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a
+-          value: ghcr.io/contentremixer/media-actor@sha256:6230dcbf2a68ff0e833732868b03d6761bf1a53e01e9daa592b7134a6914346e
 -        - name: MEDIA_IMAGE_MODEL
 -          value: default
 -        - name: FULFILL_CONCURRENCY

@@ -30,12 +30,12 @@ import (
 
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/internal/controller"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
 	"github.com/ContentRemixer/Contentremixer/app/internal/execmem"
 	"github.com/ContentRemixer/Contentremixer/app/internal/fulfill"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp"
-	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/internal/litellm"
 	"github.com/ContentRemixer/Contentremixer/app/internal/otelinit"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/analyzer"
@@ -94,9 +94,16 @@ func (a recycleRunner) RunRoute(ctx context.Context, req githubapp.RouteRequest)
 		},
 		Skill:         req.Route.Skill,
 		ActorTemplate: req.Route.ActorTemplate,
-		// MemoryRef stays empty here: the pre-seam path never set
-		// Owner/Persona on the RunContext, so recycle:blog is byte-for-byte
-		// unchanged. Persona conditioning remains the writer's concern.
+		// MemoryRef is set only for a DevRel-scoped run (ISI-8689 Gap A): the
+		// webhook resolved the route's bound persona to its owner subject. For a
+		// platform-owned run both are empty, so this is the zero MemoryRef the
+		// pre-seam path produced and recycle:blog stays byte-for-byte unchanged.
+		// The owner/persona flow to the deposit terminus's RouteResolver
+		// (ISI-8059), which stamps the cross-repo destination.
+		MemoryRef: dispatch.MemoryRef{
+			Owner:   contentremixerv1alpha1.OwnerRef{Subject: req.OwnerSubject},
+			Persona: req.PersonaName,
+		},
 	}
 	runtime, err := a.dispatcher.Dispatch(ctx, wo)
 	if err != nil {
@@ -321,6 +328,18 @@ func main() {
 	// routes also execute the recycle pipeline (E–H: analyzer → writer →
 	// checker → PR assembly) on the run worker.
 	ghServer := &githubapp.Server{Addr: githubWebhookAddr, Client: mgr.GetClient()}
+	// DevRel-scoped recycle (ISI-8689 Gap A): resolve a route's bound persona to
+	// its owner subject off the same persona namespace the writer conditioner and
+	// delivery-route resolver use. A route with no persona binding stays
+	// platform-owned, so this is inert for recycle:blog. No namespace => unwired
+	// (every route platform-owned), the fail-safe default.
+	if nsForPersona := personaNamespace; nsForPersona != "" || os.Getenv("POD_NAMESPACE") != "" {
+		if nsForPersona == "" {
+			nsForPersona = os.Getenv("POD_NAMESPACE")
+		}
+		ghServer.Personas = &githubapp.CRPersonaOwnerResolver{Reader: mgr.GetClient(), Namespace: nsForPersona}
+		setupLog.Info("devrel-scoped recycle enabled", "personaNamespace", nsForPersona)
+	}
 	// GitHub App auth (ISI-7836): when the github-app Secret is projected
 	// (GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY), mint installation tokens for
 	// ReferenceRepos that omit spec.tokenRef. Configured-but-invalid fails loud;

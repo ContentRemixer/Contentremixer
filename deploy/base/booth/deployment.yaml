@@ -184,11 +184,34 @@ spec:
             # in the out-of-band `booth-github-token` Secret — NEVER in the repo.
             # App installation tokens expire after 1h; see ISI-8679 for the
             # refresh story (re-mint + rollout restart, or booth self-minting).
+            # This single-token PAT is also the fallback for the ISI-8690/8691
+            # GitHub App → routing publisher env below.
             - name: BOOTH_GITHUB_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: booth-github-token
                   key: BOOTH_GITHUB_TOKEN
+                  optional: true
+            # GitHub App → routing publisher (ISI-8690 / ISI-8691). When the
+            # github-app Secret is present AND BOOTH_GITHUB_INSTALL_MAP is set
+            # (owner→installationID, wired per-overlay), booth mints a
+            # per-destination-owner installation token for the approval→publish
+            # path (approve.routingPublisher), unlocking cross-org publish.
+            # Both keys optional:true + install map per-overlay, so booth boots
+            # UNCHANGED when absent and falls back to the single BOOTH_GITHUB_TOKEN
+            # PAT. Identical Secret shape to the operator (keys app-id/private-key).
+            # Inert on booth images built before ISI-8691 (PR #337) lands.
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: app-id
+                  optional: true
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: private-key
                   optional: true
             # NB: BOOTH_SCRAPER_IMAGE intentionally unset while the scrape-job
             # image has no published ref — the launcher refuses with a clear

@@ -268,9 +268,31 @@ booth:
   # a GitHub App installation token (minted from the `github-app` Secret, App
   # 5934686) or a fine-grained PAT with contents:write + pull_requests:write on
   # the target repo(s). App installation tokens expire after 1h (ISI-8679).
+  # This single-token PAT is also the fallback for the ISI-8690/8691 routing
+  # publisher (`booth.github` below).
   githubToken:
     secretName: ""
     secretKey: BOOTH_GITHUB_TOKEN
+  # -- GitHub App → routing publisher for the approval→publish path
+  # (ISI-8690 / ISI-8691). When appSecretName resolves an App id + PEM AND
+  # installMap is non-empty, booth mints a per-destination-owner installation
+  # token (approve.routingPublisher), unlocking cross-org publish. Both App keys
+  # are projected optional:true, so booth boots UNCHANGED when the Secret is
+  # absent and falls back to the single BOOTH_GITHUB_TOKEN PAT (set via extraEnv).
+  # Inert on booth images built before ISI-8691 (PR #337) lands.
+  github:
+    # -- Secret holding the GitHub App id + PEM. Identical shape to the operator
+    # (keys app-id / private-key). Empty => App env not wired (PAT-only).
+    appSecretName: github-app
+    appIdKey: app-id
+    privateKeyKey: private-key
+    # -- owner→installationID map, comma-separated. REQUIRED to activate the App
+    # publisher (empty => booth logs + falls back to PAT). Cross-org example:
+    # "ContentRemixer=188677949,isItObservable=198953779".
+    installMap: ""
+    # -- REST base override (optional). When set, also pins the App token-exchange
+    # base. Empty => api.github.com.
+    apiUrl: ""
   # -- Extra env vars appended to the booth container.
   extraEnv: []
   podSecurityContext:

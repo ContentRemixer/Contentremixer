@@ -19,8 +19,14 @@
 //  3. Cache per installation until shortly before expiry so steady-state
 //     deliveries do not re-mint on every event.
 //
-// Stdlib only (crypto/rsa + encoding/json), consistent with the rest of
-// internal/githubapp — the handful of calls here does not justify a dependency.
+// Stdlib only (crypto/rsa + encoding/json) — the handful of calls here does not
+// justify a dependency.
+//
+// This package is deliberately public (not under app/internal) because the
+// minting capability is shared infrastructure: the operator uses it for the
+// recycle pipeline, and Booth — a separate module wired via the go.mod replace
+// directive — reuses the SAME Minter to open cross-repo publish PRs under the
+// right installation (ISI-8691), rather than reimplementing JWT/token exchange.
 package appauth
 
 import (

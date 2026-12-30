@@ -99,6 +99,7 @@ remaining difference falls into one of these classes:
 | Comment stripping | both collector ConfigMaps + the skill-seed init script | Helm renders the config/script bodies without the overlay's inline `#` comments. The executable content is identical. |
 | Env ordering | booth / operator containers | `extraEnv` appends after the chart's owned env; the overlay interleaves. Same vars, different order. |
 | **Sanctioned rev2 deltas** | `otel-collector-ingress` NetworkPolicy; operator env | The collector NP drops the removed `substrate-control-plane` producer. The operator loses `SUBSTRATE_ENDPOINT` / `MEDIA_ACTOR_IMAGE` / `MEDIA_IMAGE_MODEL` / `FULFILL_CONCURRENCY` / `DISPATCH_BACKEND` — the media/substrate dispatch env, relocated to the gated `agentSubstrate.*` seam (ISI-8430). `DISPATCH_BACKEND=agentsubstrate` (ISI-8612) GitOps-persists the ISI-8602 WS-7 flip on the k8squad-test overlay; the chart selects the backend declaratively through the gated seam rather than a raw env, so it stays an overlay-only residual here. These are the intended consequence of removing the in-house substrate-control-plane. |
+| Booth GitHub App publisher env (ISI-8690) | `booth` Deployment | The overlay adds `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` (from the `github-app` Secret, `optional:true`) + `BOOTH_GITHUB_INSTALL_MAP` so booth can mint per-destination App installation tokens and publish cross-org (`isItObservable/isitobservable-website`). This wiring landed on the base/overlay + the `content-operator` chart (today's deploy path); the rev2 `content-remixer` chart does not yet expose a `booth.github.*` seam, so the env is an overlay-only residual. All three are gracefully inert when absent (booth falls back to the single `BOOTH_GITHUB_TOKEN`), so the chart still installs a working booth. Chart-side parity is a roadmap follow-up; cross-org publish is best-effort per ISI-8677. |
 
 All first-party connection env the operator and booth need to run — `PGVECTOR_DSN`,
 `LITELLM_ENDPOINT` / `LITELLM_DEFAULT_MODEL` / `LITELLM_API_KEY`, the `OTEL_*`
@@ -119,3 +120,23 @@ residual in the golden baseline — the same class as `BOOTH_SCRAPER_IMAGE` /
 `MEDIA_ACTOR_IMAGE`. `optional: true` keeps both sides degrade-never when the
 Secret is absent. The equivalent first-class knob lives on the `content-operator`
 chart (`booth.githubToken.*`); durable token refresh is tracked in ISI-8682.
+
+## Golden regeneration history
+
+- **2026-12-30 (ISI-8680 / ISI-8683).** The overlay's operator `MEDIA_ACTOR_IMAGE`
+  was bumped from the graphic-only build (`sha256:1350209e…`) to the post-exit-fix
+  video runtime (`sha256:6230dcbf…`, tag `sha-f43ec3c6be8d`). That value is an
+  overlay-only residual (the chart relocates it to the gated `agentSubstrate.*`
+  ActorTemplate seam, see the *Sanctioned rev2 deltas* row), so the change is a
+  single-line digest update inside the documented residual block. Inventory parity
+  is unchanged (helm=43, overlay=43). Golden regenerated with `--write-golden`; the
+  only resulting diff is that one `MEDIA_ACTOR_IMAGE` value line.
+- **2026-12-30 (ISI-8679).** The overlay's booth Deployment gained
+  `BOOTH_GITHUB_TOKEN` (publisher credential, see the residual note above),
+  merged on top of the ISI-8690/8691 booth `GITHUB_APP_ID` /
+  `GITHUB_APP_PRIVATE_KEY` env (PR #338). The generic chart does not render any
+  of these on booth under the k8squad preset (the preset runs the operator
+  PAT-only, so no `github-app` env on either side), so all three are overlay-only
+  residual lines in the booth Deployment diff. Inventory parity is unchanged
+  (helm=43, overlay=43). Golden regenerated with `--write-golden` (396 residual
+  lines).

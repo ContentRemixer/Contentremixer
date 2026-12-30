@@ -33,6 +33,10 @@ type Route struct {
 	// strategy by (explicit route.actorTemplate or the OutputFormat default):
 	// "content" | "media" (ADR-3).
 	ActorTemplate string
+	// Persona is the DevRelPersona this label binds to (ISI-8689 Gap A), copied
+	// verbatim from the LabelRoute — the label string is never parsed for it.
+	// Empty => the run is platform-owned (recycle:blog byte-for-byte).
+	Persona string
 }
 
 // Resolve maps an issue's labels to pipeline routes using the repo CR's
@@ -72,6 +76,7 @@ func Resolve(repoCR *contentremixerv1alpha1.ReferenceRepo, issueLabels []string)
 				OutputFormat:  rt.OutputFormat,
 				Skill:         rt.EffectiveSkill(),
 				ActorTemplate: rt.EffectiveActorTemplate(),
+				Persona:       rt.Persona,
 			})
 		} else {
 			unmapped = append(unmapped, label)

@@ -100,6 +100,18 @@ type LabelRoute struct {
 	// +kubebuilder:validation:Enum=content;media
 	// +optional
 	ActorTemplate string `json:"actorTemplate,omitempty"`
+
+	// Persona optionally binds this label to a DevRelPersona (ISI-8689 Gap A),
+	// making a run of this route DevRel-scoped instead of platform-owned: the
+	// webhook resolves the named persona's owner subject and stamps both onto
+	// the WorkOrder MemoryRef, so the recycle terminus resolves that persona's
+	// spec.deliveryRoutes (ISI-8059) and can deposit a draft to a cross-repo
+	// destination. Admin-controlled (it lives in the ReferenceRepo, not the
+	// issue), so an issue author cannot act as an arbitrary persona's owner.
+	// Omitted => the run stays platform-owned and same-repo, byte-for-byte as
+	// before (recycle:blog is unchanged).
+	// +optional
+	Persona string `json:"persona,omitempty"`
 }
 
 // Actor templates (ADR-3): specialization is by runtime footprint, not by

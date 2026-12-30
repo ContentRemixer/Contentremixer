@@ -30,12 +30,12 @@ import (
 
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
+	"github.com/ContentRemixer/Contentremixer/app/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/internal/controller"
 	"github.com/ContentRemixer/Contentremixer/app/internal/dispatch"
 	"github.com/ContentRemixer/Contentremixer/app/internal/execmem"
 	"github.com/ContentRemixer/Contentremixer/app/internal/fulfill"
 	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp"
-	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/internal/litellm"
 	"github.com/ContentRemixer/Contentremixer/app/internal/otelinit"
 	"github.com/ContentRemixer/Contentremixer/app/internal/pipeline/analyzer"

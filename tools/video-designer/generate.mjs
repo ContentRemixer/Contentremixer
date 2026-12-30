@@ -161,8 +161,28 @@ async function main() {
 
 // Only run the CLI when executed directly, not when imported by tests.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  main().catch((err) => {
-    console.error("[video-designer] FAILED:", err.message);
-    process.exit(1);
-  });
+  main().then(
+    () => {
+      // AD-1 "only then may the caller exit 0": main() has resolved, so run()
+      // published the asset AND the result POST returned 2xx AND the OTEL
+      // shutdown() force-flush in main()'s finally has completed. Exit 0
+      // EXPLICITLY rather than waiting for the event loop to drain.
+      //
+      // ISI-8683: unlike graphic's generate.mjs (which drains and exits on its
+      // own), the video render/publish path leaves a keep-alive handle open
+      // after a successful report — an undici socket pooled by the result-POST
+      // fetch (and/or a timer on the ffmpeg/manifest path). With nothing to
+      // drain it, the node process stayed Running for the full
+      // activeDeadlineSeconds (1800s) → DeadlineExceeded → backoff → requeue
+      // loop, so a kind=video request rendered + reported 200 but NEVER reached
+      // `delivered`. An explicit exit(0) on the success path guarantees a
+      // terminal Job regardless of any stray keep-alive handle, mirroring the
+      // exit(1) on the failure path below.
+      process.exit(0);
+    },
+    (err) => {
+      console.error("[video-designer] FAILED:", err.message);
+      process.exit(1);
+    },
+  );
 }

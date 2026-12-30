@@ -196,6 +196,23 @@ spec:
                   name: {{ .Values.booth.litellmSecretName }}
                   key: apikey
                   optional: true
+            {{- if .Values.booth.githubToken.secretName }}
+            # GitHub publisher token (ISI-8679). Mounts the approval→publish
+            # terminal action (POST /v1/content/{id}/publish, ISI-7970 C3) and
+            # the dual-approval reflector (POST /v1/approve). WITHOUT it booth
+            # logs "approval→publish disabled: BOOTH_GITHUB_TOKEN not set" and
+            # POST .../publish falls through to the SPA index.html (unmounted).
+            # optional:true = degrade-never when the Secret is absent. The token
+            # is an App installation token (minted from `github-app`) or a
+            # fine-grained PAT with contents:write + pull_requests:write on the
+            # target repo(s). OUT-OF-BAND Secret — NEVER shipped by this chart.
+            - name: BOOTH_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.booth.githubToken.secretName | quote }}
+                  key: {{ .Values.booth.githubToken.secretKey | quote }}
+                  optional: true
+            {{- end }}
             {{- if .Values.booth.insecureCookie }}
             # Plain-HTTP LAN exposure: drop the session cookie's Secure flag so
             # the browser stores it over http:// (overlay-equivalent knob).

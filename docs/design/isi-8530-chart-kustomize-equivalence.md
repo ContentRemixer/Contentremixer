@@ -109,6 +109,18 @@ initContainer, `BOOTH_SCRAPER_IMAGE` — **is present and matches** the overlay
 `booth.extraEnv` / `operator.skillSeed`). The chart therefore installs a working
 content-remixer with no loss of Layer-B capability.
 
+**`BOOTH_GITHUB_TOKEN` — overlay-only residual (ISI-8679).** The k8squad-test
+overlay wires `BOOTH_GITHUB_TOKEN` (optional secretKeyRef on the out-of-band
+`booth-github-token` Secret) onto the booth Deployment so booth's DraftGate /
+dual-approval reflector mount the review→validate→PR terminal actions
+(`POST /v1/content/{id}/publish`, `POST /v1/approve`). The generic
+content-remixer chart leaves the publisher credential to a per-deploy value and
+does not render the env in the k8squad preset, so it reads as an overlay-only
+residual in the golden baseline — the same class as `BOOTH_SCRAPER_IMAGE` /
+`MEDIA_ACTOR_IMAGE`. `optional: true` keeps both sides degrade-never when the
+Secret is absent. The equivalent first-class knob lives on the `content-operator`
+chart (`booth.githubToken.*`); durable token refresh is tracked in ISI-8682.
+
 ## Golden regeneration history
 
 - **2026-12-30 (ISI-8680 / ISI-8683).** The overlay's operator `MEDIA_ACTOR_IMAGE`
@@ -119,3 +131,12 @@ content-remixer with no loss of Layer-B capability.
   single-line digest update inside the documented residual block. Inventory parity
   is unchanged (helm=43, overlay=43). Golden regenerated with `--write-golden`; the
   only resulting diff is that one `MEDIA_ACTOR_IMAGE` value line.
+- **2026-12-30 (ISI-8679).** The overlay's booth Deployment gained
+  `BOOTH_GITHUB_TOKEN` (publisher credential, see the residual note above),
+  merged on top of the ISI-8690/8691 booth `GITHUB_APP_ID` /
+  `GITHUB_APP_PRIVATE_KEY` env (PR #338). The generic chart does not render any
+  of these on booth under the k8squad preset (the preset runs the operator
+  PAT-only, so no `github-app` env on either side), so all three are overlay-only
+  residual lines in the booth Deployment diff. Inventory parity is unchanged
+  (helm=43, overlay=43). Golden regenerated with `--write-golden` (396 residual
+  lines).

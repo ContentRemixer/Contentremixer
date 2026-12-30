@@ -169,6 +169,29 @@ spec:
                   name: litellm-credentials
                   key: apikey
                   optional: true
+            # GitHub publisher token (ISI-8679). Enables the approval→publish
+            # terminal action (POST /v1/content/{id}/publish, ISI-7970 C3) AND
+            # the dual-approval reflector (POST /v1/approve, ISI-7153): booth's
+            # DraftGate/Reflector open the PR on the draft's targetRepo with this
+            # token. WITHOUT it both routes stay UNMOUNTED (booth logs
+            # "approval→publish disabled: BOOTH_GITHUB_TOKEN not set") and
+            # POST .../publish falls through to the SPA index.html.
+            # optional:true = degrade-never: installs with no publisher Secret
+            # boot unchanged with the publish/approve routes simply absent.
+            # The token is a GitHub App installation token (App 5934686, minted
+            # from the `github-app` Secret) or a fine-grained PAT with
+            # contents:write + pull_requests:write on the target repo(s). Lives
+            # in the out-of-band `booth-github-token` Secret — NEVER in the repo.
+            # App installation tokens expire after 1h; see ISI-8679 for the
+            # refresh story (re-mint + rollout restart, or booth self-minting).
+            # This single-token PAT is also the fallback for the ISI-8690/8691
+            # GitHub App → routing publisher env below.
+            - name: BOOTH_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: booth-github-token
+                  key: BOOTH_GITHUB_TOKEN
+                  optional: true
             # GitHub App → routing publisher (ISI-8690 / ISI-8691). When the
             # github-app Secret is present AND BOOTH_GITHUB_INSTALL_MAP is set
             # (owner→installationID, wired per-overlay), booth mints a

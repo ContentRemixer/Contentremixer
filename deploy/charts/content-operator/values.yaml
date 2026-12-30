@@ -260,6 +260,19 @@ booth:
   # -- scrape-job image for the launcher. Empty = the launcher refuses at Launch
   # with a clear error (list/approve flows still work). Set to a ghcr.io sha tag.
   scraperImage: ""
+  # -- GitHub publisher token (ISI-8679). Mounts the approval→publish terminal
+  # action (POST /v1/content/{id}/publish, ISI-7970 C3) + the dual-approval
+  # reflector (POST /v1/approve). `secretName` empty (default) = both routes
+  # stay UNMOUNTED (booth logs "approval→publish disabled"). Set `secretName`
+  # to wire BOOTH_GITHUB_TOKEN from an OUT-OF-BAND Secret (NEVER plaintext) —
+  # a GitHub App installation token (minted from the `github-app` Secret, App
+  # 5934686) or a fine-grained PAT with contents:write + pull_requests:write on
+  # the target repo(s). App installation tokens expire after 1h (ISI-8679).
+  # This single-token PAT is also the fallback for the ISI-8690/8691 routing
+  # publisher (`booth.github` below).
+  githubToken:
+    secretName: ""
+    secretKey: BOOTH_GITHUB_TOKEN
   # -- GitHub App → routing publisher for the approval→publish path
   # (ISI-8690 / ISI-8691). When appSecretName resolves an App id + PEM AND
   # installMap is non-empty, booth mints a per-destination-owner installation

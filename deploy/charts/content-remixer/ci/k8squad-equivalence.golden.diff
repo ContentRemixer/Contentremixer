@@ -356,10 +356,16 @@
              path: /
 --- overlay:Deployment/contentremixer/booth
 +++ chart:Deployment/contentremixer/booth
-@@ -88,24 +88,10 @@
+@@ -88,30 +88,10 @@
                key: apikey
                name: litellm-credentials
                optional: true
+-        - name: BOOTH_GITHUB_TOKEN
+-          valueFrom:
+-            secretKeyRef:
+-              key: BOOTH_GITHUB_TOKEN
+-              name: booth-github-token
+-              optional: true
 -        - name: GITHUB_APP_ID
 -          valueFrom:
 -            secretKeyRef:
@@ -383,7 +389,7 @@
          - name: OTEL_EXPORTER_OTLP_ENDPOINT
            value: http://otel-collector.contentremixer.svc.cluster.local:4317
          - name: OTEL_EXPORTER_OTLP_PROTOCOL
-@@ -115,6 +101,7 @@
+@@ -121,6 +101,7 @@
          - name: OTEL_RESOURCE_ATTRIBUTES
            value: service.namespace=contentremixer,deployment.environment=k8squad-test
          image: ghcr.io/contentremixer/booth:<pinned>

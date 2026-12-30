@@ -203,12 +203,23 @@ patches:
           #     flip this value back to the control-plane Service DNS to restore
           #     the direct hop with zero other changes. The Service listens on :80
           #     and forwards to agentgateway :8080.
-          #   - MEDIA_ACTOR_IMAGE: ISI-8301 (deploy ISI-8293/WS-B1) bumps the
-          #     Graphic Designer image from the ISI-8177 captioned-card build
-          #     (sha256:64267dd2…) to the ISI-8298 model-backed generator
-          #     sha-51e45bba92a4 / sha256:1350209e… (LLM→SVG via svggen). Digest-
+          #   - MEDIA_ACTOR_IMAGE: ISI-8680 (fixes ISI-8677 C3) bumps the fat
+          #     media runtime from the graphic-ONLY build (sha-51e45bba92a4 /
+          #     sha256:1350209e…, which predates the Video Creator runtime and had
+          #     NO `video-designer` entrypoint case → every `kind=video` actor Job
+          #     failed `unknown ACTOR_SKILL='video-designer'`) to sha-0ec155163ced
+          #     / sha256:ea015de0… — the newest main build (merge of PR #322,
+          #     descendant of the ISI-8360/8363/8364 video merges PR#274/#275/#276).
+          #     That image bakes the full ISI-8354 runtime: Chromium + ffmpeg +
+          #     tools/video-designer/{assemble,generate}.mjs, and its entrypoint.sh
+          #     dispatches BOTH `graphic` and `video-designer`. So this single pin
+          #     fixes video WITHOUT regressing the working graphic path. Digest-
           #     pinned so the dispatched actor Job is immutable; the multi-arch
-          #     index was verified (anon manifest HTTP 200) before this pin.
+          #     OCI index (linux/amd64 + linux/arm64) was verified anonymously
+          #     (manifest HTTP 200) before this pin. Dispatched actor Jobs read
+          #     this env at spawn, so bumping the operator alone is sufficient
+          #     (no booth change). Applied live via `kubectl set env` + rollout
+          #     first; this persists it so `apply -k` reproduces the verified state.
           #   - MEDIA_IMAGE_MODEL: ISI-8302 seam — the LiteLLM chat alias the
           #     generator renders the SVG through. Set to `default` (the served
           #     chat route). Empty keeps the skill on the captioned-card fallback,
@@ -217,7 +228,7 @@ patches:
           - name: SUBSTRATE_ENDPOINT
             value: "http://substrate-agentgateway.contentremixer.svc.cluster.local"
           - name: MEDIA_ACTOR_IMAGE
-            value: "ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a"
+            value: "ghcr.io/contentremixer/media-actor@sha256:ea015de03daf8e686b33273c8b7844e2175da78e0e93ab90f1418402f7b30873"
           - name: MEDIA_IMAGE_MODEL
             value: "default"
           # ISI-8426 (follow-up to ISI-8425/ISI-8422): persist the fulfillment

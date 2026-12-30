@@ -227,8 +227,18 @@ patches:
           #     are injected by the operator (ISI-8302) alongside it.
           - name: SUBSTRATE_ENDPOINT
             value: "http://substrate-agentgateway.contentremixer.svc.cluster.local"
+          #   - ISI-8683 (post-fix): the sha256:ea015de0… build rendered video
+          #     but its actor process never exited after reporting result (no
+          #     explicit process.exit — a keep-alive handle on the video path
+          #     kept node Running to activeDeadlineSeconds → requeue loop, so a
+          #     rendered+reported request never flipped to `delivered`). ISI-8685
+          #     (PR #335, main f43ec3c) adds the explicit exit; the rebuilt image
+          #     sha-f43ec3c6be8d / sha256:6230dcbf… is pinned here. PROVEN on
+          #     k8squad-test-137: a kind=video request completed its actor Job in
+          #     28s (vs the prior 1800s DeadlineExceeded hang) and reached
+          #     `delivered` with a real 51202B 1920x1080 h264 MP4 + poster.
           - name: MEDIA_ACTOR_IMAGE
-            value: "ghcr.io/contentremixer/media-actor@sha256:ea015de03daf8e686b33273c8b7844e2175da78e0e93ab90f1418402f7b30873"
+            value: "ghcr.io/contentremixer/media-actor@sha256:6230dcbf2a68ff0e833732868b03d6761bf1a53e01e9daa592b7134a6914346e"
           - name: MEDIA_IMAGE_MODEL
             value: "default"
           # ISI-8426 (follow-up to ISI-8425/ISI-8422): persist the fulfillment

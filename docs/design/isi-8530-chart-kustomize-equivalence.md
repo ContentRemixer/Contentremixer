@@ -107,3 +107,14 @@ initContainer, `BOOTH_SCRAPER_IMAGE` — **is present and matches** the overlay
 (the preset supplies the deployment-specific values through `operator.extraEnv` /
 `booth.extraEnv` / `operator.skillSeed`). The chart therefore installs a working
 content-remixer with no loss of Layer-B capability.
+
+## Golden regeneration history
+
+- **2026-12-30 (ISI-8680 / ISI-8683).** The overlay's operator `MEDIA_ACTOR_IMAGE`
+  was bumped from the graphic-only build (`sha256:1350209e…`) to the post-exit-fix
+  video runtime (`sha256:6230dcbf…`, tag `sha-f43ec3c6be8d`). That value is an
+  overlay-only residual (the chart relocates it to the gated `agentSubstrate.*`
+  ActorTemplate seam, see the *Sanctioned rev2 deltas* row), so the change is a
+  single-line digest update inside the documented residual block. Inventory parity
+  is unchanged (helm=43, overlay=43). Golden regenerated with `--write-golden`; the
+  only resulting diff is that one `MEDIA_ACTOR_IMAGE` value line.

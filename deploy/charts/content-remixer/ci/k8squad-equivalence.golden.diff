@@ -386,7 +386,7 @@
 -        - name: SUBSTRATE_ENDPOINT
 -          value: http://substrate-agentgateway.contentremixer.svc.cluster.local
 -        - name: MEDIA_ACTOR_IMAGE
--          value: ghcr.io/contentremixer/media-actor@sha256:1350209e533f172ebd419e214d79feff743124e217519f687f4a0d53a4ee1f0a
+-          value: ghcr.io/contentremixer/media-actor@sha256:6230dcbf2a68ff0e833732868b03d6761bf1a53e01e9daa592b7134a6914346e
 -        - name: MEDIA_IMAGE_MODEL
 -          value: default
 -        - name: FULFILL_CONCURRENCY

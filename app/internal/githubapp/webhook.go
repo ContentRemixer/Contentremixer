@@ -18,7 +18,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	contentremixerv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
-	"github.com/ContentRemixer/Contentremixer/app/internal/githubapp/appauth"
+	"github.com/ContentRemixer/Contentremixer/app/githubapp/appauth"
 )
 
 // InstallationTokenSource mints a short-lived GitHub App installation token for

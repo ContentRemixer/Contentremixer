@@ -25,6 +25,7 @@ import (
 	appv1alpha1 "github.com/ContentRemixer/Contentremixer/app/api/v1alpha1"
 	appcontent "github.com/ContentRemixer/Contentremixer/app/content"
 	apptest "github.com/ContentRemixer/Contentremixer/app/contenttest"
+	"github.com/ContentRemixer/Contentremixer/app/githubapp/appauth"
 	"github.com/ContentRemixer/Contentremixer/app/memkeys"
 	apppromote "github.com/ContentRemixer/Contentremixer/app/promote"
 
@@ -204,18 +205,20 @@ func run() error {
 	// Owner from the session and reuses the P3-1 §6.3 predicate.
 	srv = srv.WithTutorialRuns(tutorialrun.New(tutorialrun.NewMemoryRepo(), teamengine.New(k8s, namespace), auditor))
 	// Approval→publish terminal action (ISI-7970 C3). Needs the content store
-	// (the draft) and a GitHub token (same per-repo PAT as the dual-approval
-	// reflector; swappable for an ISI-7836 App installation token later). Wired
-	// only when both are present, else POST /v1/content/{id}/publish is unmounted.
+	// (the draft) and a GitHub credential. Prefers a GitHub App (ISI-8691): a
+	// routing publisher mints a per-destination installation token so a draft
+	// targeting another org's repo (e.g. isItObservable/isitobservable-website)
+	// opens its PR under that org's install, not ContentRemixer's. Falls back to
+	// the single long-lived PAT when no App is configured. Wired only when a
+	// credential is present, else POST /v1/content/{id}/publish is unmounted.
 	if contentStore != nil {
-		if token := os.Getenv("BOOTH_GITHUB_TOKEN"); token != "" {
-			publisher := approve.NewGitHubPublisher(token, os.Getenv("BOOTH_GITHUB_API_URL"))
+		if publisher, how := buildPublisher(log); publisher != nil {
 			gate := approve.NewDraftGate(contentStore, publisher, auditor)
 			gate.Facts = memkeysRecorder // ISI-8453 (WS B2): record publishes; nil = no-op
 			srv = srv.WithDraftPublish(gate)
-			log.Info("approval→publish enabled")
+			log.Info("approval→publish enabled", slog.String("credential", how))
 		} else {
-			log.Info("approval→publish disabled: BOOTH_GITHUB_TOKEN not set")
+			log.Info("approval→publish disabled: no GitHub App (GITHUB_APP_ID/PRIVATE_KEY) or BOOTH_GITHUB_TOKEN configured")
 		}
 	}
 	// Write-only Secret-write path for the reference-repo create flow (ISI-7776
@@ -362,6 +365,44 @@ func buildApproveStore(st *store.Store, auditor audit.Logger, log *slog.Logger) 
 	refl := approve.NewGitHubReflector(token, os.Getenv("BOOTH_GITHUB_API_URL"))
 	log.Info("dual-approval enabled")
 	return approve.New(st, refl, auditor)
+}
+
+// buildPublisher chooses the approval→publish GitHub credential (ISI-8691). It
+// prefers a GitHub App: when GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY are set it
+// builds an appauth.Minter and a per-owner routing publisher from
+// BOOTH_GITHUB_INSTALL_MAP (e.g. "ContentRemixer=188677949,isItObservable=198953779"),
+// so cross-repo publishes mint a token under the destination org's install. It
+// falls back to the single long-lived PAT (BOOTH_GITHUB_TOKEN) when no App is
+// configured, preserving current single-org behavior. Returns (nil, "") when
+// neither credential is present. The second result labels which was chosen for
+// the startup log.
+func buildPublisher(log *slog.Logger) (approve.Publisher, string) {
+	apiURL := os.Getenv("BOOTH_GITHUB_API_URL")
+	appID := os.Getenv("GITHUB_APP_ID")
+	pem := os.Getenv("GITHUB_APP_PRIVATE_KEY")
+	if appID != "" && pem != "" {
+		installs, err := approve.ParseInstallMap(os.Getenv("BOOTH_GITHUB_INSTALL_MAP"))
+		switch {
+		case err != nil:
+			log.Error("approval→publish: invalid BOOTH_GITHUB_INSTALL_MAP; GitHub App publisher not wired", slog.Any("err", err))
+		case len(installs) == 0:
+			log.Error("approval→publish: BOOTH_GITHUB_INSTALL_MAP empty; GitHub App publisher needs owner→install mappings")
+		default:
+			minter, err := appauth.New(appID, []byte(pem))
+			if err != nil {
+				log.Error("approval→publish: building GitHub App minter", slog.Any("err", err))
+			} else {
+				if apiURL != "" {
+					minter.BaseURL = apiURL // keep the token-exchange base in sync with the REST base (GH Enterprise/tests)
+				}
+				return approve.NewRoutingPublisher(minter, installs, apiURL), "github-app"
+			}
+		}
+	}
+	if token := os.Getenv("BOOTH_GITHUB_TOKEN"); token != "" {
+		return approve.NewGitHubPublisher(token, apiURL), "pat"
+	}
+	return nil, ""
 }
 
 // buildContentStore wires the content-collaboration gating store from a

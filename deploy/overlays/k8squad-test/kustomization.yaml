@@ -920,7 +920,20 @@ images:
     # on it; this pin activates booth's OTLP export. booth-image-publish.yml for
     # f2f2941a50f7 verified in GHCR (anon multi-arch OCI index, HTTP 200) before
     # this pin. Rollout via `kubectl set image`/`rollout restart deploy/booth`.
-    newTag: sha-f2f2941a50f7
+    #
+    # WHY BUMPED f2f2941a50f7 -> 0d0e67fb72e3 (ISI-8690 Gap B, #337 merge): the
+    # f2f2941 pin (PR #254) predates the ISI-8691 booth routing Publisher
+    # (ce3e454, merged via PR #337 as 0d0e67f), so booth's buildApprovalPublisher
+    # cannot mint per-destination App installation tokens and cross-org publish
+    # to isItObservable/isitobservable-website is impossible on the old image.
+    # 0d0e67fb72e3 is the NEWEST published booth image on main — #338 (7ebd1be)
+    # and #339 (030b460) touch only deploy/docs, so no newer booth image exists
+    # (both booth tags 404 in GHCR; 0d0e67fb72e3 manifest HTTP 200 verified).
+    # Pairs with the booth GitHub App env (GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY
+    # from the github-app Secret + BOOTH_GITHUB_INSTALL_MAP) already wired into
+    # base/booth + this overlay by #338. Rollout via `rollout restart deploy/booth`
+    # then E2E publish targetRepo=isItObservable/isitobservable-website -> 200+prUrl.
+    newTag: sha-0d0e67fb72e3
   - name: ghcr.io/contentremixer/operator
     # Redirect to the dedicated image-only package. ISI-7121 moved publishing
     # from the legacy `operator` package to `content-operator`; the legacy pin

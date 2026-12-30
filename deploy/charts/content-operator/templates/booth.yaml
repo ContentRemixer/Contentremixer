@@ -208,6 +208,34 @@ spec:
             - name: BOOTH_SCRAPER_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.booth.github }}
+            {{- if .appSecretName }}
+            # GitHub App → routing publisher (ISI-8690/ISI-8691). optional:true so
+            # booth boots unchanged (PAT fallback) when the Secret is absent.
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .appSecretName }}
+                  key: {{ .appIdKey }}
+                  optional: true
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .appSecretName }}
+                  key: {{ .privateKeyKey }}
+                  optional: true
+            {{- end }}
+            {{- with .installMap }}
+            # owner→installationID map; REQUIRED to activate the App publisher
+            # (empty => booth falls back to the BOOTH_GITHUB_TOKEN PAT).
+            - name: BOOTH_GITHUB_INSTALL_MAP
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .apiUrl }}
+            - name: BOOTH_GITHUB_API_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.booth.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

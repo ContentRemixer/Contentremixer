@@ -477,6 +477,20 @@ patches:
         value:
           name: BOOTH_SCRAPER_IMAGE
           value: ghcr.io/contentremixer/scrape-job:sha-02ee166c16ff
+      # ISI-8690 (code seam ISI-8691, PR #337): owner→installationID map for the
+      # booth routing publisher. With the github-app Secret (wired optional in
+      # the base, app 5934686) present, booth mints a per-destination-owner
+      # installation token — ContentRemixer-org (188677949) for same-org repos
+      # AND isItObservable-org (198953779) for cross-org publish to
+      # isItObservable/isitobservable-website (ISI-8681 DevRelPersona route).
+      # The App path activates only once both this map AND a booth image carrying
+      # ISI-8691 are live; until then booth falls back to the single
+      # BOOTH_GITHUB_TOKEN PAT (ContentRemixer-org only). Inert on pre-#337 images.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: BOOTH_GITHUB_INSTALL_MAP
+          value: "ContentRemixer=188677949,isItObservable=198953779"
       # ISI-8342 (ISI-8323 B2, Phase-2 Collect): point booth's A5 OTLP exporter
       # (booth/cmd/booth/otel.go setupOTLP — gated on OTEL_EXPORTER_OTLP_ENDPOINT,
       # OTLP/gRPC) at the in-cluster Collector so booth's otelhttp RED metrics,

@@ -98,23 +98,36 @@ func (s *Server) getScrapedChunks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) acceptScrapedSource(w http.ResponseWriter, r *http.Request) {
-	s.sourceAction(w, r, s.scrape.Accept)
+	// Accept embeds the source's chunks through the LiteLLM gateway — a
+	// potentially minutes-long call on the demo. Detach from the request so a
+	// client/proxy disconnect cannot cancel the embed+upsert mid-write
+	// (ISI-8718/ISI-8722 "context canceled" root cause); the ingest stays
+	// idempotent per source, so a re-accept after a disconnect is safe.
+	s.sourceAction(w, r, true, s.scrape.Accept)
 }
 
 func (s *Server) discardScrapedSource(w http.ResponseWriter, r *http.Request) {
-	s.sourceAction(w, r, s.scrape.Discard)
+	// Discard is a quick DB write with no LLM call — keep it cancelable.
+	s.sourceAction(w, r, false, s.scrape.Discard)
 }
 
 // sourceAction is the shared accept/discard shape: gate, transition, return the
-// updated source.
-func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request,
+// updated source. detach=true runs the action under a disconnect-proof,
+// timeout-bounded context (accept-time embedding, ISI-8718/ISI-8722).
+func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request, detach bool,
 	action func(ctx context.Context, sess auth.Session, id string) (review.ScrapedSource, error)) {
 	sess, ok := session(r)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
-	src, err := action(r.Context(), sess, r.PathValue("id"))
+	ctx := r.Context()
+	if detach {
+		var cancel context.CancelFunc
+		ctx, cancel = detachLLMOp(r)
+		defer cancel()
+	}
+	src, err := action(ctx, sess, r.PathValue("id"))
 	if err != nil {
 		s.writeScrapeErr(w, err)
 		return

@@ -35,14 +35,28 @@ func NewCorpus(ctx context.Context, dsn, litellmBaseURL, apiKey string, dim int)
 	}
 	client := &litellm.Client{BaseURL: litellmBaseURL, APIKey: apiKey}
 	stage := embed.New(embed.NewLiteLLM(client, embed.Alias), dim)
-	return &CorpusHandle{c: &pgvectorCorpus{stage: stage, vs: vs}, vs: vs}, nil
+	return &CorpusHandle{c: &pgvectorCorpus{stage: stage, vs: vs}, vs: vs, stage: stage}, nil
 }
 
 // CorpusHandle owns the live corpus resources. It satisfies Corpus and adds
 // Close so the Booth binary can release the pool on shutdown.
 type CorpusHandle struct {
-	c  Corpus
-	vs *store.Store
+	c     Corpus
+	vs    *store.Store
+	stage *embed.Stage
+}
+
+// Probe embeds one short string through the configured `embed` route and checks
+// the returned vector's dimension against the configured dim (ISI-8725). It
+// does NOT touch the vector store, so it is a pure gateway/route health check.
+// A nil error means the `embed` ModelProfile resolves AND serves the expected
+// EMBED_DIM; a non-nil error already carries the actionable reason (route
+// missing / unreachable, or a dimension mismatch from the embed stage's §4.4
+// contract). Booth calls this at boot so a misconfigured embedder fails loudly
+// once instead of as an opaque per-accept 500.
+func (h *CorpusHandle) Probe(ctx context.Context) error {
+	_, err := h.stage.Embed(ctx, []rag.Chunk{{ID: "boot-probe", Text: "ok"}})
+	return err
 }
 
 // Ingest delegates to the underlying pgvector corpus.

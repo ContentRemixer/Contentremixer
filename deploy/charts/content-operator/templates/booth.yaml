@@ -295,8 +295,9 @@ spec:
 # Booth HTTPRoute on the exposure Gateway (the live `booth` route is the
 # reference). Attached to BOTH listeners; `/` serves the SPA + /v1 API. The
 # more-specific /github/webhook route (exposure.yaml) wins on both listeners by
-# Gateway API path precedence, so the webhook receiver is unaffected. The 300s
-# timeouts cover the synchronous style-synth LLM call (ISI-7503). Gated behind
+# Gateway API path precedence, so the webhook receiver is unaffected. The
+# booth.route.timeouts (600s default, ISI-8725) cover the synchronous
+# style-synth / accept-embed LLM calls (ISI-7503). Gated behind
 # exposure.enabled.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

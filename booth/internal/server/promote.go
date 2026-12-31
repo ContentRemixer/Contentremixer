@@ -31,7 +31,11 @@ func (s *Server) suggestPromotion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	out, err := s.promote.Suggest(r.Context(), sess, req)
+	// Promotion suggestion is an LLM call; detach so a disconnect cannot cancel
+	// it mid-flight (ISI-8718/ISI-8722).
+	ctx, cancel := detachLLMOp(r)
+	defer cancel()
+	out, err := s.promote.Suggest(ctx, sess, req)
 	if err != nil {
 		s.writePromoteErr(w, err)
 		return

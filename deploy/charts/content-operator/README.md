@@ -147,7 +147,7 @@ kubectl -n $NS rollout status deploy/booth
 | `certManager.enabled` | `true` | Issuer + admission serving Certificate |
 | `github.enabled` / `github.appId` | `true` / `""` | GitHub App integration; wires `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` (from the `github-app` Secret, key `private-key`) into the operator |
 | `litellm.enabled` / `litellm.image.tag` | `true` / `main-v1.82.3` | LiteLLM gateway |
-| `litellm.models` | one `default` placeholder (override `apiBase`) | Model routing; renders `litellm-config` + `MODEL_KEY_*` env. `[]` → ModelProfile-controller (dynamic) path |
+| `litellm.models` | `default` + `embed` placeholders (override `apiBase`) | Model routing; renders `litellm-config` + `MODEL_KEY_*` env. `embed` route serves accept-time embedding/retrieval (ISI-8725); its output dim MUST match `booth.embedDim`. `[]` → ModelProfile-controller (dynamic) path |
 | `litellm.masterKeySecretRef.name` | `""` (keyless) | Optional master-key Secret (secretKeyRef only — never plaintext) |
 | `booth.enabled` / `booth.image.tag` | `true` / `sha-e554c6631b6e` | Booth web UI / API (needs `booth-auth` + `pgvector-credentials` Secrets) |
 | `booth.insecureCookie` | `false` | Drop the session cookie Secure flag for plain-HTTP LAN exposure |

@@ -120,9 +120,15 @@ spec:
       # default (~60s) and returned 504 even though Booth completed the synthesis
       # and persisted the StyleProfile. Raise request + backendRequest well past
       # the model latency so Step-5 returns 200 to the UI (verified live).
+      # ISI-8725: raised 300s -> 600s after ISI-8722 observed the 70B `default`
+      # model running minutes-long (~16s/20tok) and the edge aborting at 300s ->
+      # "context canceled" on both accept-embed and synthesize. Booth now also
+      # detaches these ops from the request context so an edge abort no longer
+      # cancels the in-flight call; the longer timeout lets the UI still get the
+      # synchronous 200 in the common case.
       timeouts:
-        request: 300s
-        backendRequest: 300s
+        request: 600s
+        backendRequest: 600s
 ---
 # Self-signed serving cert for the Gateway HTTPS listener. SANs cover the
 # internal host so the endpoint verifies over TLS from the LAN. Swap for a

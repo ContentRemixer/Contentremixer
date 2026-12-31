@@ -36,7 +36,12 @@ func (s *Server) synthesizeStyleProfile(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
-	sp, err := s.contentTest.Synthesize(r.Context(), sess, r.PathValue("name"))
+	// Style synthesis is a minutes-long LLM call on the demo gateway; detach from
+	// the request so a client/proxy disconnect cannot cancel it mid-flight
+	// (ISI-8718/ISI-8722 "context canceled" root cause).
+	ctx, cancel := detachLLMOp(r)
+	defer cancel()
+	sp, err := s.contentTest.Synthesize(ctx, sess, r.PathValue("name"))
 	if err != nil {
 		s.writeContentTestErr(w, err)
 		return
@@ -69,7 +74,11 @@ func (s *Server) runContentTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	out, err := s.contentTest.RunTest(r.Context(), sess, req)
+	// Interactive content test is an LLM call; detach so a disconnect cannot
+	// cancel it mid-flight (ISI-8718/ISI-8722).
+	ctx, cancel := detachLLMOp(r)
+	defer cancel()
+	out, err := s.contentTest.RunTest(ctx, sess, req)
 	if err != nil {
 		s.writeContentTestErr(w, err)
 		return

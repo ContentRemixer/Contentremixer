@@ -286,6 +286,23 @@ func buildScrapeStore(k8s client.Client, namespace string, auditor audit.Logger,
 		return nil, nil, nil, fmt.Errorf("open review store: %w", err)
 	}
 
+	// ISI-8725: validate the `embed` route resolves and serves EMBED_DIM at boot
+	// so a missing/misconfigured embedder surfaces ONCE here with an actionable
+	// message rather than as an opaque per-accept 500 (ISI-8718). Non-fatal: a
+	// transient gateway blip at boot must not crashloop Booth and take down the
+	// list/review flows that need no embedder — but the WARN is loud and names
+	// the fix (the chart now ships the `embed` ModelProfile; EMBED_DIM must match
+	// the served model's output dimension).
+	probeCtx, probeCancel := context.WithTimeout(ctx, 30*time.Second)
+	if perr := corpus.Probe(probeCtx); perr != nil {
+		log.Warn("accept-time embedder probe FAILED — accepting a source will 500 until fixed; "+
+			"check the `embed` LiteLLM route resolves and serves EMBED_DIM",
+			slog.Int("embedDim", embedDim), slog.Any("err", perr))
+	} else {
+		log.Info("accept-time embedder probe OK", slog.Int("embedDim", embedDim))
+	}
+	probeCancel()
+
 	launcher := &scrapejobs.K8sLauncher{
 		Client:         k8s,
 		Namespace:      namespace,

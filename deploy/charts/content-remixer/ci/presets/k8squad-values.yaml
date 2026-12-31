@@ -131,7 +131,10 @@ exposure:
   gateway:
     className: kgateway
     name: contentremixer
-    boothTimeout: 300s
+    # Mirrors the k8squad overlay booth route timeout, raised 300s -> 600s in
+    # ISI-8725 for the slow 70B `default` synth/embed calls. Keep in lockstep
+    # with deploy/overlays/k8squad-test/exposure.yaml or equivalence CI fails.
+    boothTimeout: 600s
 
 # Full telemetry plane. otlpEndpoint stays empty so the render needs no
 # Dynatrace backend wired (the comparator treats the collector-config

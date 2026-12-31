@@ -182,15 +182,23 @@ litellm:
       apiKeyRef:
         name: openai-apikey
         key: key
-    # Embedding route (ISI-7503). litellmName MUST equal embed.Alias ("embed").
-    # pgvector/booth must run at the matching EMBED_DIM.
-    # - litellmName: embed
-    #   provider: openai
-    #   model: text-embedding-3-small
-    #   apiBase: https://api.openai.com/v1
-    #   apiKeyRef:
-    #     name: openai-apikey
-    #     key: key
+    # Embedding route (ISI-7503). SHIPPED by default (was commented-out before
+    # ISI-8725): accept-time embedding and retrieval need this route, and a
+    # fresh/partial Helm deploy that relied on an out-of-band Secret silently
+    # lacked an embedder — every accept then 500'd. litellmName MUST equal
+    # embed.Alias ("embed"). Like `default` above this is a PLACEHOLDER: real
+    # installs MUST override apiBase (and apiKeyRef for keyed providers). The
+    # served model's output dimension MUST match booth.embedDim / pgvector's
+    # column (1024 for bge-m3 as the live demo runs; 1536 for OpenAI
+    # text-embedding-3-small) — a mismatch fails every accept loudly
+    # (app/internal/rag/embed/embed.go dim contract).
+    - litellmName: embed
+      provider: openai
+      model: text-embedding-3-small
+      apiBase: https://api.openai.com/v1
+      apiKeyRef:
+        name: openai-apikey
+        key: key
   resources:
     requests:
       cpu: 100m
@@ -316,10 +324,15 @@ booth:
   route:
     name: booth
     pathPrefix: /
-    # 300s covers the synchronous style-synth LLM call (ISI-7503).
+    # 600s headroom for the synchronous style-synth / accept-embed LLM calls on a
+    # slow gateway model (ISI-7503; raised from 300s in ISI-8725 after the demo's
+    # default model ran minutes-long). The handlers also detach these ops from the
+    # request context (booth/internal/server/llmctx.go) so a client/proxy abort at
+    # the edge cannot cancel an in-flight embed/synthesis — the timeouts just
+    # govern how long the caller waits for the synchronous result.
     timeouts:
-      request: 300s
-      backendRequest: 300s
+      request: 600s
+      backendRequest: 600s
 
 # Public webhook exposure (Gateway API). OFF by default so the chart renders
 # the deploy/base set; enable + set values to reproduce the k8squad-test

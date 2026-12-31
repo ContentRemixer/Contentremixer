@@ -200,14 +200,27 @@ export function OnboardingWizard() {
         const pendingSources = (await apiFns.listScrapedSources("pending")).filter(
           (s) => s.personaName === personaName,
         );
+        let accepted = 0;
+        let lastAcceptError: unknown = null;
         for (const src of pendingSources) {
           if (cancelled) return;
           try {
             await apiFns.acceptSource(src.id);
-          } catch {
+            accepted++;
+          } catch (err) {
             // A source that can't be accepted is skipped; synthesis still runs
-            // on whatever made it in. If nothing makes it in, synthesize 409s.
+            // on whatever made it in. We keep the last accept error so that, if
+            // NOTHING makes it in, we can surface the real cause instead of
+            // letting synthesize throw a misleading downstream 409.
+            lastAcceptError = err;
           }
+        }
+        // There were pending sources but every accept failed — fail the run with
+        // the real accept error rather than proceeding into a synthesize that
+        // would 409 with a generic "no corpus" message. (pendingSources empty is
+        // fine: a retry may find everything already accepted from a prior run.)
+        if (pendingSources.length > 0 && accepted === 0) {
+          throw lastAcceptError ?? new Error("No sources could be accepted into your corpus.");
         }
 
         // Phase 3 — synthesize the style profile.

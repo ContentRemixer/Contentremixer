@@ -1,0 +1,108 @@
+{
+  "records": [
+    {
+      "duration": "5282829958",
+      "kind": "video",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T21:48:02.692306740Z",
+      "target": "media_actor",
+      "trace.id": "15a01e8e7d12ca509a5b2730d4905bfb"
+    },
+    {
+      "duration": "15213107422",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T21:47:47.419044077Z",
+      "target": "media_actor",
+      "trace.id": "a70772acd7f3cb2e494cbc3d686bd8e4"
+    },
+    {
+      "duration": "30139847764",
+      "kind": "video",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T09:48:52.830851298Z",
+      "target": "media_actor",
+      "trace.id": "5d55e86325260ba88ce2c118c2ec7330"
+    },
+    {
+      "duration": "450050528081",
+      "kind": "video",
+      "outcome": "error",
+      "start_time": "2026-12-30T09:38:46.471046162Z",
+      "target": "media_actor",
+      "trace.id": "6d598fcedd68b25eb4733f4527175eab"
+    },
+    {
+      "duration": "1800425526529",
+      "kind": "video",
+      "outcome": "error",
+      "start_time": "2026-12-30T09:08:45.953704669Z",
+      "target": "media_actor",
+      "trace.id": "ecb3e8b424be6b4c64b217220dd470e1"
+    },
+    {
+      "duration": "300001024021",
+      "kind": "generic",
+      "outcome": "error",
+      "start_time": "2026-12-30T08:52:57.177973752Z",
+      "target": "content_fulfiller",
+      "trace.id": "bfedb3c187c0e461651437f38bd46367"
+    },
+    {
+      "duration": "5145440899",
+      "kind": "video",
+      "outcome": "error",
+      "start_time": "2026-12-30T08:52:51.978978963Z",
+      "target": "media_actor",
+      "trace.id": "79e9130e627278167ae6a7ff34b114ad"
+    },
+    {
+      "duration": "5101321365",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:26:22.622984908Z",
+      "target": "media_actor",
+      "trace.id": "742ed257b60f43623a03d3c2366b5684"
+    },
+    {
+      "duration": "10125666071",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:26:12.397240080Z",
+      "target": "media_actor",
+      "trace.id": "f686075af4f3479356d95fbf23fd20d7"
+    },
+    {
+      "duration": "10107661730",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:26:02.223201853Z",
+      "target": "media_actor",
+      "trace.id": "095157f139c384cf23624c89bdbf9d9d"
+    },
+    {
+      "duration": "10168961279",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:25:51.966968533Z",
+      "target": "media_actor",
+      "trace.id": "a31e3805c4189462d972fc41eebb9bad"
+    },
+    {
+      "duration": "10080206662",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:18:21.975380889Z",
+      "target": "media_actor",
+      "trace.id": "ca7fe379bec0e575a675554f96406815"
+    },
+    {
+      "duration": "10184323984",
+      "kind": "design",
+      "outcome": "dispatched",
+      "start_time": "2026-12-30T08:14:51.963973093Z",
+      "target": "media_actor",
+      "trace.id": "b36e3564d653cf0cdb88d894b5175842"
+    }
+  ]
+}

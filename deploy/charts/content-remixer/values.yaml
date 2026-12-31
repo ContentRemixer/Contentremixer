@@ -429,10 +429,13 @@ exposure:
     # -- Annotations on the Gateway (e.g. MetalLB LB-IP pin — applied out of
     # band in the overlay, left empty here so no LAN IP is committed).
     annotations: {}
-    # -- Booth route upstream timeout. The O6->O7 style-profile synthesize is a
-    # single ~60s+ synchronous LLM call; without a raised timeout the gateway
-    # cuts the browser at ~60s and returns 504 (ISI-7503). Mirrors the overlay.
-    boothTimeout: 300s
+    # -- Booth route upstream timeout. The O6->O7 style-profile synthesize and
+    # accept-time embed are synchronous LLM calls; without a raised timeout the
+    # gateway cuts the browser and returns 504 (ISI-7503). Raised 300s -> 600s
+    # in ISI-8725 after the demo's slow 70B `default` model ran minutes-long;
+    # the server detaches these calls from the request context so the edge
+    # cannot cancel an in-flight embed/synthesis. Mirrors the overlay.
+    boothTimeout: 600s
 
   # Ingress mode (mode=ingress).
   ingress:

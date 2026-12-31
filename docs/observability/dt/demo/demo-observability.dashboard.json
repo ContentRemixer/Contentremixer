@@ -5,163 +5,44 @@
     "version": 21,
     "variables": [],
     "tiles": {
-      "0": {
-        "type": "markdown",
-        "content": "# ContentRemixer + K8squad — Demo Observability\n\n**Jan 6 2027 Dynatrace-director demo** · lab tenant `meo7740d` · the observability story is the differentiator.\nActor-run golden path (dispatch → actor → fulfillment), service/agent-orchestration overview, RAG / execution-memory pipeline, logs & infra health. Use the time-picker (top-right) to frame the live demo window."
-      },
+      "0": { "type": "markdown", "content": "# ContentRemixer + K8squad — Demo Observability\n\n**Jan 6 2027 Dynatrace-director demo** · lab tenant `meo7740d`. The actor-run golden path (dispatch → actor → fulfillment), live dispatch/fulfillment metrics, persona grounding, and service overview. Use the time-picker (top-right) to frame the demo window." },
       "1": { "type": "markdown", "content": "## A — Actor-Run Golden Path  ·  dispatch → actor → fulfillment" },
-      "2": {
-        "type": "data",
-        "title": "Dispatch requests by outcome",
-        "description": "contentremixer.dispatch.requests_total split by outcome (satisfied / rejected_unsatisfiable / no_handler / error).",
-        "query": "timeseries reqs=sum(contentremixer.dispatch.requests_total), by:{`contentremixer.dispatch.outcome`}",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "3": {
-        "type": "data",
-        "title": "Dispatch duration p95",
-        "description": "contentremixer.dispatch.duration — the dispatch→fulfill decision latency.",
-        "query": "timeseries p95=percentile(contentremixer.dispatch.duration, 95)",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "4": {
-        "type": "data",
-        "title": "Fulfillment outcomes (spans)",
-        "description": "dispatch.fulfill spans grouped by outcome attribute.",
-        "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | summarize count=count(), by:{outcome=`contentremixer.dispatch.outcome`}",
-        "visualization": "donutChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "5": {
-        "type": "data",
-        "title": "Actor-run span types",
-        "description": "Span names in the contentremixer namespace (DevRelPersona.Reconcile, dispatch.fulfill, persona.condition, rag.*).",
-        "query": "fetch spans | filter k8s.namespace.name == \"contentremixer\" | summarize count=count(), by:{span.name} | sort count desc | limit 20",
-        "visualization": "categoricalBarChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "6": {
-        "type": "data",
-        "title": "Total dispatches",
-        "description": "Total dispatch requests across all outcomes in the selected window.",
-        "query": "timeseries total=sum(contentremixer.dispatch.requests_total)",
-        "visualization": "singleValue",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
+      "2": { "type": "data", "title": "Dispatches by content kind", "description": "dispatch.fulfill spans by contentremixer.dispatch.kind (design / video / ...).", "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | summarize count=count(), by:{kind=`contentremixer.dispatch.kind`} | sort count desc", "visualization": "categoricalBarChart", "visualizationSettings": {}, "querySettings": {} },
+      "3": { "type": "data", "title": "Dispatch targets", "description": "Which actor each dispatch routed to (contentremixer.dispatch.target).", "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | summarize count=count(), by:{target=`contentremixer.dispatch.target`}", "visualization": "donutChart", "visualizationSettings": {}, "querySettings": {} },
+      "4": { "type": "data", "title": "Dispatch outcomes", "description": "dispatch.fulfill outcome classification (dispatched / rejected / error).", "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | summarize count=count(), by:{outcome=`contentremixer.dispatch.outcome`}", "visualization": "donutChart", "visualizationSettings": {}, "querySettings": {} },
+      "5": { "type": "data", "title": "Actor-run span types", "description": "Span names in the contentremixer namespace (dispatch.fulfill, dispatch.run.spawn, DevRelPersona.Reconcile, persona.condition).", "query": "fetch spans | filter k8s.namespace.name == \"contentremixer\" | summarize count=count(), by:{span.name} | sort count desc | limit 20", "visualization": "categoricalBarChart", "visualizationSettings": {}, "querySettings": {} },
+      "6": { "type": "data", "title": "Dispatch duration p95", "description": "dispatch.fulfill span duration, 95th percentile.", "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | summarize p95=percentile(duration, 95)", "visualization": "singleValue", "visualizationSettings": {}, "querySettings": {} },
       "7": { "type": "markdown", "content": "## B — Actor-Run Traces  ·  individual runs for drill-down" },
-      "8": {
-        "type": "data",
-        "title": "Recent dispatch.fulfill spans",
-        "description": "The newest fulfillment decisions — kind, target, outcome, duration, trace id (click trace id to open the trace).",
-        "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | sort start_time desc | fields start_time, kind=`contentremixer.dispatch.kind`, target=`contentremixer.dispatch.target`, outcome=`contentremixer.dispatch.outcome`, duration, trace.id | limit 50",
-        "visualization": "table",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "9": {
-        "type": "data",
-        "title": "Recent ContentRemixer spans (all)",
-        "description": "All recent spans in the contentremixer namespace for end-to-end actor-run drill-down.",
-        "query": "fetch spans | filter k8s.namespace.name == \"contentremixer\" | sort start_time desc | fields start_time, service.name, span.name, duration, trace.id | limit 50",
-        "visualization": "table",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "10": { "type": "markdown", "content": "## C — Service / Agent-Orchestration Overview  ·  CR + K8squad + MemKeys\nAny OTel-emitting service lands here automatically — K8squad agent workloads and the MemKeys service appear as soon as they export spans to the lab collector." },
-      "11": {
-        "type": "data",
-        "title": "Spans by service",
-        "description": "All services emitting traces to the lab tenant.",
-        "query": "fetch spans | summarize count=count(), by:{service.name} | sort count desc | limit 20",
-        "visualization": "categoricalBarChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "12": {
-        "type": "data",
-        "title": "Span activity over time by service",
-        "description": "Trace throughput per service across the selected window.",
-        "query": "fetch spans | makeTimeseries spans=count(), by:{service.name}",
-        "visualization": "areaChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "13": { "type": "markdown", "content": "## D — RAG / Execution-Memory Pipeline\nThe pgvector-backed RAG path (persona grounding). MemKeys execution-memory calls will surface in panel C once the MemKeys service exports OTel — see the demo README gap note." },
-      "14": {
-        "type": "data",
-        "title": "RAG store availability",
-        "description": "contentremixer.rag.store.up — pgvector reachability.",
-        "query": "timeseries up=avg(contentremixer.rag.store.up)",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "15": {
-        "type": "data",
-        "title": "RAG retrieval matches",
-        "description": "contentremixer.rag.retrieve.matches — grounding hits per retrieval.",
-        "query": "timeseries matches=avg(contentremixer.rag.retrieve.matches)",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "16": {
-        "type": "data",
-        "title": "GenAI gateway operation p95",
-        "description": "gen_ai.client.operation.duration — LiteLLM gateway embedding latency.",
-        "query": "timeseries p95=percentile(gen_ai.client.operation.duration, 95)",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "17": { "type": "markdown", "content": "## E — Logs & Infra Health" },
-      "18": {
-        "type": "data",
-        "title": "Unsatisfiable dispatch log events",
-        "description": "dispatch.unsatisfiable WARN carrier — the ISI-8318 silent-no-op made visible.",
-        "query": "fetch logs | filter matchesPhrase(content, \"dispatch.unsatisfiable\") | sort timestamp desc | fields timestamp, content, k8s.pod.name | limit 50",
-        "visualization": "table",
-        "visualizationSettings": {},
-        "querySettings": {}
-      },
-      "19": {
-        "type": "data",
-        "title": "Pod phase by namespace",
-        "description": "k8s.pod.phase — cluster workload health for CR + agent namespaces.",
-        "query": "timeseries pods=avg(k8s.pod.phase), by:{k8s.namespace.name}",
-        "visualization": "lineChart",
-        "visualizationSettings": {},
-        "querySettings": {}
-      }
+      "8": { "type": "data", "title": "Recent dispatch.fulfill spans", "description": "Newest fulfillment decisions — kind, target, outcome, duration, trace id (open the trace from the id).", "query": "fetch spans | filter span.name == \"dispatch.fulfill\" | sort start_time desc | fields start_time, kind=`contentremixer.dispatch.kind`, target=`contentremixer.dispatch.target`, outcome=`contentremixer.dispatch.outcome`, duration, trace.id | limit 50", "visualization": "table", "visualizationSettings": {}, "querySettings": {} },
+      "9": { "type": "data", "title": "Recent ContentRemixer spans (all)", "description": "All recent spans in the contentremixer namespace for end-to-end actor-run drill-down.", "query": "fetch spans | filter k8s.namespace.name == \"contentremixer\" | sort start_time desc | fields start_time, service.name, span.name, duration, trace.id | limit 50", "visualization": "table", "visualizationSettings": {}, "querySettings": {} },
+      "10": { "type": "markdown", "content": "## C — Live Dispatch / Fulfillment Metrics" },
+      "11": { "type": "data", "title": "Live dispatch runs", "description": "contentremixer.dispatch.run.live — in-flight actor runs.", "query": "timeseries live=avg(contentremixer.dispatch.run.live)", "visualization": "lineChart", "visualizationSettings": {}, "querySettings": {} },
+      "12": { "type": "data", "title": "Fulfillment queue depth by kind", "description": "contentremixer.fulfillment.queue_depth split by kind.", "query": "timeseries q=avg(contentremixer.fulfillment.queue_depth), by:{`contentremixer.fulfillment.kind`}", "visualization": "lineChart", "visualizationSettings": {}, "querySettings": {} },
+      "13": { "type": "data", "title": "Fulfillment concurrency in-flight", "description": "contentremixer.fulfillment.concurrency.in_flight.", "query": "timeseries inflight=avg(contentremixer.fulfillment.concurrency.in_flight)", "visualization": "lineChart", "visualizationSettings": {}, "querySettings": {} },
+      "14": { "type": "markdown", "content": "## D — Persona Grounding & Service Overview" },
+      "15": { "type": "data", "title": "Persona index chunk count", "description": "contentremixer.persona.chunk_count — RAG grounding chunks indexed per persona.", "query": "timeseries chunks=avg(contentremixer.persona.chunk_count)", "visualization": "lineChart", "visualizationSettings": {}, "querySettings": {} },
+      "16": { "type": "data", "title": "Spans by service", "description": "All services emitting traces to the lab tenant (K8squad agents + MemKeys appear here when they export).", "query": "fetch spans | summarize count=count(), by:{service.name} | sort count desc | limit 20", "visualization": "categoricalBarChart", "visualizationSettings": {}, "querySettings": {} },
+      "17": { "type": "data", "title": "Span activity over time by service", "description": "Trace throughput per service across the selected window.", "query": "fetch spans | makeTimeseries spans=count(), by:{service.name}", "visualization": "areaChart", "visualizationSettings": {}, "querySettings": {} }
     },
     "layouts": {
       "0":  { "x": 0,  "y": 0,  "w": 24, "h": 2 },
       "1":  { "x": 0,  "y": 2,  "w": 24, "h": 1 },
-      "2":  { "x": 0,  "y": 3,  "w": 12, "h": 6 },
-      "3":  { "x": 12, "y": 3,  "w": 12, "h": 6 },
-      "4":  { "x": 0,  "y": 9,  "w": 8,  "h": 6 },
-      "5":  { "x": 8,  "y": 9,  "w": 8,  "h": 6 },
-      "6":  { "x": 16, "y": 9,  "w": 8,  "h": 6 },
+      "2":  { "x": 0,  "y": 3,  "w": 8,  "h": 6 },
+      "3":  { "x": 8,  "y": 3,  "w": 8,  "h": 6 },
+      "4":  { "x": 16, "y": 3,  "w": 8,  "h": 6 },
+      "5":  { "x": 0,  "y": 9,  "w": 12, "h": 6 },
+      "6":  { "x": 12, "y": 9,  "w": 12, "h": 6 },
       "7":  { "x": 0,  "y": 15, "w": 24, "h": 1 },
-      "8":  { "x": 0,  "y": 16, "w": 12, "h": 8 },
-      "9":  { "x": 12, "y": 16, "w": 12, "h": 8 },
-      "10": { "x": 0,  "y": 24, "w": 24, "h": 2 },
-      "11": { "x": 0,  "y": 26, "w": 12, "h": 6 },
-      "12": { "x": 12, "y": 26, "w": 12, "h": 6 },
-      "13": { "x": 0,  "y": 32, "w": 24, "h": 2 },
-      "14": { "x": 0,  "y": 34, "w": 8,  "h": 6 },
-      "15": { "x": 8,  "y": 34, "w": 8,  "h": 6 },
-      "16": { "x": 16, "y": 34, "w": 8,  "h": 6 },
-      "17": { "x": 0,  "y": 40, "w": 24, "h": 1 },
-      "18": { "x": 0,  "y": 41, "w": 12, "h": 8 },
-      "19": { "x": 12, "y": 41, "w": 12, "h": 8 }
+      "8":  { "x": 0,  "y": 16, "w": 24, "h": 8 },
+      "9":  { "x": 0,  "y": 24, "w": 24, "h": 8 },
+      "10": { "x": 0,  "y": 32, "w": 24, "h": 1 },
+      "11": { "x": 0,  "y": 33, "w": 8,  "h": 6 },
+      "12": { "x": 8,  "y": 33, "w": 8,  "h": 6 },
+      "13": { "x": 16, "y": 33, "w": 8,  "h": 6 },
+      "14": { "x": 0,  "y": 39, "w": 24, "h": 1 },
+      "15": { "x": 0,  "y": 40, "w": 8,  "h": 6 },
+      "16": { "x": 8,  "y": 40, "w": 8,  "h": 6 },
+      "17": { "x": 16, "y": 40, "w": 8,  "h": 6 }
     }
   }
 }

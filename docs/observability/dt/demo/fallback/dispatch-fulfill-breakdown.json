@@ -1,0 +1,28 @@
+{
+  "records": [
+    {
+      "count": "7",
+      "kind": "design",
+      "outcome": "dispatched",
+      "target": "media_actor"
+    },
+    {
+      "count": "3",
+      "kind": "video",
+      "outcome": "error",
+      "target": "media_actor"
+    },
+    {
+      "count": "2",
+      "kind": "video",
+      "outcome": "dispatched",
+      "target": "media_actor"
+    },
+    {
+      "count": "1",
+      "kind": "generic",
+      "outcome": "error",
+      "target": "content_fulfiller"
+    }
+  ]
+}

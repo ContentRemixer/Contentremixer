@@ -1,77 +1,68 @@
 # ContentRemixer + K8squad — Demo Observability Dashboard (ISI-8656 / parent ISI-8652)
 
 The saved Dynatrace view for the **Jan 6 2027 Dynatrace-director demo**. The observability story is
-the demo's differentiator: both CR and K8squad are OTel-instrumented and the lab collector exports to
-the Dynatrace **lab tenant `meo7740d`** (`dtctl` context `k8squad`).
+the demo's differentiator: CR is OTel-instrumented and the lab collector exports to the Dynatrace
+**lab tenant `meo7740d`** (`dtctl` context `k8squad`).
 
-> **Status: authored & per-query DQL-validated, NOT YET DEPLOYED (blocked on telemetry).**
-> Every tile query passes `dtctl query` for syntax. The dashboard is a one-command deploy the moment
-> real actor-run telemetry lands in `meo7740d`. It is **not** deployed yet because the tenant is
-> currently a telemetry blackout (see below) and the `dt-app-dashboards` deploy validator gates on
-> non-empty data. We will **not** seed synthetic/fabricated spans for a Dynatrace-director audience —
-> the demo must show real actor-run traces.
+> **Status: DEPLOYED & LIVE (2026-12-29).**
+> Dashboard id `0ada4d76-9615-4e36-b8bf-7cfd3fcef2a8`
+> URL: https://meo7740d.dev.apps.dynatracelabs.com/ui/apps/dynatrace.dashboards/dashboard/0ada4d76-9615-4e36-b8bf-7cfd3fcef2a8
+> All 13 data tiles validated against real actor-run telemetry (`VALIDATION SUCCEEDED`).
 
-## What it shows
+## Telemetry path (deliverable 1 — confirmed)
 
-| Section | Tiles | Backed by |
-|---|---|---|
-| **A — Actor-Run Golden Path** | dispatch requests by outcome, dispatch p95, fulfillment outcomes (donut), actor-run span types, total dispatches | `contentremixer.dispatch.requests_total{contentremixer.dispatch.outcome}`, `contentremixer.dispatch.duration`, `dispatch.fulfill` spans |
-| **B — Actor-Run Traces** | recent `dispatch.fulfill` spans (kind/target/outcome/duration/trace.id), recent CR spans (all) | `fetch spans` in ns `contentremixer` |
-| **C — Service / Agent-Orchestration Overview** | spans by service, span activity over time by service | `fetch spans ... by:{service.name}` — **auto-captures K8squad agents + MemKeys** when they export |
-| **D — RAG / Execution-Memory Pipeline** | rag store up, rag retrieve matches, GenAI gateway p95 | `contentremixer.rag.*`, `gen_ai.client.operation.duration` |
-| **E — Logs & Infra Health** | unsatisfiable dispatch logs, pod phase by namespace | `dispatch.unsatisfiable` WARN log carrier, `k8s.pod.phase` |
+CR operator → OTLP gRPC → collector `otel-collector.bench-observability` → `otlphttp/dynatrace` →
+`meo7740d`. Fixed via **ISI-8666** (ProxOps added the DT exporter + out-of-band `dynatrace-otlp`
+Secret; the collector had been `debug`-only, silently discarding telemetry). Verified: `dispatch.fulfill`,
+`dispatch.run.spawn`, `DevRelPersona.Reconcile`, `persona.condition` spans + CR metrics land in DT.
 
-## Verified telemetry inventory (from CR instrumentation code, 2026-12-29)
+## What it shows (13 tiles, 4 sections)
 
-- **Spans:** `DevRelPersona.Reconcile`, `dispatch.fulfill`, `persona.condition`, `rag.chunk`,
-  `rag.embed`, `rag.retrieve.embed`, `rag.scrape`, `rag.store.query`, `rag.store.upsert`.
-  `dispatch.fulfill` attrs: `contentremixer.dispatch.{kind,target,outcome,request_id,thread_id,reason}`.
-- **Metrics:** `contentremixer.dispatch.requests_total`, `contentremixer.dispatch.duration`,
-  `contentremixer.persona.*`, `contentremixer.rag.*`, `gen_ai.client.operation.duration`,
-  `db.client.operation.duration`.
-- **Logs:** `dispatch.unsatisfiable` WARN carrier (the ISI-8318 silent-no-op made visible).
+| Section | Tiles |
+|---|---|
+| **A — Actor-Run Golden Path** | dispatches by content kind, dispatch targets, dispatch outcomes, actor-run span types, dispatch duration p95 |
+| **B — Actor-Run Traces** | recent `dispatch.fulfill` spans (kind/target/outcome/duration/trace.id), recent CR spans (all) |
+| **C — Live Dispatch / Fulfillment Metrics** | live dispatch runs, fulfillment queue depth by kind, concurrency in-flight |
+| **D — Persona Grounding & Service Overview** | persona index chunk count, spans by service, span activity over time |
 
-## ⚠ Instrumentation gaps vs. the ISI-8656 deliverable
+## Deployed-image signal inventory (verified in `meo7740d`, 2026-12-29)
 
-The deliverable names two panels with **no backing telemetry in the CR codebase today**:
+The **deployed operator image emits a different signal set than earlier code** — the dashboard is
+built against what is actually emitted:
 
-1. **Golden-path rule-injection events** — not emitted as any span/metric/log by CR. This is a
-   K8squad / agentsubstrate concept; needs instrumentation on that side (owner: Architect, ISI-8323 lane A).
-2. **MemKeys execution-memory calls** — the CR-side MemKeys client (`app/internal/memkeys`) has no
-   tracing; the MemKeys Rust service's OTel export is unconfirmed. Panel **C** will surface MemKeys
-   spans automatically **if** the service exports OTel to the lab collector; otherwise this needs
-   MemKeys-side instrumentation.
+- **Spans:** `dispatch.fulfill` (attrs `contentremixer.dispatch.{kind,target,outcome}`),
+  `dispatch.run.spawn` (kind), `DevRelPersona.Reconcile`, `persona.condition`. Service
+  `contentremixer-operator`, ns `contentremixer`.
+- **Metrics:** `contentremixer.dispatch.run.live`, `contentremixer.fulfillment.concurrency.in_flight`,
+  `contentremixer.fulfillment.queue_depth{contentremixer.fulfillment.kind}`,
+  `contentremixer.fulfillment.parked`, `contentremixer.persona.chunk_count`,
+  `contentremixer.persona.phase`.
+- **NOT emitted by the deployed image** (so intentionally not tiled): `contentremixer.dispatch.requests_total`/
+  `.duration`, all `contentremixer.rag.*`, `gen_ai.*`, `db.client.*`, and the `dispatch.unsatisfiable`
+  log carrier (0 records). The bench collector also has **no `k8s_cluster` receiver**, so k8s infra
+  metrics don't flow through it.
 
-Until those land, the demo narrative for rule-injection / MemKeys rides on panel C (service overview)
-plus the RAG / execution-memory pipeline (panel D). Escalated to parent ISI-8652 as a demo-scope decision.
+## ⚠ Instrumentation gaps vs. the original deliverable (open — ISI-8652 scope decision)
 
-## Blocked on — the telemetry must flow first
+1. **Golden-path rule-injection events** — not emitted by CR.
+2. **MemKeys execution-memory calls** — CR-side client untraced; MemKeys Rust OTel unconfirmed.
+   Panel **Spans by service** surfaces them automatically if the service exports to the lab collector.
 
-As of 2026-12-29 the lab tenant `meo7740d` has **only 3 `DevRelPersona.Reconcile` spans (Dec 24,
-pre-teardown)**, 0 logs/24h, and no live collector output — the fresh 1.37 vanilla cluster
-(ISI-8651 reprovision) is not yet emitting. The collector config (`deploy/overlays/k8squad-test/
-collector/otel-collector-config.yaml`) is **correct**: traces/metrics/logs pipelines all export to
-`otlphttp/dynatrace` (memory_limiter first, batch last, tail_sampling + PII redaction present).
+## Fallback (deliverable 4)
 
-**Unblock = collector live on the fresh cluster + CR backend wired (ISI-8625) + one real actor-run
-producing `dispatch.fulfill` spans.** The critical-path chain is ISI-8647 → ISI-8645 → **ISI-8625**
-→ ISI-8621 (finalize-export) → ISI-8623.
+`fallback/*.json` are DQL result snapshots of the hero tiles (captured 2026-12-29) — a data-level
+fallback if the live tenant flakes. **Projector-tested visual screenshots are captured at the Jan 5
+rehearsal** (requires an interactive browser session with a logged-in DT tenant; not possible from the
+headless agent runtime).
 
-## Deploy (one command, the moment telemetry lands)
+## Re-deploy / update (download-first)
 
 ```bash
-dtctl config use-context k8squad   # lab tenant meo7740d — where the demo collector exports
-bash /path/to/dt-app-dashboards/scripts/deploy_dashboard.sh \
-  docs/observability/dt/demo/demo-observability.dashboard.json
+dtctl config use-context k8squad
+# UPDATE (preserve UI edits): download first, then deploy the downloaded file
+dtctl get dashboard 0ada4d76-9615-4e36-b8bf-7cfd3fcef2a8 -o json --plain > demo-observability.dashboard.json
+bash /path/to/dt-app-dashboards/scripts/deploy_dashboard.sh demo-observability.dashboard.json
 ```
 
-The deploy script validates (all queries must return data) then `dtctl apply`s. On success it prints
-the dashboard URL — **bookmark it as the one-click demo view** (deliverable 3) and capture fallback
-screenshots during the Jan 5 rehearsal (deliverable 4).
-
-### Tenant alignment note
-
-This dashboard targets **`meo7740d`** (the demo collector's `DT_OTLP_ENDPOINT`). The sibling
-SLO/alert IaC in `../slo` + `../alerts` was retargeted to `oat05854` (ISI-8346). For the demo,
-keep the collector egress and this dashboard on the **same** tenant (`meo7740d`); if the demo egress
-moves, re-point both.
+This repo copy is the initial deployment; if the dashboard is edited in the DT UI, re-download before
+editing here to avoid overwriting UI changes.

@@ -439,8 +439,16 @@ export function StepIngestion({
           >
             <SourceStatusDot status={s.status} />
             <span className="min-w-0 flex-1 truncate text-text-muted">{s.url}</span>
-            <Badge tone={s.status === "failed" ? "warning" : s.status === "succeeded" ? "success" : "neutral"}>
-              {s.status}
+            <Badge
+              tone={
+                s.status === "failed" || s.status === "skipped"
+                  ? "warning"
+                  : s.status === "succeeded"
+                    ? "success"
+                    : "neutral"
+              }
+            >
+              {s.status === "skipped" ? "no transcript" : s.status}
             </Badge>
           </div>
         ))}
@@ -453,7 +461,9 @@ export function StepIngestion({
 
 function SourceStatusDot({ status }: { status: SourceProgress["status"] }) {
   if (status === "succeeded") return <CheckIcon width={16} height={16} />;
-  if (status === "failed") return <AlertTriangleIcon width={16} height={16} />;
+  // "failed" and "skipped" (caption-less, ISI-8724) are both terminal — never
+  // spin on them, or the checklist looks stuck.
+  if (status === "failed" || status === "skipped") return <AlertTriangleIcon width={16} height={16} />;
   return <Spinner size={14} />;
 }
 

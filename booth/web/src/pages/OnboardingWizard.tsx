@@ -42,6 +42,13 @@ export interface SourceProgress {
 const POLL_INTERVAL_MS = 2500;
 const POLL_MAX_TICKS = 160; // ~6½ min ceiling before we surface a timeout.
 
+// A scrape job is terminal once it reaches succeeded, failed, or skipped. A
+// skipped job (caption-less YouTube, ISI-7462) exits 0 with no sources; omitting
+// it here is what hung the O6 poll until timeout (ISI-8724 RC-4).
+function isTerminalJob(status: JobStatus): boolean {
+  return status === "succeeded" || status === "failed" || status === "skipped";
+}
+
 // personaNameFor derives a stable, DNS-1123-safe persona name from the caller's
 // subject (booth:local:<username>). Onboarding gives a DevRel a single persona;
 // keying it off the subject makes the wizard idempotent on re-entry.
@@ -108,7 +115,18 @@ export function OnboardingWizard() {
 
   // --- O5: create persona + enqueue a scrape job per source ---------------
   const start = useCallback(async () => {
-    const valid = sources.filter((s) => s.url.trim() !== "");
+    // RC-3 (ISI-8724): dedup sources by trimmed url before creating jobs. Two
+    // identical urls would scrape to the same canonicalized source and collide
+    // on chunk identity downstream; a duplicate also wastes a scrape Job and
+    // double-counts in the corpus. Keep the first occurrence (which carries the
+    // user's chosen kind) and drop later repeats.
+    const seen = new Set<string>();
+    const valid = sources.filter((s) => {
+      const url = s.url.trim();
+      if (url === "" || seen.has(url)) return false;
+      seen.add(url);
+      return true;
+    });
     if (valid.length === 0) return;
     setStarting(true);
     setStartError(null);
@@ -161,13 +179,17 @@ export function OnboardingWizard() {
         safeSet(setPhase, "scraping");
         let working = [...progress];
         for (let tick = 0; tick < POLL_MAX_TICKS; tick++) {
-          const pending = working.filter((p) => p.status !== "succeeded" && p.status !== "failed");
+          // RC-4 (ISI-8724): "skipped" is terminal (a caption-less YouTube ref
+          // exits the job 0 with no sources). Treating only succeeded/failed as
+          // terminal left a skipped job pending forever → the poll hung to the
+          // POLL_MAX_TICKS timeout.
+          const pending = working.filter((p) => !isTerminalJob(p.status));
           if (pending.length === 0) break;
           await sleep(POLL_INTERVAL_MS);
           if (cancelled) return;
           working = await Promise.all(
             working.map(async (p) => {
-              if (p.status === "succeeded" || p.status === "failed") return p;
+              if (isTerminalJob(p.status)) return p;
               try {
                 const job = await apiFns.getScrapeJob(p.jobId);
                 return { ...p, status: job.status };
@@ -182,8 +204,16 @@ export function OnboardingWizard() {
           }
         }
         const failed = working.filter((p) => p.status === "failed");
+        const skipped = working.filter((p) => p.status === "skipped");
         const succeeded = working.filter((p) => p.status === "succeeded");
         if (succeeded.length === 0) {
+          // Distinguish "nothing had a transcript" (all skipped) from a genuine
+          // scrape failure so the DevRel knows to swap sources, not retry.
+          if (skipped.length > 0 && failed.length === 0) {
+            throw new Error(
+              `${skipped.length} source${skipped.length === 1 ? "" : "s"} had no transcript, so there was nothing to ingest. Add sources with captions or text and try again.`,
+            );
+          }
           throw new Error("No sources could be scraped. Edit your sources and try again.");
         }
         if (failed.length > 0) {
@@ -191,6 +221,13 @@ export function OnboardingWizard() {
             tone: "warning",
             title: "Some sources failed",
             description: `${failed.length} source${failed.length === 1 ? "" : "s"} couldn’t be scraped; continuing with the rest.`,
+          });
+        }
+        if (skipped.length > 0) {
+          toast({
+            tone: "warning",
+            title: "Some sources had no transcript",
+            description: `${skipped.length} source${skipped.length === 1 ? "" : "s"} had no transcript and ${skipped.length === 1 ? "was" : "were"} skipped; continuing with the rest.`,
           });
         }
 

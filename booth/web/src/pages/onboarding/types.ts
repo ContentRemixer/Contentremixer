@@ -54,7 +54,10 @@ export interface DevRelPersona {
 }
 
 // POST /v1/scrape-jobs request + the ScrapeJob it returns (app/review.ScrapeJob).
-export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+// "skipped" is terminal (ISI-7462/ISI-8724): a caption-less YouTube reference
+// exits the job 0 with no sources — distinct from "failed" so it reads as a
+// benign "no transcript" skip, not a red error.
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "skipped";
 
 export interface CreateScrapeJobRequest {
   personaName: string;

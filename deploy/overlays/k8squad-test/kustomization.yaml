@@ -1227,4 +1227,13 @@ images:
     # imperatively, OTEL_* substrate env is deferred to the next full apply -k),
     # rollout clean (1/1, 0 restarts). This pin makes `apply -k` reproduce the
     # verified-live build instead of reverting to 0f12bfa.
-    newTag: sha-e554c6631b6e
+    #
+    # ISI-8726 (2026-12-31): bumped e554c6631b6e -> 329d6e173b67 (main HEAD, PR
+    # #344 merge). Ships ISI-8725 fix: booth/internal/server/llmctx.go detaches
+    # accept-embed/synth from request context (10m server-side timeout) so a
+    # client/edge abort no longer cancels in-flight embed/synth LLM calls;
+    # CorpusHandle.Probe() loud WARN on boot if embed route missing/misconfigured.
+    # booth-image-publish.yml run 53011521345 for 329d6e173b67 completed success.
+    # No CRD/webhook/schema change → booth-only bump; operator NOT bumped.
+    # exposure.yaml 300s→600s timeout is in this same merge (apply -k safe).
+    newTag: sha-329d6e173b67

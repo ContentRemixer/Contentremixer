@@ -36,12 +36,25 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
   if (!res.ok) {
     if (res.status === 401) unauthorizedHandler?.();
-    let msg = res.statusText;
-    try {
-      const data = await res.json();
-      if (data && typeof data.error === "string") msg = data.error;
-    } catch {
-      /* non-JSON error body */
+    // Read the body once as text so we can both parse a structured {error} and,
+    // when that's absent, fall back to a concrete status + raw-body snippet. The
+    // UI must never show its generic fallback ("Ingestion failed…") without a
+    // cause, so an empty/non-JSON error body still yields "HTTP <status> …".
+    const raw = await res.text().catch(() => "");
+    let msg = "";
+    if (raw) {
+      try {
+        const data = JSON.parse(raw);
+        if (data && typeof data.error === "string") msg = data.error;
+      } catch {
+        /* non-JSON error body — handled by the snippet fallback below */
+      }
+    }
+    if (!msg) {
+      const snippet = raw.trim().replace(/\s+/g, " ").slice(0, 200);
+      msg = snippet
+        ? `HTTP ${res.status} ${res.statusText}: ${snippet}`
+        : `HTTP ${res.status} ${res.statusText || "request failed"}`;
     }
     throw new ApiError(res.status, msg);
   }

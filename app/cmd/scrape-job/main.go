@@ -159,7 +159,17 @@ func doScrape(ctx context.Context, st *review.Store, env jobEnv, log *slog.Logge
 		chunks := make([]review.ScrapedChunk, len(ragChunks))
 		for i, rc := range ragChunks {
 			chunks[i] = review.ScrapedChunk{
-				ID:       rc.ID,
+				// RC-3 (ISI-8724): the rag chunk id is sha256(owner|persona|url|
+				// ordinal) and excludes job/source identity, so two sources that
+				// resolve to the same url (e.g. a YouTube video listed twice, both
+				// canonicalized to watch?v=X) produce identical chunk ids. The
+				// scraped_chunks ON CONFLICT (id) DO UPDATE SET source_id=… would
+				// then reassign one source's rows to the other, corrupting the
+				// review preview. Fold the (job-scoped) source id into the stored
+				// chunk id so each source keeps its own rows. The persona corpus is
+				// unaffected: its upsert is replace-by-source (DELETE by source_url
+				// then insert), so same-url content still dedupes there.
+				ID:       review.DeterministicID(src.ID, rc.ID),
 				SourceID: src.ID,
 				Ordinal:  rc.Ordinal,
 				Text:     rc.Text,
